@@ -48,6 +48,7 @@
 .psu .psu-card > h3 { font-size: 1.4rem; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
 .psu .psu-grid { display: grid; gap: var(--psu-gap); grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .psu .psu-grid.wide { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.psu .psu-card.full { grid-column: 1 / -1; }
 .psu .psu-page { max-width: 1280px; padding: 4px 0 24px; }
 .psu .psu-page > * + * { margin-top: var(--psu-gap); }
 
@@ -171,6 +172,18 @@
 @container psutile (max-width: 260px) {
   .psu-tile .psu-tile-stats { grid-template-columns: 1fr; }
 }
+
+/* ---------- Incus table and tile lines ---------- */
+.psu .psu-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex: none; }
+.psu .psu-dot.ok { color: var(--psu-ok-text); }
+.psu .psu-dot.warn { color: var(--psu-warn-text); }
+.psu .psu-dot.crit { color: var(--psu-crit-text); }
+.psu .psu-dot.muted { color: var(--psu-muted); }
+.psu table.psu-incus-table td .psu-actions { flex-wrap: nowrap; gap: 6px; }
+.psu .psu-tile-list { margin: 2px 0 6px; }
+.psu .psu-tile-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--psu-border); }
+.psu .psu-tile-row .psu-tile-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psu .psu-tile-row .psu-tile-ip, .psu .psu-tile-row .psu-tile-ram { color: var(--psu-muted); font-size: 1.2rem; white-space: nowrap; }
 
 /* ---------- responsive pages ---------- */
 @media (max-width: 900px) {

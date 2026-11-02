@@ -297,7 +297,7 @@ class JsTests(unittest.TestCase):
         self.assertEqual(out["end"], ["Session gestoppt", "", "", ""])
 
     def test_the_tool_page_and_script_wire_the_button(self):
-        page = (EMHTTP / "PolyseatTool.page").read_text()
+        page = (EMHTTP / "Incus.page").read_text()
         button = re.search(r'<button[^>]*data-do="play-recover"[^>]*>(.*?)</button>', page).group(0)
         self.assertIn(">Wiederherstellen<", button)
         self.assertIn(" hidden", button)      # not there until the status says so
@@ -422,10 +422,10 @@ class JsTests(unittest.TestCase):
         self.assertEqual(out["none"], [[], [], []])
 
     def test_the_overview_leads_with_the_polyseat_card_and_has_no_legacy_buttons_in_an_owner_build(self):
-        page = (EMHTTP / "PolyseatTool.page").read_text()
+        page = (EMHTTP / "Incus.page").read_text()
         overview = page[page.index('id="psu-p-overview"'):page.index('id="psu-p-sessions"')]
-        order = [overview.index(m) for m in ('data-bind="play-card"', 'data-bind="workloads-card"', "<h3>Service</h3>", "<h3>Resources</h3>",
-                                              "<h3>Isolation</h3>")]
+        order = [overview.index(m) for m in ('data-bind="play-card"', 'data-bind="workloads-card"', 'data-bind="incus-card"', "<h3>Service</h3>",
+                                              "<h3>Resources</h3>", "<h3>Isolation</h3>")]
         self.assertEqual(order, sorted(order))
         self.assertEqual(overview.index('<div class="psu-card"'), overview.index('<div class="psu-card" data-bind="play-card"'))  # the first card
         card = overview[order[0]:order[1]]
@@ -436,22 +436,102 @@ class JsTests(unittest.TestCase):
         sessions = page[page.index('id="psu-p-sessions"'):page.index('id="psu-p-runtime"')]
         self.assertNotIn("data-do=", sessions)
         # the legacy service buttons sit in a container that an owner build hides
-        service = overview[order[2]:order[3]]
+        service = overview[order[3]:order[4]]
         self.assertRegex(service, r'data-bind="service-actions"[^>]*>\s*<button[^>]*data-do="start"')
         text = JS.read_text()
         self.assertIn("svc.hidden = owner", text)
         self.assertIn(".psu .psu-actions[hidden]", (EMHTTP / "css" / "psu.css").read_text())
 
-    def test_settings_and_tile_point_to_the_control_page_and_the_tile_shows_the_play_state(self):
+    def test_settings_and_tile_point_to_the_incus_tab_and_the_tile_lists_the_instances(self):
         settings = (EMHTTP / "PolyseatSettings.page").read_text()
-        link = re.search(r'<a[^>]*href="/Tools/PolyseatTool"[^>]*>(.*?)</a>', settings, re.S)
+        link = re.search(r'<a[^>]*href="/Incus"[^>]*>(.*?)</a>', settings, re.S)
         self.assertIsNotNone(link)
-        self.assertIn("Open Polyseat control (Tools", link.group(1))
+        self.assertIn("Open Incus", link.group(1))
         tile = (EMHTTP / "PolyseatTile.page").read_text()
-        self.assertIn('href="/Tools/PolyseatTool">Open Polyseat control', tile)
+        self.assertIn("<h3 class='tile-header-main'>Incus</h3>", tile)
+        self.assertIn('href="/Incus">Open Incus', tile)
         self.assertIn("psu_play_state(psu_run_ctl(['polyseatd-status'], 8))", tile)
         self.assertRegex(tile, r'data-bind="play-pill">\{\$psu_play_text\}')     # rendered server-side, then polled
         self.assertIn("Wiederherstellung nötig", tile)
+        self.assertIn('data-bind="incus-list"', tile)
+        self.assertNotIn("data-do=", tile)                                          # read-only
+        self.assertNotIn("incus-overview", tile)                                    # the Dashboard never waits for the CPU sampling
+
+    def test_the_incus_tab_is_a_top_level_task_and_tools_polyseat_links_to_it(self):
+        def header(name):
+            head = (EMHTTP / name).read_text().split("\n---\n", 1)[0]
+            return dict(line.split("=", 1) for line in head.splitlines() if "=" in line)
+        incus = header("Incus.page")
+        self.assertEqual((incus["Menu"], incus["Name"], incus["Type"], incus["Title"]), ('"Tasks:75"', '"Incus"', '"xmenu"', '"Incus"'))
+        self.assertIn("is_executable", incus["Cond"])
+        small = (EMHTTP / "PolyseatTool.page").read_text()
+        self.assertIn('href="/Incus"', small)
+        self.assertNotIn("data-do=", small)
+        self.assertNotIn("psu_boot_script", small)
+        text = (EMHTTP / "Incus.page").read_text()
+        for needle in ('data-bind="incus-rows"', "<th>Name</th><th>Type</th><th>Daemon</th><th>Status</th><th>IPv4</th><th>CPU</th>",
+                       "<th>RAM (used / limit)</th><th>Autostart</th>", 'data-bind="workloads-memory"', 'data-bind="workloads-cpus"',
+                       'data-do="workloads-start"', 'data-do="workloads-stop"', 'id="psu-tool"', "'initTool'"):
+            self.assertIn(needle, text)
+
+    def test_incus_table_helpers(self):
+        out = self.run_node(f"""
+          const PSU = require({json.dumps(str(JS))});
+          const resp = {{ok: true, data: {{
+            play: {{state: 'running', seats: [{{name: 'seat1', status: 'Running', ips: [], cpu_pct: 12.34, mem_bytes: 1073741824, mem_max: 2147483648}},
+                                              {{name: 'seat2', status: 'Stopped', ips: [], cpu_pct: null, mem_bytes: null, mem_max: null}}]}},
+            workloads: {{state: 'running', memory_max_mb: 28672, cpus: '0-15', instances: [
+              {{name: 'ubuntudev', status: 'Running', autostart: true, ips: ['192.168.178.144'], cpu_pct: 3, mem_bytes: 4294967296, mem_max: null}},
+              {{name: 'test', status: 'Stopped', autostart: false, ips: [], cpu_pct: null, mem_bytes: null, mem_max: null}},
+              {{name: 'moving', status: 'Stopping', autostart: false, ips: [], cpu_pct: null, mem_bytes: 5242880, mem_max: 10485760}}]}}}}}};
+          const st = (mode, gate) => ({{release_gate: gate || 'canary', approval_mode: mode}});
+          const rows = PSU.incusRows(resp);
+          const btn = (s, r, row) => PSU.incusButtons(s, r, row);
+          const down = JSON.parse(JSON.stringify(resp)); down.data.workloads.state = 'starting';
+          console.log(JSON.stringify({{
+            rows: rows.map(r => [r.name, r.type, r.daemon, r.status, r.cls, r.ips.join(','), r.cpu, r.ram, r.autostart]),
+            buttons: rows.map(r => btn(st('owner'), resp, r)),
+            closed: rows.map(r => btn(st('owner', 'closed'), resp, r)),
+            signed: rows.map(r => btn(st('signed'), resp, r)),
+            nodaemon: rows.map(r => btn(st('owner'), down, r)),
+            none: [PSU.incusRows(undefined), PSU.incusRows({{ok: false}}), PSU.incusRows({{ok: true, data: null}}), btn(null, resp, rows[2]), btn(st('owner'), undefined, rows[2]), btn(st('owner'), resp, undefined)],
+            classes: ['Running', 'Stopped', 'Starting', 'Stopping', 'Frozen', 'Error', undefined].map(PSU.incusStatusClass),
+            bytes: [PSU.fmtBytes(1073741824), PSU.fmtBytes(null), PSU.fmtBytes(-1), PSU.fmtBytes('x')],
+            summary: [PSU.tileSummary(resp), PSU.tileSummary({{ok: false}}), PSU.tileSummary({{ok: true, data: null}})],
+            phrase: [PSU.confirmPhrase('workload_stop', 'ubuntudev'), PSU.confirmPhrase('workload_stop'), PSU.confirmPhrase('workload_start', 'ubuntudev')],
+            settle: [PSU.settleRowPending({{ubuntudev: {{action: 'stop', from: 'Running', since: 1000}}}}, rows, 2000),
+                     PSU.settleRowPending({{ubuntudev: {{action: 'stop', from: 'Stopped', since: 1000}}}}, rows, 2000),
+                     PSU.settleRowPending({{ubuntudev: {{action: 'stop', from: 'Running', since: 1000}}}}, rows, 1000 + 300000),
+                     PSU.settleRowPending({{ghost: {{action: 'start', from: 'Stopped', since: 1000}}, seat1: {{action: 'start', from: 'Running', since: 1000}}}}, rows, 2000),
+                     PSU.settleRowPending({{ubuntudev: 'x'}}, rows, 2000)]
+          }}));""")
+        self.assertEqual(out["rows"], [
+            ["seat1", "Seat", "Play", "Running", "ok", "", "12.3 %", "1.0 GB / 2.0 GB", "-"],
+            ["seat2", "Seat", "Play", "Stopped", "muted", "", "-", "-", "-"],
+            ["ubuntudev", "Container", "Workloads", "Running", "ok", "192.168.178.144", "3.0 %", "4.0 GB / 28.0 GB", "yes"],
+            ["test", "Container", "Workloads", "Stopped", "muted", "", "-", "-", "no"],
+            ["moving", "Container", "Workloads", "Stopping", "warn", "", "-", "5.0 MB / 10.0 MB", "no"]])
+        on_stop, on_start, off = {"start": False, "stop": True}, {"start": True, "stop": False}, {"start": False, "stop": False}
+        # seats never get a button; a start needs a stopped container, a stop a running one, nothing while it is in motion
+        self.assertEqual(out["buttons"], [off, off, on_stop, on_start, off])
+        self.assertEqual(out["closed"], [off] * 5)
+        self.assertEqual(out["signed"], [off] * 5)
+        self.assertEqual(out["nodaemon"], [off] * 5)
+        self.assertEqual(out["none"], [[], [], [], off, off, off])
+        self.assertEqual(out["classes"], ["ok", "muted", "warn", "warn", "warn", "crit", "warn"])
+        self.assertEqual(out["bytes"], ["1.0 GB", "-", "-", "-"])
+        self.assertEqual(out["summary"], ["2 of 5 running", "Status unavailable", "Not in this build"])
+        self.assertEqual(out["phrase"], ["ubuntudev", "", ""])
+        self.assertEqual([sorted(x) for x in out["settle"]], [["ubuntudev"], [], [], ["ghost", "seat1"], []])
+
+    def test_the_table_wires_start_and_stop_through_the_same_guarded_actions(self):
+        text = JS.read_text()
+        self.assertIn("'workload_start'", text)
+        self.assertIn("'workload_stop'", text)
+        self.assertIn("PSU.api('incus')", text)
+        self.assertNotIn("data-do=\"container", (EMHTTP / "Incus.page").read_text())     # the buttons are made from the rows, one per container
+        self.assertIn("kind: 'seat'", text)
+        self.assertIn("if (r.kind === 'workload') {", text)                              # a seat row has no button at all
 
     def test_metrics_list_the_persistent_directories_that_exist(self):
         sb = Sandbox()
@@ -492,6 +572,7 @@ class PagesAndControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(headers["PolyseatTile.page"]["Menu"], '"Dashboard:0"')
         self.assertEqual(headers["Polyseat.page"]["Menu"], '"Tools"')
         self.assertEqual(headers["PolyseatTool.page"]["Menu"], '"Polyseat"')
+        self.assertEqual(headers["Incus.page"]["Menu"], '"Tasks:75"')
         for page in EMHTTP.glob("*.page"):
             body = page.read_text()
             for forbidden in ("$_POST", "$_GET", "$_REQUEST", "shell_exec", "exec(", "system(", "passthru", "eval("):

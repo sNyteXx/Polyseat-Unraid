@@ -79,7 +79,7 @@ that was not restored, the status file of a session that is gone, or a persisten
 Reasons the card knows: `memory-floor`, `memory-floor-hard`, `memory-floor-timeout`, `expired`, `gpu-ownership-changed`,
 `resource-policy-or-budget`, `host-not-restored`, `session-process-gone`, `no-clean-stop`, `unknown`.
 
-The **Wiederherstellen** button is on the Polyseat card (Tools → Polyseat → Sessions & seats) **only** while the status says
+The **Wiederherstellen** button is on the Polyseat card (Incus → Sessions & seats) **only** while the status says
 `needs-recovery`, in an owner build, with the gate open. It runs `play-recover` (root, owner approval mode only: a signed
 build refuses it; refused at once if anything holds the controller lock). It does exactly what the operator did by hand, in
 this order, and nothing else:
@@ -139,23 +139,40 @@ emergency path (`canary-emergency-stop`, `svc_stop full`), which after a gracefu
 not end in 300 s the emergency path follows and the log says so. `stop --emergency` skips (1) and is what `event/stopping_svcs`
 uses after its own bounded `play-stop`. Signed builds are unchanged. The workloads daemon is not part of any of this.
 
-## The WebUI (Tools → Polyseat)
+## The WebUI (Incus tab)
 
-The Overview tab starts with the **Polyseat card** (state `running`, `idle`, `busy` or `needs-recovery` from `play-status`, address,
-seats, time left, how the last session ended; **Start**, **Stop**, **Wiederherstellen** (only when recovery is needed) and
-**Open Polyseat** (only while it is up)), then the **Workloads** card, then the legacy Service, Resources and Isolation cards.
+The page is the **Incus** tab of the main menu (`Incus.page`, `Menu="Tasks:75"`, `Type="xmenu"`: after VMs and before Apps), because the
+owner's dev box is an Incus container and so does not appear under VMs. Tools → Polyseat is a small page that links to it; Settings →
+Polyseat stays where it was. The Overview tab shows, top to bottom:
+
+- the **Polyseat card** (the play daemon: state `running`, `idle`, `busy` or `needs-recovery` from `play-status`, address, seats, time
+  left, how the last session ended; **Start**, **Stop**, **Wiederherstellen** (only when recovery is needed) and **Open Polyseat**
+  (only while it is up)) and the **Workloads card** (the workloads daemon: state, the `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` limits,
+  **Start** and **Stop** behind the typed phrase `STOP WORKLOADS`);
+- the **Instances table**, one row per play seat (`seat1`, `seat2`, ... from the play status) and per workload container (from the
+  workloads status): name, type (Seat / Container), daemon (Play / Workloads), status, IPv4, CPU %, RAM (used / limit) and autostart.
+  It is filled from one read-only call (`incus-overview`, see [workloads.md](workloads.md)); CPU and RAM come from the cgroup files,
+  so a value that cannot be read shows `-`. Seats have no buttons (polyseatd manages them; their addresses are not known to the
+  controller and show `-`). A container row has **Start** (a stopped container, no phrase) and **Stop** (a running one; the admin types
+  the container's exact name); both need the workloads daemon in state `running` and an owner build, go through the same
+  same-origin POST, CSRF token and open gate as every action (API actions `workload_start`, `workload_stop`, argument = the name,
+  validated against the instance-name pattern; the server compares the typed text with the name), and are refused by the controller
+  when the container is not listed or, for a start, when the policy is violated. A confirmed button stays off and reads *Starting…* /
+  *Stopping…* until the container's status changes (at most 200 s);
+- the legacy Service, Resources and Isolation cards.
 
 - In an owner build the service Start/Restart/Stop buttons are hidden (a note says where the controls are) and the gate pill says
   **Owner mode**. Other builds are unchanged.
-- **Start** and **Stop** go off as soon as the action is confirmed and read *Starting…* / *Stopping…* until the play state changes
-  (Start: leaves `idle`; Stop: leaves `running`), or the request is refused, or 3 / 6 minutes have passed.
+- **Start** and **Stop** of the play session go off as soon as the action is confirmed and read *Starting…* / *Stopping…* until the
+  play state changes (Start: leaves `idle`; Stop: leaves `running`), or the request is refused, or 3 / 6 minutes have passed.
 - Isolation says what an owner build does: polyseatd on the LAN at `:47800` only while a session runs, seats and workload
   containers bridged onto `br0`, the NVIDIA RTX by device access under the GPU admission guard (a VM that owns it wins), data in
   `/mnt/cache/polyseat` (seats, Incus), the game library (`LIBRARY_PATH`) and `/mnt/cache/polyseat/workloads`. The "Data directory: not
   configured" meter belongs to the old bounded canary; where it has no value the page lists the real directories instead
   (`metrics.persistent`: name, path, filesystem, size, free).
-- Settings → top: *Open Polyseat control (Tools → Polyseat)*. The Dashboard tile shows the play state (rendered by the server, then
-  polled) and the same link.
+- Settings → top: *Open Incus (main menu)*. The Dashboard **Incus tile** is read-only: the play state, the workloads state and one line
+  per instance (status dot, name, address, memory in use), filled in by the browser from the same overview and refreshed every 15 s;
+  its header links to the Incus tab.
 
 ## Approval in each mode
 
@@ -169,6 +186,7 @@ seats, time left, how the last session ended; **Start**, **Stop**, **Wiederherst
 | `play-start` | refused | root only |
 | `play-stop`, `play-status` (aliases of `polyseatd-stop`, `polyseatd-status`) | token-free | token-free |
 | `play-recover` | refused | root only |
+| `workloads-instance-start NAME`, `workloads-instance-stop NAME`, `incus-overview` | refused | root only, token-free (see [workloads.md](workloads.md)) |
 | `stop` (legacy) | emergency stop | graceful `play-stop --wait 300` first, then the emergency path (`stop --emergency`: the emergency path alone) |
 
 ## Files on the flash (`/boot/config/plugins/polyseat-unraid/`)

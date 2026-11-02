@@ -125,6 +125,7 @@ t('argument allowlist', function () use ($SHA) {
              ['config-set', 'SERVICE=enabled'], ['config-set', 'SERVICE=enabled', 'HEALTH_TIMEOUT=30'], ['polyseatd-status'], ['play-status'], ['play-start'], ['play-stop'], ['play-recover'],
              ['config-set', 'PLAY_CPU_PERCENT=50', 'PLAY_MEMORY_MB=8192', 'LIBRARY_PATH=/mnt/tank/games'],
              ['workloads-status'], ['workloads-start'], ['workloads-stop'], ['logs', 'workloads', '200'],
+             ['incus-overview'], ['workloads-instance-start', 'ubuntudev'], ['workloads-instance-stop', 'test-2'],
              ['config-set', 'WORKLOADS_ENABLED=yes', 'WORKLOADS_INSTANCES=ubuntudev', 'WORKLOADS_MEMORY_MB=28672', 'WORKLOADS_CPUS=0-15'],
              ['config-set', 'PLAY_SESSION_HOURS=12', 'PLAY_CPU_PERFORMANCE=yes', 'PLAY_SEAT_CPUS=seat1=0-7;seat2=8-15']];
     $bad = [[], ['uninstall', '--approve'], ['update', 'a', 'b', 'c', '--approve'], ['stage', 'a', 'b', 'c', '--approve'],
@@ -141,6 +142,9 @@ t('argument allowlist', function () use ($SHA) {
             ['config-set', 'PLAY_SESSION_HOURS=25'], ['config-set', 'PLAY_SEAT_CPUS=0-15;rm'], ['config-set', 'PLAY_CPU_PERFORMANCE=true'],
             ['workloads-start', '--boot'], ['workloads-start', '--approve'], ['workloads-stop', '--wait', '600'], ['workloads-stop', 'x'],
             ['workloads-status', 'x'], ['workloads-status', '--json'], ['workloads-run'], ['workloads-run', 'run'], ['workloads-run', 'adopt'],
+            ['incus-overview', 'x'], ['incus-overview', '--json'], ['workloads-instance-start'], ['workloads-instance-stop'], ['workloads-instance-start', 'a', 'b'],
+            ['workloads-instance-stop', 'Bad Name'], ['workloads-instance-start', '-d'], ['workloads-instance-stop', '../x'], ['workloads-instance-start', 'a;b'],
+            ['workloads-instance-stop', 'x', '--force'], ['workloads-instance-stop', 'x', '--timeout', '5'], ['workloads-instance-start', str_repeat('a', 64)],
             ['workloads-recover'], ['workloads-recover', '--approve'], ['stop', '--emergency'], ['stop', '--wait', '300'], ['logs', 'workloads', '0'], ['logs', 'workload', '10'],
             ['config-set', 'WORKLOADS_INSTANCES=Bad Name'], ['config-set', 'WORKLOADS_CPUS=0-'], ['config-set', 'WORKLOADS_MEMORY_MB=8G']];
     foreach ($good as $args) { ok(psu_ctl_args_ok($args), json_encode($args) . ' should pass'); }
@@ -494,6 +498,75 @@ t('the settings page has a Workloads tab', function () {
         ok(strpos($html, 'name="' . $key . '"') !== false, $key);
     }
     ok(strpos($html, 'placeholder="e.g. ubuntudev"') !== false);
+});
+
+t('the Incus view is read-only and reduced to validated fields', function () {
+    $get = fn() => psu_handle(['REQUEST_METHOD' => 'GET'], ['action' => 'incus'], []);
+    stub_reset(['gate' => 'closed', 'incus' => 'up']);
+    [$code, , $body] = $get();
+    $r = json_decode($body, true);
+    eq($code, 200);
+    eq($r['data']['play']['state'], 'running');
+    eq($r['data']['play']['seats'], [
+        ['name' => 'seat1', 'status' => 'Running', 'ips' => ['192.168.178.50'], 'cpu_pct' => 12.5, 'mem_bytes' => 1073741824, 'mem_max' => null],
+        ['name' => 'seat2', 'status' => 'Stopped', 'ips' => [], 'cpu_pct' => null, 'mem_bytes' => null, 'mem_max' => null]]);
+    $wl = $r['data']['workloads'];
+    eq([$wl['state'], $wl['memory_max_mb'], $wl['cpus']], ['running', 28672, '0-15']);
+    eq($wl['instances'][0], ['name' => 'ubuntudev', 'status' => 'Running', 'ips' => ['192.168.178.144'], 'cpu_pct' => 3, 'mem_bytes' => 4294967296,
+                             'mem_max' => 8589934592, 'autostart' => true]);
+    eq($wl['instances'][1], ['name' => 'x', 'status' => 'Stopped', 'ips' => [], 'cpu_pct' => null, 'mem_bytes' => null, 'mem_max' => null, 'autostart' => false]);
+    ok(strpos($body, 'evil') === false && strpos($body, '<b>') === false && strpos($body, 'Bad Seat') === false);
+    stub_reset(['gate' => 'closed', 'incus' => 'evil']);
+    [$code, , $body] = $get();
+    $r = json_decode($body, true);
+    eq([$code, $r['data']['play'], $r['data']['workloads']], [200, ['state' => 'unknown', 'seats' => []],
+        ['state' => 'stopped', 'memory_max_mb' => 0, 'cpus' => '', 'instances' => []]]);
+    stub_reset(['gate' => 'closed', 'incus' => 'none']);
+    [$code, , $body] = $get();
+    eq([$code, json_decode($body, true)['data']], [200, null], 'not in this build is an answer');
+    stub_reset(['gate' => 'closed', 'incus' => 'broken']);
+    [$code] = $get();
+    eq($code, 502);
+    foreach (stub_calls() as $call) { eq($call, ['incus-overview']); }
+});
+
+t('one workload container: start with no phrase, stop with its exact name typed, owner builds only', function () {
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [$code, $b] = post(['action' => 'workload_stop', 'name' => 'ubuntudev']);
+    eq([$code, $b['error']], [400, 'confirm']);
+    foreach (['STOP', 'STOP WORKLOADS', 'ubuntudev ', 'UBUNTUDEV', 'test', ''] as $typed) {
+        [$code, $b] = post(['action' => 'workload_stop', 'name' => 'ubuntudev', 'confirm' => $typed]);
+        eq([$code, $b['error']], [400, 'confirm'], "typed '$typed'");
+    }
+    [$code] = post(['action' => 'workload_stop', 'name' => 'ubuntudev', 'confirm' => 'ubuntudev']); eq($code, 200);
+    [$code] = post(['action' => 'workload_start', 'name' => 'test-2']); eq($code, 200);
+    [$code] = post(['action' => 'workload_start', 'name' => 'test-2', 'confirm' => 'whatever', 'wait' => '600', 'args' => ['--force']]); eq($code, 200);
+    eq(array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status')),
+       [['workloads-instance-stop', 'ubuntudev'], ['workloads-instance-start', 'test-2'], ['workloads-instance-start', 'test-2']]);
+    foreach (['Bad Name', '', '-d', '../x', 'a;b', str_repeat('a', 64), 'UPPER'] as $name) {
+        foreach (['workload_start', 'workload_stop'] as $action) {
+            [$code, $b] = post(['action' => $action, 'name' => $name, 'confirm' => $name]);
+            eq([$code, $b['error']], [400, 'params'], "$action '$name'");
+        }
+    }
+    [$code, $b] = post(['action' => 'workload_start', 'name' => ['a']]); eq([$code, $b['error']], [400, 'params']);
+    [$code, $b] = post(['action' => 'workload_start']); eq([$code, $b['error']], [400, 'params']);
+    // nothing without the CSRF token, the open gate or an owner build
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [$code, $b] = post(['action' => 'workload_start', 'name' => 'test-2', 'psu_csrf' => 'wrong']); eq([$code, $b['error']], [403, 'csrf']);
+    stub_reset(['gate' => 'closed', 'mode' => 'owner']);
+    [$code, $b] = post(['action' => 'workload_start', 'name' => 'test-2']); eq([$code, $b['error']], [423, 'locked']);
+    [$code] = post(['action' => 'workload_stop', 'name' => 'test-2', 'confirm' => 'test-2']); eq($code, 423);
+    stub_reset(['gate' => 'canary', 'mode' => 'signed']);
+    [$code] = post(['action' => 'workload_start', 'name' => 'test-2']); eq($code, 423);
+    [$code] = post(['action' => 'workload_stop', 'name' => 'test-2', 'confirm' => 'test-2']); eq($code, 423);
+    eq(array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status')), []);
+    eq(psu_confirm_phrase('workload_stop', 'ubuntudev'), 'ubuntudev');
+});
+
+t('the controller verbs of the Incus page are in the allowlists', function () {
+    ok(in_array('incus-overview', PSU_READ_COMMANDS, true));
+    ok(in_array('workloads-instance-start', PSU_WRITE_COMMANDS, true) && in_array('workloads-instance-stop', PSU_WRITE_COMMANDS, true));
 });
 
 exit($failures === 0 ? 0 : 1);

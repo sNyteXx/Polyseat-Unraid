@@ -49,8 +49,27 @@ the runtime slot it executes from (they take the workloads lock for the rest of 
 ## Lifecycle
 
 `polyseatctl workloads-start | workloads-stop [--wait SECONDS] | workloads-status` (root, owner mode, no token), and
-`workloads-recover --approve` on the console. The WebUI has the first three on the **Workloads** card (stop behind the
-typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab.
+`workloads-recover --approve` on the console. The WebUI has the first three on the **Workloads** card of the **Incus** tab (stop behind the
+typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab of Settings.
+
+**One container** (`workloads-instance-start NAME`, `workloads-instance-stop NAME`; root, owner mode, no token; the **Start** and
+**Stop** buttons of a container's row in the Incus table): `NAME` must match the instance-name pattern and be listed in
+`WORKLOADS_INSTANCES`, and the daemon must report state `running` (not `starting`, `stopping`, `degraded` or `failed`), else the
+controller refuses before it touches Incus. A start is also refused while `wl_policy_check` reports a violation of that instance or a
+global one (or cannot evaluate the policy); a stop is not (stopping is always allowed). Start is `incus start NAME` (limit 60 s), stop
+is `incus stop NAME --timeout 120` (limit 150 s, the same clean stop the daemon's own stop sequence uses; it never forces). Both are
+logged to the controller log. The WebUI asks for the container's exact name before a stop and for nothing before a start. Play seats
+have no such verb: polyseatd starts and stops them.
+
+`incus-overview` (read-only, root, owner mode, no token) prints the one JSON object the Incus table and the Dashboard tile show: the play
+state and seats, the workloads state, `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` and the containers, each with status, IPv4 addresses,
+`cpu_pct`, `mem_bytes` and `mem_max`. It never asks Incus: the lists come from the files the two supervisors keep
+(`polyseatd-status.json`, `workloads-status.json`). CPU and memory are read from the cgroup of each instance, which must be a real
+directory (symlinks are not followed): workload containers at `/sys/fs/cgroup/polyseat-unraid-workloads/lxc.payload.NAME` (or, in the
+current layout, `.../polyseat-unraid-workloads/daemon/lxc.payload.NAME`), seats at
+`/sys/fs/cgroup/polyseat-unraid-canary/daemon/lxc.payload.NAME`. `cpu_pct` is the growth of `usage_usec` in `cpu.stat` over 0.5 s as a
+percentage of one CPU, `mem_bytes` is `memory.current`, `mem_max` is `memory.max` (`max` = no limit = `null`); anything that cannot
+be read is `null` (a group without the memory controller has no `memory.current`).
 
 **Start** (`workloads-start`, returns once the supervisor is launched; `--boot` also waits up to 2 minutes for the pool):
 1. Takes the workloads lock, refuses over a daemon or cgroup of an earlier run (`workloads-stop` clears them).
@@ -63,7 +82,8 @@ typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab.
    record**, makes the cgroup (cpuset from `WORKLOADS_CPUS`, `memory.max` from `WORKLOADS_MEMORY_MB`, read back), launches incusd,
    waits for health (socket `0600`, `info`, no network listener, daemon inside its group), bootstraps a fresh workspace
    (`storage create workloads dir`, root disk in the default profile), and runs the policy once.
-5. Instances with `boot.autostart=true` are started by Incus itself; the controller never starts, deletes or execs into one.
+5. Instances with `boot.autostart=true` are started by Incus itself. The controller starts a container only on the owner's click
+   (`workloads-instance-start`, above); it never deletes or execs into one.
 
 **Running**: every 2 s the daemon must be alive and a stop request seen; every 10 s the policy runs, the card's view
 (`workloads-status.json`: state, instances with state and IPv4) is rewritten and the logs are size-capped.
@@ -127,8 +147,9 @@ instance running (Incus autostarts before any audit is possible); the previous c
 
 The controller's `run_incus` allowlist for this daemon (`canary_command_allowed`, operation 9) is only: the read queries the policy and
 status need, `storage create workloads dir source=<workspace>/storage-pools/workloads`, `profile device add default root disk path=/
-pool=workloads`, `stop NAME --timeout 120`, `stop NAME --force --timeout 10`, `config set NAME boot.autostart=false`, `admin shutdown
---timeout 60`. Not start, init, delete, exec, file, device or image commands: those are the operator's (below).
+pool=workloads`, `start NAME`, `stop NAME --timeout 120`, `stop NAME --force --timeout 10`, `config set NAME boot.autostart=false`, `admin shutdown
+--timeout 60` (`NAME` is validated against the instance-name pattern; `start NAME` has exactly that shape and is used only by
+`workloads-instance-start`). Not init, delete, exec, file, device or image commands: those are the operator's (below).
 
 **Storage pool**: `dir`, as play's. The ZFS driver would give snapshots and block volumes (the plan's `/var/lib/docker` zvol), but it needs the real
 `zfs`/`zpool` in incusd's PATH (denied on purpose: the daemon would be able to create and destroy datasets under the pool's source),
