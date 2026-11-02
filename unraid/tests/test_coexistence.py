@@ -38,6 +38,11 @@ class RecoveryWithWorkloads(rec.Fixture):
         self.proc(7005, "dockerd", f"0::/{WL_GROUP}/daemon/lxc.payload.ubuntudev/system.slice/docker.service")
         self.proc(7006, "sway", f"0::/{WL_GROUP}/daemon/lxc.payload.seat1")  # even a container that has a seat's name
         self.proc(7007, "bash", f"0::/{WL_GROUP}")
+        # the layout since 2026.11.02.4: the daemon in init.scope, monitors and containers next to it
+        self.proc(7008, "incusd", f"0::/{WL_GROUP}/init.scope")
+        self.proc(7009, "lxc-monitord", f"0::/{WL_GROUP}/lxc.monitor.ubuntudev")
+        self.proc(7010, "dockerd", f"0::/{WL_GROUP}/lxc.payload.ubuntudev/system.slice/docker.service")
+        self.proc(7011, "sway", f"0::/{WL_GROUP}/lxc.payload.seat1")
         cg = r / "cg" / WL_GROUP
         (cg / "daemon").mkdir(parents=True)
         (self.run_dir / "workloads-incusd.pid").write_text("7001\n")
@@ -185,6 +190,7 @@ class SeatLoopsWithWorkloads(unittest.TestCase):
     def test_the_seat_helper_names_the_seat_and_nothing_else(self):
         cases = {f"0::/{PLAY_GROUP}/lxc.payload.seat1": "seat1", f"0::/{PLAY_GROUP}/daemon/lxc.payload.seat-2/init.scope": "seat-2",
                  f"0::/{PLAY_GROUP}/daemon/lxc.monitor.seat1": None, f"0::/{WL_GROUP}/daemon/lxc.payload.seat1": None,
+                 f"0::/{WL_GROUP}/lxc.payload.seat1": None, f"0::/{WL_GROUP}/lxc.payload.seat1/init.scope": None,
                  f"0::/{PLAY_GROUP}": None, "0::/lxc.payload.seat1": None, f"0::/{PLAY_GROUP}x/lxc.payload.seat1": None,
                  f"0::/system.slice/{PLAY_GROUP}/lxc.payload.seat1": None, "": None}
         for cg, want in cases.items():

@@ -149,7 +149,9 @@ class PolicyTests(Fixture):
             "nesting off": lambda i: set_both(i, "security.nesting", "false"),
             "autostart off": lambda i: set_both(i, "boot.autostart", "false"),
             "limits": lambda i: [set_both(i, "limits.cpu", "0-3"), set_both(i, "limits.cpu.allowance", "50%"),
-                                 set_both(i, "limits.processes", "20000"), set_both(i, "limits.kernel.nofile", "1048576")],
+                                 set_both(i, "limits.processes", "20000"), set_both(i, "limits.memory", "28GiB"),
+                                 set_both(i, "limits.memory.enforce", "hard"), set_both(i, "limits.cpu.priority", "5"),
+                                 set_both(i, "limits.cpu.allowance", "25ms/100ms")],
             "every allowed module": lambda i: set_both(i, "linux.kernel_modules", ",".join(MODULES)),
             "one module": lambda i: set_both(i, "linux.kernel_modules", "overlay"),
             "setxattr only": lambda i: [i["config"].pop("security.syscalls.intercept.mknod"), i["expanded_config"].pop("security.syscalls.intercept.mknod")],
@@ -184,6 +186,10 @@ class PolicyTests(Fixture):
             "an empty module list": ("linux.kernel_modules", "", "config linux.kernel_modules"),
             "autostart that is not a bool": ("boot.autostart", "yes", "config boot.autostart"),
             "a limit with shell characters": ("limits.memory", "1GiB; id", "config limits.memory"),
+            "an empty limit": ("limits.cpu", "", "config limits.cpu"),
+            "an rlimit": ("limits.kernel.nofile", "1048576", "config limits.kernel.nofile"),
+            "hugepages": ("limits.hugepages.2MB", "1GiB", "config limits.hugepages.2MB"),
+            "a disk priority": ("limits.disk.priority", "10", "config limits.disk.priority"),
             "a non numeric priority": ("boot.autostart.priority", "high", "config boot.autostart.priority"),
             "mknod that is not a bool": ("security.syscalls.intercept.mknod", "maybe", "config security.syscalls.intercept.mknod"),
         }
@@ -487,9 +493,88 @@ class CgroupTests(Fixture):
         self.assertEqual((group / "cpuset.cpus").read_text().strip(), "0-27")
         self.assertEqual((group / "cpuset.mems").read_text().strip(), "0")
         self.assertEqual((group / "memory.max").read_text().strip(), "max")
-        self.assertTrue((group / "daemon").is_dir())
-        # nothing that makes it a budget in the play sense: no oom group, no swap or pids limit, no cpu.max, no kill switch
-        self.assertEqual(sorted(p.name for p in group.iterdir()), ["cpuset.cpus", "cpuset.mems", "daemon", "memory.max"])
+        self.assertTrue((group / "init.scope").is_dir(), "the daemon's leaf has the name liblxc prunes")
+        # nothing that makes it a budget in the play sense: no oom group, no swap or pids limit, no cpu.max, no kill switch;
+        # and no controller is enabled yet: that waits until the launcher has left the group (wl_cgroup_delegate)
+        self.assertEqual(sorted(p.name for p in group.iterdir()), ["cpuset.cpus", "cpuset.mems", "init.scope", "memory.max"])
+
+    def delegate(self, *, comm="unshare", child_cg="0::/polyseat-unraid-workloads", parent_cg="0::/polyseat-unraid-workloads",
+                 group_procs="", controllers="cpuset cpu io memory hugetlb pids"):
+        self.cg()
+        group = self.dir / "cg/polyseat-unraid-workloads"
+        (group / "init.scope").mkdir(parents=True)
+        for name, value in {"cgroup.controllers": controllers, "cgroup.subtree_control": "", "cgroup.procs": group_procs,
+                            "init.scope/cgroup.procs": ""}.items():
+            (group / name).write_text(value + "\n" if value else "")
+        proc = self.dir / "fakeproc"
+        for pid, ppid, name, cg in ((501, 500, "bash", child_cg), (500, 1, comm, parent_cg)):
+            (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+            (proc / str(pid) / "status").write_text(f"Name:\t{name}\nPPid:\t{ppid}\n")
+            (proc / str(pid) / "comm").write_text(name + "\n")
+            (proc / str(pid) / "cgroup").write_text(cg + "\n")
+        # the kernel prints subtree_control without the "+"; a file keeps what was written, so the read-back is checked below
+        res = self.run_cg(f'WL_PROC={proc}; wl_daemon_pid() {{ echo 501; }}; wl_cgroup_delegated() {{ :; }}; wl_cgroup_delegate')
+        return res, group
+
+    def test_both_launcher_processes_go_into_the_leaf_before_the_controllers_are_enabled(self):
+        res, group = self.delegate()
+        self.assertIn("rc=0", res.stdout, res.stderr)
+        # a plain file keeps only the last write (cgroupfs moves one pid per write): the child goes last, after unshare
+        self.assertEqual((group / "init.scope/cgroup.procs").read_text().split(), ["501"])
+        self.assertIn('"$parent" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs" &&\n    printf \'%s\\n\' "$pid" >', CTL.read_text())
+        self.assertEqual((group / "cgroup.subtree_control").read_text().strip(), "+cpuset +cpu +io +memory +hugetlb +pids",
+                         "every controller the group has, as liblxc would enable them itself")
+
+    def test_a_launcher_that_is_not_where_it_was_started_enables_nothing(self):
+        for label, kw in (("parent is not unshare", {"comm": "bash"}),
+                          ("child already elsewhere", {"child_cg": "0::/polyseat-unraid-workloads/init.scope"}),
+                          ("parent in another group", {"parent_cg": "0::/elsewhere"}),
+                          ("another process in the group", {"group_procs": "777"})):
+            with self.subTest(label):
+                shutil.rmtree(self.dir / "cg", ignore_errors=True)
+                shutil.rmtree(self.dir / "fakeproc", ignore_errors=True)
+                res, group = self.delegate(**kw)
+                self.assertIn("rc=1", res.stdout, res.stderr)
+                self.assertEqual((group / "cgroup.subtree_control").read_text(), "", "no controller may be enabled")
+
+    def test_delegation_is_complete_only_with_every_controller_of_the_group(self):
+        self.cg()
+        group = self.dir / "cg/polyseat-unraid-workloads"
+        group.mkdir()
+        for controllers, enabled, ok in (("cpuset cpu io memory hugetlb pids", "cpuset cpu io memory hugetlb pids", True),
+                                         ("cpuset cpu io memory hugetlb pids", "cpuset cpu memory pids", False),
+                                         ("cpuset cpu io memory pids", "cpuset cpu io pids", False),
+                                         ("cpuset cpu io memory pids", "", False)):
+            with self.subTest(enabled):
+                (group / "cgroup.controllers").write_text(controllers + "\n")
+                (group / "cgroup.subtree_control").write_text(enabled + "\n")
+                res = self.run_cg("wl_cgroup_delegated")
+                self.assertIn("rc=0" if ok else "rc=1", res.stdout, res.stderr)
+
+    def test_the_launcher_makes_the_group_its_namespace_root_and_waits_for_the_delegation(self):
+        text = CTL.read_text()
+        launch = text.split("canary_launch() {", 1)[1].split("foreign_incusd()", 1)[0]
+        # workloads: the launcher enters the group itself (it becomes the cgroup namespace root); play keeps its daemon leaf
+        self.assertIn('if [[ $CANARY_OPERATION -eq 9 ]]; then\n    printf \'%s\\n\' "$BASHPID" > "$CANARY_CGROUP/cgroup.procs" || return 1\n  else\n'
+                      '    printf \'%s\\n\' "$BASHPID" > "$CANARY_CGROUP/daemon/cgroup.procs" || return 1', launch)
+        self.assertIn('${CANARY_CGROUP_LEAF:+"POLYSEAT_CGROUP_LEAF=$CANARY_CGROUP_LEAF"}', launch)
+        self.assertIn('CANARY_CGROUP_LEAF=""', text.split("canary_launch() {", 1)[0], "play launches without a leaf name")
+        # the first process waits for the supervisor, then insists on the leaf and the four controllers
+        self.assertIn('[[ $(< /proc/1/cgroup) == "0::/$POLYSEAT_CGROUP_LEAF" && $on == *" cpu "* && $on == *" cpuset "* &&', launch)
+        self.assertIn('$on == *" memory "* && $on == *" pids "* ]] || private_mount_failure cgroup-view', launch)
+        self.assertIn('[[ $(< /proc/1/cgroup) == "0::/" && -z $(< /sys/fs/cgroup/cgroup.controllers) ]] || private_mount_failure cgroup-view', launch)
+        self.assertIn('WL_DAEMON_LEAF="init.scope"', text)
+        self.assertIn('  CANARY_CGROUP_LEAF=$WL_DAEMON_LEAF\n', text)
+        # the supervisor delegates right after the launch, before any health check; the health check wants the leaf
+        run = text.split("cmd_workloads_run() (", 1)[1]
+        self.assertLess(run.index('wl_launch "$slot_real"'), run.index("wl_cgroup_delegate || exit $EX_HEALTH"))
+        self.assertLess(run.index("wl_cgroup_delegate || exit $EX_HEALTH"), run.index("wl_health_check"))
+        health = text.split("wl_health_check() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('"0::/${CANARY_CGROUP##*/}/$WL_DAEMON_LEAF"', health)
+        self.assertIn("wl_cgroup_delegated ||", health)
+        # nothing outside wl_cgroup_delegate enables a controller
+        self.assertEqual(text.count("cgroup.subtree_control\" &&"), 1)
+        self.assertNotIn('> "$CANARY_CGROUP/cgroup.subtree_control"', text)
 
     def test_the_owner_limits_become_cgroup_values(self):
         self.cg()
@@ -800,6 +885,7 @@ class SupervisorTests(Fixture):
       lsm_gate() { return 0; }
       canary_cgroup_stop() { echo cgroup-stop >> "$D/calls"; rm -rf "$WL_CGROUP"; [[ ! -f $D/daemon.pid ]] || kill "$(cat "$D/daemon.pid")" 2>/dev/null; return 0; }
       wl_launch() { bash "$1/payload/bin/incusd" & echo $! > "$WL_PIDFILE"; DAEMON=$!; echo $! > "$D/daemon.pid"; }
+      wl_cgroup_delegate() { echo delegate >> "$D/calls"; }
       wl_health_check() { wl_daemon_pid >/dev/null; }
       wl_log_cap() { :; }
       WL_GUARD_EVERY=1 WL_HEALTH_TIMEOUT=3

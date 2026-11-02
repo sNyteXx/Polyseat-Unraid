@@ -147,6 +147,8 @@ LXC_HOOK_READY=0
 LOCK_HELD=0
 APPROVED=0
 CANARY_OPERATION=0
+# The workloads daemon's leaf below its group (wl_enter); play keeps its daemon leaf and no controllers below it.
+CANARY_CGROUP_LEAF=""
 CANARY_HEALTH_DEADLINE=0
 CANARY_RUN_OWNED=0
 
@@ -2051,8 +2053,14 @@ canary_launch() { # resolved slot; called in the disposable launch subshell
   # compositor at nice 19 loses the CPU to the game it composites, so the stream lags while the game is fine (run 30).
   # Neither does the workloads daemon: everything in its containers inherits it.
   if [[ $CANARY_OPERATION -ne 8 && $CANARY_OPERATION -ne 9 ]]; then renice -n 19 -p "$BASHPID" >/dev/null || return 1; fi
-  printf '%s\n' "$BASHPID" > "$CANARY_CGROUP/daemon/cgroup.procs" || return 1
-  # The OUTER parent has the hard aggregate limits. Do NOT enable controllers
+  # The workloads daemon (operation 9) starts in its group itself, so that the group becomes the root of its cgroup namespace;
+  # wl_cgroup_delegate then moves both launcher processes into the daemon leaf and enables the controllers below the group.
+  if [[ $CANARY_OPERATION -eq 9 ]]; then
+    printf '%s\n' "$BASHPID" > "$CANARY_CGROUP/cgroup.procs" || return 1
+  else
+    printf '%s\n' "$BASHPID" > "$CANARY_CGROUP/daemon/cgroup.procs" || return 1
+  fi
+  # Play: the OUTER parent has the hard aggregate limits. Do NOT enable controllers
   # in its subtree: this daemon leaf then advertises no controllers to LXC.
   # LXC supports that mode, and monitor/payload descendants still inherit all
   # outer limits. This avoids cgroup-v2's no-internal-processes rule.
@@ -2063,7 +2071,7 @@ canary_launch() { # resolved slot; called in the disposable launch subshell
   exec setsid env -i PATH="$(lxc_mount_real "$CANARY_DENY_DIR"):$slot_real/payload/tools:$SAFE_PATH" HOME="$RUN_DIR" LANG=C INCUS_DIR="$INCUS_DIR" \
     INCUS_CONF="$INCUS_CLIENT_DIR" INCUS_EXEC_PATH="$slot_real/payload/bin/incusd" \
     INCUS_LXC_HOOK="$(lxc_mount_real "$LXC_HOOK_DIR")" INCUS_SKIP_INSTANCE_TYPES=true INCUS_SECURITY_APPARMOR=false \
-    POLYSEAT_SWITCH_ROOT="$switch_root" \
+    POLYSEAT_SWITCH_ROOT="$switch_root" ${CANARY_CGROUP_LEAF:+"POLYSEAT_CGROUP_LEAF=$CANARY_CGROUP_LEAF"} \
     setpriv --bounding-set=-sys_module,-sys_rawio \
     unshare --mount --cgroup --pid --fork --kill-child=KILL --propagation private \
     bash -u -o pipefail -c '
@@ -2117,7 +2125,20 @@ canary_launch() { # resolved slot; called in the disposable launch subshell
       mount -n -t cgroup2 -o nosuid,nodev,noexec none /sys/fs/cgroup || private_mount_failure cgroup
       private_cgroup_mount / || private_mount_failure cgroup-root
       # END_PRIVATE_CGROUP_REBASE
-      [[ $(< /proc/1/cgroup) == "0::/" && -z $(< /sys/fs/cgroup/cgroup.controllers) ]] || private_mount_failure cgroup-view
+      if [[ -n ${POLYSEAT_CGROUP_LEAF:-} ]]; then
+        # Workloads: the supervisor moves this process and its unshare parent into the leaf, then enables the controllers
+        # below the namespace root (wl_cgroup_delegate). LXC puts its containers next to a leaf named init.scope, and the
+        # daemon starts only once they can have controllers of their own.
+        for ((i = 0; i < 300; i++)); do
+          [[ $(< /proc/1/cgroup) == "0::/$POLYSEAT_CGROUP_LEAF" && -n $(< /sys/fs/cgroup/cgroup.subtree_control) ]] && break
+          sleep 0.1
+        done
+        on=" $(< /sys/fs/cgroup/cgroup.subtree_control) "
+        [[ $(< /proc/1/cgroup) == "0::/$POLYSEAT_CGROUP_LEAF" && $on == *" cpu "* && $on == *" cpuset "* &&
+           $on == *" memory "* && $on == *" pids "* ]] || private_mount_failure cgroup-view
+      else
+        [[ $(< /proc/1/cgroup) == "0::/" && -z $(< /sys/fs/cgroup/cgroup.controllers) ]] || private_mount_failure cgroup-view
+      fi
       shift 2
       exec "$@"
     ' polyseat-canary-launch "$PIDFILE" "$parent_mnt_ns" "$slot_real/payload/bin/incusd" \
@@ -4250,7 +4271,10 @@ cmd_play_recover() ( # owner mode, root, under the lock: prove that nothing runs
 # nothing is shared that one could trample in the other. Per instance:
 #   INCUS_DIR and pool    /mnt/cache/polyseat/workloads/incus, pool "workloads" (play: .../incus, pool "default")
 #   cgroup                polyseat-unraid-workloads: a cpuset and an optional memory cap. No oom group, swap or pids
-#                         limit, no watchdog, no expiry, no memory floor. cgroup.kill only as the last resort of a stop
+#                         limit, no watchdog, no expiry, no memory floor. cgroup.kill only as the last resort of a stop.
+#                         Laid out as systemd delegates: the group is the root of the daemon's cgroup namespace and
+#                         enables its controllers below it; incusd sits in the leaf init.scope, LXC puts every container
+#                         next to it (lxc.monitor.NAME, lxc.payload.NAME), so Incus' limits.* and docker inside work
 #   process files         $RUN_DIR/workloads-* and workloads-incusd.log; its own client config (INCUS_CONF)
 #   LXC state             /var/lib/polyseat-lxc-workloads: switch_root directory, hooks, deny-tools
 #   lock                  $RUN_DIR/workloads.lock, held by its supervisor for the daemon's life (play holds the
@@ -4263,6 +4287,9 @@ cmd_play_recover() ( # owner mode, root, under the lock: prove that nothing runs
 # canary_launch, canary_cgroup_stop and the leak check serve both without a copy of them.
 WL_CGROUP_ROOT="/sys/fs/cgroup"
 WL_CGROUP="$WL_CGROUP_ROOT/polyseat-unraid-workloads"
+# liblxc 6 (cgfsng: prune_init_scope) creates a root container's groups next to /proc/1's cgroup only when that cgroup is
+# named init.scope; any other name nests them below the daemon's leaf, where no controller can be enabled (Tower 2026-11-02).
+WL_DAEMON_LEAF="init.scope"
 WL_DATA_DIR="$PERSIST_MOUNT/workloads"
 WL_POOL="workloads"
 WL_LXC_STATE="/var/lib/polyseat-lxc-workloads"
@@ -4292,6 +4319,7 @@ WL_UNCLEAN=0
 wl_enter() { # this process serves the workloads daemon, not play's
   CANARY_OPERATION=9
   CANARY_CGROUP=$WL_CGROUP
+  CANARY_CGROUP_LEAF=$WL_DAEMON_LEAF
   # The shared teardown (canary_cgroup_stop) removes a watchdog group too. This daemon has none, and play's is not ours to
   # touch: pointing the name at the daemon's own group makes that second removal a no-op.
   CANARY_WATCHDOG_CGROUP=$WL_CGROUP
@@ -4416,7 +4444,8 @@ wl_policy_check() { # read-only: one line per violation ("global: ..." or "insta
       (.key == "security.privileged" and .value == "false") or
       ((.key == "security.syscalls.intercept.mknod" or .key == "security.syscalls.intercept.setxattr") and
         (.value == "true" or .value == "false")) or
-      ((.key | test("^limits\\.[a-z0-9]+(\\.[a-z0-9_]+)*$")) and (.value | test("^[A-Za-z0-9._%,-]{0,64}$"))) or
+      ((.key | IN("limits.cpu", "limits.cpu.allowance", "limits.cpu.priority", "limits.memory", "limits.memory.enforce",
+        "limits.processes")) and (.value | test("^[A-Za-z0-9._%,/-]{1,64}$"))) or
       (.key == "linux.kernel_modules" and (.value | kmods))) | not)) | map("config " + .key);
     [ (if ($server | meta | .config) == {} then empty else "global: server config" end),
       (if ($projects | meta | map(.name)) == ["default"] then empty else "global: projects" end),
@@ -4519,8 +4548,8 @@ wl_cgroup_precheck() { # read-only: before any state exists, and again right bef
   wl_limits || { log error "workloads: WORKLOADS_CPUS or WORKLOADS_MEMORY_MB is not usable on this host"; return 1; }
 }
 
-wl_cgroup_check() { # the group reads back exactly as it was set; the daemon sits in its leaf
-  [[ -d $WL_CGROUP && ! -L $WL_CGROUP && -d $WL_CGROUP/daemon && ! -L $WL_CGROUP/daemon &&
+wl_cgroup_check() { # the group reads back exactly as it was set; the daemon's leaf exists
+  [[ -d $WL_CGROUP && ! -L $WL_CGROUP && -d $WL_CGROUP/$WL_DAEMON_LEAF && ! -L $WL_CGROUP/$WL_DAEMON_LEAF &&
      $(< "$WL_CGROUP/cpuset.cpus") == "$WL_CPUSET" && $(< "$WL_CGROUP/memory.max") == "$WL_MEMORY_MAX" ]]
 }
 
@@ -4533,18 +4562,51 @@ wl_cgroup_prepare() {
     printf '%s\n' "$mems" > "$WL_CGROUP/cpuset.mems" &&
     printf '%s\n' "$WL_CPUSET" > "$WL_CGROUP/cpuset.cpus" &&
     printf '%s\n' "$WL_MEMORY_MAX" > "$WL_CGROUP/memory.max" &&
-    mkdir -- "$WL_CGROUP/daemon";
+    mkdir -- "$WL_CGROUP/$WL_DAEMON_LEAF";
   }; then
-    rmdir -- "$WL_CGROUP/daemon" 2>/dev/null || true
+    rmdir -- "$WL_CGROUP/$WL_DAEMON_LEAF" 2>/dev/null || true
     rmdir -- "$WL_CGROUP" 2>/dev/null || true
     log error "workloads: cgroup limits could not be set; daemon not launched"
     return 1
   fi
   if ! wl_cgroup_check; then
-    rmdir -- "$WL_CGROUP/daemon" "$WL_CGROUP" 2>/dev/null || true
+    rmdir -- "$WL_CGROUP/$WL_DAEMON_LEAF" "$WL_CGROUP" 2>/dev/null || true
     log error "workloads: cgroup limits did not read back exactly as set; daemon not launched"
     return 1
   fi
+}
+
+wl_cgroup_delegated() { # every controller the group has is enabled below it, at least the four the containers need
+  local have on c
+  have=" $(< "$WL_CGROUP/cgroup.controllers") " || return 1
+  on=" $(< "$WL_CGROUP/cgroup.subtree_control") " || return 1
+  for c in cpu cpuset memory pids $have; do [[ $on == *" $c "* ]] || return 1; done
+}
+
+# The launcher enters the group itself (canary_launch), so that the group is the root of the daemon's cgroup namespace, and
+# waits there. Controllers can be enabled below a group only while it holds no process (cgroup v2's no-internal-process rule):
+# both launcher processes, unshare and the namespace's first process (later incusd), go into the leaf first, then the group
+# enables every controller it has. That order is checked, not assumed: anything else left in the group refuses.
+wl_cgroup_delegate() {
+  local i pid="" parent on="" c proc=${WL_PROC:-/proc}
+  for ((i = 0; i < 100; i++)); do
+    pid=$(wl_daemon_pid 2>/dev/null) && break
+    pid=""
+    sleep 0.1
+  done
+  [[ -n $pid ]] || { log error "workloads: the daemon's launcher did not come up"; return 1; }
+  parent=$(awk '$1 == "PPid:" { print $2 }' "$proc/$pid/status" 2>/dev/null) || parent=""
+  [[ $parent =~ ^[0-9]+$ && $(< "$proc/$parent/comm") == unshare &&
+     $(< "$proc/$pid/cgroup") == "0::/${WL_CGROUP##*/}" && $(< "$proc/$parent/cgroup") == "0::/${WL_CGROUP##*/}" ]] 2>/dev/null ||
+    { log error "workloads: the daemon's launcher is not where it was started"; return 1; }
+  { printf '%s\n' "$parent" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs" &&
+    printf '%s\n' "$pid" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs"; } ||
+    { log error "workloads: cannot move the daemon into $WL_DAEMON_LEAF"; return 1; }
+  [[ -z $(< "$WL_CGROUP/cgroup.procs") ]] || { log error "workloads: an unexpected process is in $WL_CGROUP"; return 1; }
+  for c in $(< "$WL_CGROUP/cgroup.controllers"); do on+="+$c "; done
+  printf '%s\n' "${on% }" > "$WL_CGROUP/cgroup.subtree_control" && wl_cgroup_delegated ||
+    { log error "workloads: cannot enable the controllers ($(< "$WL_CGROUP/cgroup.controllers")) below $WL_CGROUP"; return 1; }
+  log info "workloads: controllers for the containers: $(< "$WL_CGROUP/cgroup.subtree_control")"
 }
 
 wl_modules_load() { # exactly WL_MODULES, only what is not loaded yet; never unloaded
@@ -4616,7 +4678,8 @@ wl_health_check() {
   addr=$(run_incus config get core.https_address 2>/dev/null) || { log error "workloads: health: cannot read listener config"; return 1; }
   [[ -z $addr ]] || { log error "workloads: health: unexpected network listener configured: $addr"; return 1; }
   wl_cgroup_check || { log error "workloads: health: cgroup limits invalid"; return 1; }
-  [[ $(< "/proc/$pid/cgroup") == "0::/${CANARY_CGROUP##*/}/daemon" ]] ||
+  wl_cgroup_delegated || { log error "workloads: health: the controllers are not enabled for the containers"; return 1; }
+  [[ $(< "/proc/$pid/cgroup") == "0::/${CANARY_CGROUP##*/}/$WL_DAEMON_LEAF" ]] ||
     { log error "workloads: health: daemon escaped its cgroup"; return 1; }
 }
 
@@ -4793,6 +4856,7 @@ cmd_workloads_run() ( # internal: the supervisor, started detached by workloads-
   wl_cgroup_prepare || exit $EX_BLOCKED
   rm -f -- "$WL_PIDFILE"
   wl_launch "$slot_real"
+  wl_cgroup_delegate || exit $EX_HEALTH
   log info "workloads: daemon launched; waiting for it to become healthy"
   deadline=$(( $(canary_monotonic_seconds) + WL_HEALTH_TIMEOUT ))
   CANARY_HEALTH_DEADLINE=$deadline

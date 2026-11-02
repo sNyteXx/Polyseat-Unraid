@@ -15,7 +15,7 @@ operator's, following `ubuntudev-migration/PLAN.md`; the controller only runs th
 | Started by | `play-start` (WebUI Start); **never** at boot | `workloads-start`; at array start only if `WORKLOADS_ENABLED=yes` |
 | Lives | until `PLAY_SESSION_HOURS` are over or Stop | until Stop or array stop |
 | Incus state | `/mnt/cache/polyseat/incus` (pool `default`) | `/mnt/cache/polyseat/workloads/incus` (pool `workloads`, `dir` driver) |
-| cgroup | `polyseat-unraid-canary` (+ watchdog group, memory floor, `memory.oom.group`, `cgroup.kill` on expiry) | `polyseat-unraid-workloads`: a cpuset and an optional memory cap. No oom group, swap/pids limit, watchdog, expiry or memory floor |
+| cgroup | `polyseat-unraid-canary` (+ watchdog group, memory floor, `memory.oom.group`, `cgroup.kill` on expiry); no controllers below the daemon | `polyseat-unraid-workloads`: a cpuset and an optional memory cap, every controller delegated to the containers (below). No oom group, swap/pids limit, watchdog, expiry or memory floor |
 | Lock | the controller lock, held for the whole session | `$RUN_DIR/workloads.lock`, held by its supervisor; never waits behind a session |
 | Instances | upstream's seats (policy: `play_seat_guard`) | only `WORKLOADS_INSTANCES`, in the shape below |
 | Daemon env | deny-tools (`modprobe zfs ...` stubs, read-only `nft`), PATH starts with them | the same stubs, in a directory of its own |
@@ -29,7 +29,7 @@ tmpfs `switch_root` that lets LXC pivot on Unraid's rootfs). Two daemons run sid
 |---|---|---|
 | `INCUS_DIR` | `/mnt/cache/polyseat/incus/incus` | `/mnt/cache/polyseat/workloads/incus` |
 | record / clean stop | `.../incus/persist.json`, `clean-stop.json` | `.../workloads/workloads.json`, `clean-stop.json` (`.used.json` after it is consumed) |
-| cgroup | `/sys/fs/cgroup/polyseat-unraid-canary`, `-watchdog` | `/sys/fs/cgroup/polyseat-unraid-workloads` (+ `daemon` leaf) |
+| cgroup | `/sys/fs/cgroup/polyseat-unraid-canary`, `-watchdog` | `/sys/fs/cgroup/polyseat-unraid-workloads` (+ `init.scope`, `lxc.monitor.NAME`, `lxc.payload.NAME`) |
 | pid file | `$RUN_DIR/incusd.pid` | `$RUN_DIR/workloads-incusd.pid` |
 | client config (`INCUS_CONF`) | `$RUN_DIR/client` | `$RUN_DIR/workloads-client` |
 | daemon log | `/var/log/polyseat-unraid/incusd.log`, `.out` | `workloads-incusd.log`, `.out` (copy-truncated at 8 MiB: `/var/log` is a 128 MiB tmpfs) |
@@ -61,6 +61,7 @@ typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab.
 4. A detached **supervisor** (`workloads-run`, holds the lock) repeats them and then: claims the shared LXC mount point,
    prepares its LXC directory and deny-tools, **loads the kernel modules**, ensures the subuid block, **consumes the clean-stop
    record**, makes the cgroup (cpuset from `WORKLOADS_CPUS`, `memory.max` from `WORKLOADS_MEMORY_MB`, read back), launches incusd,
+   moves it into its leaf and delegates the controllers (see *cgroup layout*),
    waits for health (socket `0600`, `info`, no network listener, daemon inside its group), bootstraps a fresh workspace
    (`storage create workloads dir`, root disk in the default profile), and runs the policy once.
 5. Instances with `boot.autostart=true` are started by Incus itself; the controller never starts, deletes or execs into one.
@@ -98,6 +99,37 @@ supervisor through the files named in the files table above (stop request, statu
 stable across releases; a release that changes them must say "stop the workloads daemon first" in its notes. Containers are
 Incus's and are not restarted by an upgrade.
 
+## cgroup layout
+
+Since release 2026.11.02.4 the group is laid out as systemd lays out a delegated unit, so that every container has its own
+`cpu cpuset memory pids` (and `io hugetlb`): Incus applies an instance's `limits.*`, systemd inside counts memory (`MemoryCurrent`),
+docker inside accepts `--cpus`, `--memory`, `--pids-limit`.
+
+```
+/sys/fs/cgroup/polyseat-unraid-workloads   cpuset.cpus = WORKLOADS_CPUS, memory.max = WORKLOADS_MEMORY_MB (the cap of everything)
+  │                                        subtree_control = every controller the group has; the root of the daemon's cgroup namespace
+  ├─ init.scope                            unshare + incusd (and its forks): a leaf
+  ├─ lxc.monitor.NAME                      LXC's monitor of a container
+  └─ lxc.payload.NAME                      the container; LXC delegates the controllers further down to its systemd
+```
+
+How it comes about (`canary_launch` operation 9, `wl_cgroup_delegate`): the launcher writes itself into the group (not a leaf) and
+unshares its cgroup namespace there, so the group becomes the namespace root. Its first process (later incusd) waits. The supervisor
+then moves both launcher processes (`unshare` and its child, checked by parent pid and `comm`) into `init.scope`, checks that the group
+holds no process, and writes `+cpuset +cpu +io +memory +hugetlb +pids` (whatever the group has) into `cgroup.subtree_control`
+(cgroup v2 allows that only for a group without processes). Only then does the waiting process see a delegated root and exec incusd;
+otherwise it fails (`cgroup-view`) and the start fails closed. The leaf's name is not free: liblxc 6.0.6 (`cgfsng.c`, `prune_init_scope`)
+puts a root-started container next to PID 1's cgroup only when that one is called `init.scope`; under any other name the containers
+would nest below the daemon's leaf, where no controller can be enabled (that was the layout up to 2026.11.02.3: no controllers in the
+containers). Incus reads the controllers of its namespace root (`internal/server/cgroup/init.go`). The health check requires the daemon
+in `init.scope` and every controller enabled below the group.
+
+The group-wide `WORKLOADS_MEMORY_MB`/`WORKLOADS_CPUS` stay the cap of daemon and containers together; a container's `limits.memory`
+or a docker `mem_limit` can only be smaller. Stop and teardown are unchanged: the containers stop through Incus, the group is
+removed depth first (`cgroup.kill` only as the last resort); `workloads-stop` of a daemon that was started by an older release
+(the `daemon` leaf) removes that layout the same way. Play is unchanged: its daemon leaf keeps no controllers below it.
+Unraid's `cgroup2-unraid` only removes empty top-level groups; the group always has `init.scope` from the moment it is made.
+
 ## Kernel modules
 
 Before the daemon starts the controller loads exactly `nft_chain_nat nft_masq nft_nat nft_ct nft_compat overlay` with
@@ -117,7 +149,8 @@ instance running (Incus autostarts before any audit is possible); the previous c
 - instance name listed in `WORKLOADS_INSTANCES`; `type container`; profiles `["default"]`; not ephemeral;
 - config (and the expanded config): `image.*`, `volatile.*`, `user.*`; `boot.autostart` true/false; `boot.autostart.priority|delay`,
   `boot.host_shutdown_timeout` numeric; `security.nesting`, `security.syscalls.intercept.mknod|setxattr` true/false;
-  `security.privileged` only `false`; `limits.*` (safe characters); `linux.kernel_modules` only from the list above. Nothing else
+  `security.privileged` only `false`; the cgroup limits `limits.cpu`, `limits.cpu.allowance`, `limits.cpu.priority`, `limits.memory`,
+  `limits.memory.enforce`, `limits.processes` (safe characters; no `limits.kernel.*`, `limits.hugepages.*` or other `limits.*`); `linux.kernel_modules` only from the list above. Nothing else
   (no `raw.*`, `nvidia.*`, `security.idmap.*`, `environment.*`, `cloud-init.*`);
 - devices: the root disk on pool `workloads` (the profile's, named `root`); **one** nic `nictype=bridged parent=br0` with `hwaddr`
   set and `name` `enp1s0` or `eth0`, no other nic key (so no `security.mac_filtering`, no IP); `unix-char /dev/net/tun`
@@ -174,7 +207,9 @@ cat /sys/class/net/br0/address                                   # unchanged?
 inc exec ubuntudev-test -- sh -c 'ip -br a; ls -l /dev/net/tun; cat /proc/self/cgroup; cat /sys/fs/cgroup/cgroup.controllers'
 inc exec ubuntudev-test -- sh -c 'apt-get update -qq && apt-get install -y -qq docker.io'
 inc exec ubuntudev-test -- docker run --rm hello-world
-inc exec ubuntudev-test -- docker run --rm --memory 64m alpine true   # a cgroup limit inside: warning or error? (see "Open points")
+inc exec ubuntudev-test -- sh -c 'cat /sys/fs/cgroup/cgroup.controllers; systemctl show -p MemoryCurrent --value init.scope'  # cpu memory pids ...; a number
+inc exec ubuntudev-test -- docker run --rm --cpus 0.5 --memory 64m --pids-limit 64 alpine true          # accepted, no warning
+inc exec ubuntudev-test -- docker run --rm --memory 64m alpine sh -c 'x=a; while :; do x=$x$x; done'; echo "rc=$? (137 = OOM-killed)" 
 inc exec ubuntudev-test -- sh -c 'iptables -S | head -3; nft list ruleset | head -3'
 # the policy: a forbidden change must stop it within ~10 s and log it
 inc config set ubuntudev-test security.privileged=true; sleep 15; inc list -c ns; tail -3 /var/log/polyseat-unraid/polyseat-unraid.log
@@ -204,12 +239,9 @@ daemon runs).
 
 ## Open points
 
-- **No cgroup controllers inside the containers.** As in play, the daemon's group is a leaf without delegated controllers (the
-  proven way to run LXC here), so Incus does not apply an instance's `limits.*` one by one (the keys are accepted). The
-  group-wide `WORKLOADS_MEMORY_MB` and `WORKLOADS_CPUS` are the limits. Docker inside the container finds no `memory`/`cpu`
-  controllers: it should discard `--memory` with a warning rather than fail; the `docker run --memory 64m` line above tests it. If the 30
-  containers' memory limits matter, the daemon needs a systemd-style layout (a delegated parent with the daemon in its own leaf),
-  which is a separate piece of work.
+- ~~No cgroup controllers inside the containers~~: done in 2026.11.02.4 (*cgroup layout* above). Up to 2026.11.02.3 docker in the
+  container refused `cpus:` ("NanoCPUs can not be set") and discarded memory/pids limits. With controllers, compose files'
+  `mem_limit`s are enforced again, as they were in the VM.
 - **No lxcfs in the bundle**: `/proc/meminfo`, `/proc/cpuinfo` and `/proc/uptime` inside the container show the host's.
 - **uid range shared with the seats**: both daemons use the same subuid block and neither isolates its idmap; separation between a
   seat and the dev container rests on the namespaces, as between two seats.
