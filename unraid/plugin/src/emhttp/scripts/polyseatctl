@@ -3152,6 +3152,7 @@ polyseatd_launch() { # config : setsid in its own child of the canary group, so 
     cd / || exit 1
     exec setsid env -i PATH="$(lxc_mount_real "$CANARY_DENY_DIR"):$POLYSEATD_DIR/bin:$CURRENT/payload/bin:$SAFE_PATH" \
       HOME="$RUN_DIR" LANG=C INCUS_DIR="$INCUS_DIR" INCUS_CONF="$RUN_DIR/client" PYTHONDONTWRITEBYTECODE=1 \
+      POLYSEAT_ASSIGN_FILE="$FLASH_DIR/assign.json" \
       "$POLYSEATD_BIN" -config "$config" >> "$LOG_DIR/polyseatd.log" 2>&1 < /dev/null 9>&-
   ) &
   pid=$!
