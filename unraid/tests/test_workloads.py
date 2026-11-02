@@ -502,7 +502,7 @@ class CgroupTests(Fixture):
         self.assertEqual(sorted(p.name for p in group.iterdir()), ["cpuset.cpus", "cpuset.mems", "init.scope", "memory.max"])
 
     def delegate(self, *, comm="unshare", child_cg="0::/polyseat-unraid-workloads", parent_cg="0::/polyseat-unraid-workloads",
-                 group_procs="", controllers="cpuset cpu io memory hugetlb pids"):
+                 group_procs="", controllers="cpuset cpu io memory hugetlb pids", others=()):
         self.cg()
         group = self.dir / "cg/polyseat-unraid-workloads"
         (group / "init.scope").mkdir(parents=True)
@@ -510,21 +510,23 @@ class CgroupTests(Fixture):
                             "init.scope/cgroup.procs": ""}.items():
             (group / name).write_text(value + "\n" if value else "")
         proc = self.dir / "fakeproc"
-        for pid, ppid, name, cg in ((501, 500, "bash", child_cg), (500, 1, comm, parent_cg)):
+        for pid, ppid, name, cg in ((501, 500, "bash", child_cg), (500, 1, comm, parent_cg), *others):
             (proc / str(pid)).mkdir(parents=True, exist_ok=True)
             (proc / str(pid) / "status").write_text(f"Name:\t{name}\nPPid:\t{ppid}\n")
             (proc / str(pid) / "comm").write_text(name + "\n")
             (proc / str(pid) / "cgroup").write_text(cg + "\n")
         # the kernel prints subtree_control without the "+"; a file keeps what was written, so the read-back is checked below
-        res = self.run_cg(f'WL_PROC={proc}; wl_daemon_pid() {{ echo 501; }}; wl_cgroup_delegated() {{ :; }}; wl_cgroup_delegate')
+        # cgroupfs moves a pid out of the group when it is written into the leaf; the plain files here need that done by hand
+        move = (f'wl_cgroup_move() {{ printf "%s\\n" "$1" >> "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs" && '
+                f'sed -i "/^$1\\$/d" "$WL_CGROUP/cgroup.procs"; }}')
+        res = self.run_cg(f'WL_PROC={proc}; wl_daemon_pid() {{ echo 501; }}; wl_cgroup_delegated() {{ :; }}; {move}; wl_cgroup_delegate')
         return res, group
 
     def test_both_launcher_processes_go_into_the_leaf_before_the_controllers_are_enabled(self):
         res, group = self.delegate()
         self.assertIn("rc=0", res.stdout, res.stderr)
-        # a plain file keeps only the last write (cgroupfs moves one pid per write): the child goes last, after unshare
-        self.assertEqual((group / "init.scope/cgroup.procs").read_text().split(), ["501"])
-        self.assertIn('"$parent" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs" &&\n    printf \'%s\\n\' "$pid" >', CTL.read_text())
+        self.assertEqual((group / "init.scope/cgroup.procs").read_text().split(), ["500", "501"], "unshare first, then its child")
+        self.assertIn('wl_cgroup_move() { printf \'%s\\n\' "$1" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs"; }', CTL.read_text())
         self.assertEqual((group / "cgroup.subtree_control").read_text().strip(), "+cpuset +cpu +io +memory +hugetlb +pids",
                          "every controller the group has, as liblxc would enable them itself")
 
@@ -532,13 +534,24 @@ class CgroupTests(Fixture):
         for label, kw in (("parent is not unshare", {"comm": "bash"}),
                           ("child already elsewhere", {"child_cg": "0::/polyseat-unraid-workloads/init.scope"}),
                           ("parent in another group", {"parent_cg": "0::/elsewhere"}),
-                          ("another process in the group", {"group_procs": "777"})):
+                          ("another process in the group", {"group_procs": "777", "others": ((777, 1, "sh", "0::/polyseat-unraid-workloads"),)}),
+                          ("a child of unshare, not of the daemon", {"group_procs": "778", "others": ((778, 500, "sh", "0::/polyseat-unraid-workloads"),)})):
             with self.subTest(label):
                 shutil.rmtree(self.dir / "cg", ignore_errors=True)
                 shutil.rmtree(self.dir / "fakeproc", ignore_errors=True)
                 res, group = self.delegate(**kw)
                 self.assertIn("rc=1", res.stdout, res.stderr)
                 self.assertEqual((group / "cgroup.subtree_control").read_text(), "", "no controller may be enabled")
+
+    def test_what_the_launcher_started_before_the_move_follows_it_into_the_leaf(self):
+        # the launcher's mount or sleep, forked while it was still in the group (found by the dry run on Tower)
+        res, group = self.delegate(group_procs="502\n503\n504", others=((502, 501, "sleep", "0::/polyseat-unraid-workloads"),
+                                                                       (503, 502, "sh", "0::/polyseat-unraid-workloads")))
+        self.assertIn("rc=0", res.stdout, res.stderr)
+        # 504 exited before it could be looked at; cgroupfs drops it by itself, so its failed move does not count
+        self.assertEqual((group / "init.scope/cgroup.procs").read_text().split(), ["500", "501", "502", "503", "504"])
+        self.assertEqual((group / "cgroup.procs").read_text(), "")
+        self.assertNotEqual((group / "cgroup.subtree_control").read_text(), "")
 
     def test_delegation_is_complete_only_with_every_controller_of_the_group(self):
         self.cg()

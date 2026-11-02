@@ -4586,12 +4586,24 @@ wl_cgroup_delegated() { # every controller the group has is enabled below it, at
   for c in cpu cpuset memory pids $have; do [[ $on == *" $c "* ]] || return 1; done
 }
 
+wl_cgroup_move() { printf '%s\n' "$1" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs"; }
+
+wl_proc_descends() { # pid ancestor : the process is the ancestor's child, grandchild, ...
+  local p=$1 i proc=${WL_PROC:-/proc}
+  for ((i = 0; i < 8; i++)); do
+    p=$(awk '$1 == "PPid:" { print $2 }' "$proc/$p/status" 2>/dev/null) && [[ $p =~ ^[0-9]+$ && $p != 0 ]] || return 1
+    [[ $p == "$2" ]] && return 0
+  done
+  return 1
+}
+
 # The launcher enters the group itself (canary_launch), so that the group is the root of the daemon's cgroup namespace, and
 # waits there. Controllers can be enabled below a group only while it holds no process (cgroup v2's no-internal-process rule):
 # both launcher processes, unshare and the namespace's first process (later incusd), go into the leaf first, then the group
-# enables every controller it has. That order is checked, not assumed: anything else left in the group refuses.
+# enables every controller it has. That order is checked, not assumed: anything else left in the group refuses,
+# except the launcher's own short-lived children (they follow it into the leaf).
 wl_cgroup_delegate() {
-  local i pid="" parent on="" c proc=${WL_PROC:-/proc}
+  local i pid="" parent on="" c p left proc=${WL_PROC:-/proc}
   for ((i = 0; i < 100; i++)); do
     pid=$(wl_daemon_pid 2>/dev/null) && break
     pid=""
@@ -4602,10 +4614,21 @@ wl_cgroup_delegate() {
   [[ $parent =~ ^[0-9]+$ && $(< "$proc/$parent/comm") == unshare &&
      $(< "$proc/$pid/cgroup") == "0::/${WL_CGROUP##*/}" && $(< "$proc/$parent/cgroup") == "0::/${WL_CGROUP##*/}" ]] 2>/dev/null ||
     { log error "workloads: the daemon's launcher is not where it was started"; return 1; }
-  { printf '%s\n' "$parent" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs" &&
-    printf '%s\n' "$pid" > "$WL_CGROUP/$WL_DAEMON_LEAF/cgroup.procs"; } ||
+  { wl_cgroup_move "$parent" && wl_cgroup_move "$pid"; } ||
     { log error "workloads: cannot move the daemon into $WL_DAEMON_LEAF"; return 1; }
-  [[ -z $(< "$WL_CGROUP/cgroup.procs") ]] || { log error "workloads: an unexpected process is in $WL_CGROUP"; return 1; }
+  # What the launcher started before the move (mount, sleep, ...) stays behind until it exits, and the group must be
+  # empty before it can enable a controller: the daemon's own descendants follow it, anything else is refused.
+  for ((i = 0; i < 50; i++)); do
+    left=$(< "$WL_CGROUP/cgroup.procs")
+    [[ -z $left ]] && break
+    for p in $left; do
+      wl_proc_descends "$p" "$pid" || [[ ! -e $proc/$p ]] ||
+        { log error "workloads: an unexpected process is in $WL_CGROUP: $p"; return 1; }
+      wl_cgroup_move "$p" 2>/dev/null || true
+    done
+    sleep 0.1
+  done
+  [[ -z $(< "$WL_CGROUP/cgroup.procs") ]] || { log error "workloads: processes remain in $WL_CGROUP"; return 1; }
   for c in $(< "$WL_CGROUP/cgroup.controllers"); do on+="+$c "; done
   printf '%s\n' "${on% }" > "$WL_CGROUP/cgroup.subtree_control" && wl_cgroup_delegated ||
     { log error "workloads: cannot enable the controllers ($(< "$WL_CGROUP/cgroup.controllers")) below $WL_CGROUP"; return 1; }
