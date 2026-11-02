@@ -31,6 +31,13 @@ case "$1" in
       broken) exit 1 ;;
       *) echo "the workloads daemon exists only in an owner-mode build" >&2; exit 2 ;;
     esac ;;
+  incus-overview)
+    case "$(get incus)" in
+      up) echo '{"ok":true,"play":{"state":"running","seats":[{"name":"seat1","status":"Running","ips":["192.168.178.50","fe80::1"],"cpu_pct":12.5,"mem_bytes":1073741824,"mem_max":null},{"name":"Bad Seat","status":"Running"},{"name":"seat2","status":"Stopped","ips":[],"cpu_pct":null,"mem_bytes":null,"mem_max":null}]},"workloads":{"state":"running","memory_max_mb":28672,"cpus":"0-15","instances":[{"name":"ubuntudev","status":"Running","autostart":true,"ips":["192.168.178.144","<i>"],"cpu_pct":3,"mem_bytes":4294967296,"mem_max":8589934592,"evil":"<b>"},{"name":"x","status":"Stopped","autostart":"true","ips":"x","cpu_pct":"high","mem_bytes":-1}]}}'; exit 0 ;;
+      evil) echo '{"play":"x","workloads":{"state":"<script>","memory_max_mb":"lots","cpus":"a;b","instances":"x"}}'; exit 0 ;;
+      broken) exit 1 ;;
+      *) echo "the workloads daemon exists only in an owner-mode build" >&2; exit 2 ;;
+    esac ;;
 esac
 if [[ -n $fail && $fail != 0 ]]; then get stderr | base64 -d >&2; exit "$fail"; fi
 echo "done" >&2

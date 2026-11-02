@@ -272,7 +272,7 @@ class PackageTests(unittest.TestCase):
             base = "usr/local/emhttp/plugins/polyseat-unraid"
             for name in ("scripts/polyseatctl", "event/disks_mounted", "event/stopping_svcs"):
                 self.assertEqual(members[f"{base}/{name}"].mode, 0o755, name)
-            for name in ("PolyseatTool.page", "PolyseatSettings.page", "PolyseatTile.page", "Polyseat.page", "schema.json",
+            for name in ("PolyseatTool.page", "Incus.page", "PolyseatSettings.page", "PolyseatTile.page", "Polyseat.page", "schema.json",
                          "include/lib.php", "include/api.php", "js/psu.js", "css/psu.css", "icons/polyseat-unraid.svg"):
                 self.assertEqual(members[f"{base}/{name}"].mode, 0o644, name)
             for member in members.values():
@@ -395,6 +395,7 @@ class DenylistTests(unittest.TestCase):
         PLUGIN / "src/emhttp/event/disks_mounted",
         PLUGIN / "src/emhttp/event/stopping_svcs",
         PLUGIN / "src/emhttp/PolyseatTool.page",
+        PLUGIN / "src/emhttp/Incus.page",
         PLUGIN / "src/emhttp/PolyseatSettings.page",
         PLUGIN / "src/emhttp/PolyseatTile.page",
         PLUGIN / "src/emhttp/include/lib.php",

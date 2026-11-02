@@ -68,6 +68,7 @@
       case 'play_stop': return 'STOP';
       case 'play_recover': return 'WIEDERHERSTELLEN';
       case 'workloads_stop': return 'STOP WORKLOADS';
+      case 'workload_stop': return String(subject || ''); /* one container: its exact name */
       case 'restart': return 'RESTART';
       case 'config_reset': return 'RESET';
       default: return '';
@@ -219,6 +220,77 @@
     var state = resp.data.state;
     return { start: state === 'stopped' || state === 'failed',
              stop: state === 'starting' || state === 'running' || state === 'degraded' || state === 'orphaned' };
+  };
+
+  /* ---- the Incus table: play seats and workload containers, one row each. resp is the API reply of action=incus; mirrors
+     psu_incus_view() in lib.php. */
+
+  PSU.fmtBytes = function (n) {
+    return typeof n === 'number' && isFinite(n) && n >= 0 ? PSU.fmtKb(n / 1024) : '-';
+  };
+
+  /* Incus' own status words: Running is up, Stopped is quiet, anything else (Starting, Stopping, Frozen, ...) is in motion. */
+  PSU.incusStatusClass = function (status) {
+    if (status === 'Running') { return 'ok'; }
+    if (status === 'Stopped') { return 'muted'; }
+    return status === 'Error' ? 'crit' : 'warn';
+  };
+
+  PSU.incusRows = function (resp) {
+    var d = resp && resp.ok ? resp.data : null;
+    if (!d) { return []; }
+    var rows = [];
+    var play = d.play || {}, wl = d.workloads || {};
+    var wlLimit = typeof wl.memory_max_mb === 'number' && wl.memory_max_mb > 0 ? wl.memory_max_mb * 1048576 : null;
+    function ram(inst, fallbackLimit) {
+      var limit = typeof inst.mem_max === 'number' ? inst.mem_max : fallbackLimit;
+      if (typeof inst.mem_bytes !== 'number') { return '-'; }
+      return PSU.fmtBytes(inst.mem_bytes) + ' / ' + (typeof limit === 'number' ? PSU.fmtBytes(limit) : 'no limit');
+    }
+    function cpu(inst) { return typeof inst.cpu_pct === 'number' ? inst.cpu_pct.toFixed(1) + ' %' : '-'; }
+    (Array.isArray(play.seats) ? play.seats : []).forEach(function (s) {
+      rows.push({ kind: 'seat', name: s.name, type: 'Seat', daemon: 'Play', status: s.status, cls: PSU.incusStatusClass(s.status),
+                  ips: Array.isArray(s.ips) ? s.ips : [], cpu: cpu(s), ram: ram(s, null), memBytes: s.mem_bytes, autostart: '-' });
+    });
+    (Array.isArray(wl.instances) ? wl.instances : []).forEach(function (c) {
+      rows.push({ kind: 'workload', name: c.name, type: 'Container', daemon: 'Workloads', status: c.status, cls: PSU.incusStatusClass(c.status),
+                  ips: Array.isArray(c.ips) ? c.ips : [], cpu: cpu(c), ram: ram(c, wlLimit), memBytes: c.mem_bytes,
+                  autostart: c.autostart ? 'yes' : 'no' });
+    });
+    return rows;
+  };
+
+  /* Start and Stop of one workload container. The daemon must be running (the controller refuses anything else), a start
+     needs a stopped container and a stop a running one; seats are never offered: polyseatd manages them. */
+  PSU.incusButtons = function (status, resp, row) {
+    var off = { start: false, stop: false };
+    var d = resp && resp.ok ? resp.data : null;
+    if (!row || row.kind !== 'workload' || !d || !d.workloads || d.workloads.state !== 'running') { return off; }
+    if (!status || status.release_gate === 'closed' || status.approval_mode !== 'owner') { return off; }
+    return { start: row.status === 'Stopped', stop: row.status === 'Running' };
+  };
+
+  /* A confirmed Start or Stop keeps its button off, and the row says so, until the container's status changes (a stop takes up
+     to two minutes). pending maps a container name to {action, from: the status at the click, since}. */
+  var ROW_PENDING_MAX_MS = 200000;
+  PSU.settleRowPending = function (pending, rows, now) {
+    var out = {};
+    Object.keys(pending || {}).forEach(function (name) {
+      var p = pending[name];
+      if (!p || typeof p.since !== 'number' || now - p.since > ROW_PENDING_MAX_MS) { return; }
+      var row = (rows || []).filter(function (r) { return r.kind === 'workload' && r.name === name; })[0];
+      if (row && row.status !== p.from) { return; }
+      out[name] = p;
+    });
+    return out;
+  };
+
+  PSU.tileSummary = function (resp) {
+    var rows = PSU.incusRows(resp);
+    if (!resp || !resp.ok) { return 'Status unavailable'; }
+    if (!resp.data) { return 'Not in this build'; }
+    var up = rows.filter(function (r) { return r.status === 'Running'; }).length;
+    return up + ' of ' + rows.length + ' running';
   };
 
   /* metrics.persistent: where the plugin keeps data that outlives a session, with the room left there. Only well-formed rows. */
@@ -382,6 +454,70 @@
     });
   }
 
+  /* The Incus table of the page. pending (container name -> {action, from, since}) keeps a just-confirmed button off. */
+  function paintIncus(scope, resp, status, pending, onAct) {
+    var body = scope.querySelector('[data-bind="incus-rows"]');
+    var wl = resp && resp.ok && resp.data ? resp.data.workloads : null;
+    setText(scope, 'workloads-memory', wl ? (wl.memory_max_mb > 0 ? wl.memory_max_mb + ' MB' : 'unlimited') : '-');
+    setText(scope, 'workloads-cpus', wl ? (wl.cpus || 'all') : '-');
+    if (!body) { return; }
+    body.textContent = '';
+    var rows = PSU.incusRows(resp);
+    if (!rows.length) {
+      var text = !resp || !resp.ok ? 'Instance list unavailable.' : (!resp.data ? 'Not in this build.' : 'No seats or containers yet.');
+      body.appendChild(h('tr', {}, [h('td', { colspan: '9', class: 'psu-muted', text: text })]));
+    }
+    rows.forEach(function (r) {
+      var allowed = PSU.incusButtons(status, resp, r);
+      var busy = pending && pending[r.name];
+      var actions = [];
+      if (r.kind === 'workload') {
+        var start = h('button', { type: 'button', class: 'psu-btn primary', 'data-do': 'container-start', 'data-name': r.name,
+                                  text: busy && busy.action === 'start' ? 'Starting\u2026' : 'Start' });
+        var stop = h('button', { type: 'button', class: 'psu-btn danger', 'data-do': 'container-stop', 'data-name': r.name,
+                                 text: busy && busy.action === 'stop' ? 'Stopping\u2026' : 'Stop' });
+        start.disabled = !allowed.start || !!busy;
+        stop.disabled = !allowed.stop || !!busy;
+        if (onAct) {
+          start.addEventListener('click', function () { onAct('start', r); });
+          stop.addEventListener('click', function () { onAct('stop', r); });
+        }
+        actions = [start, stop];
+      }
+      body.appendChild(h('tr', {}, [
+        h('td', { 'data-label': 'Name' }, [h('strong', { text: r.name })]),
+        h('td', { 'data-label': 'Type', text: r.type }),
+        h('td', { 'data-label': 'Daemon', text: r.daemon }),
+        h('td', { 'data-label': 'Status' }, [h('span', { class: 'psu-pill ' + r.cls, text: r.status })]),
+        h('td', { 'data-label': 'IPv4', text: r.ips.length ? r.ips.join(', ') : '-' }),
+        h('td', { 'data-label': 'CPU', text: r.cpu }),
+        h('td', { 'data-label': 'RAM', text: r.ram }),
+        h('td', { 'data-label': 'Autostart', text: r.autostart }),
+        h('td', {}, [h('div', { class: 'psu-actions' }, actions)])
+      ]));
+    });
+  }
+
+  /* The dashboard tile: a status dot, the name, the address and the memory in use, per instance. Read-only. */
+  function paintIncusTile(scope, resp) {
+    setText(scope, 'tile-summary', PSU.tileSummary(resp));
+    var list = scope.querySelector('[data-bind="incus-list"]');
+    if (!list) { return; }
+    list.textContent = '';
+    var rows = PSU.incusRows(resp);
+    if (!rows.length) {
+      list.appendChild(h('div', { class: 'psu-muted', text: !resp || !resp.ok ? 'Instance list unavailable.' : 'No seats or containers.' }));
+    }
+    rows.forEach(function (r) {
+      list.appendChild(h('div', { class: 'psu-tile-row', title: r.type + ' (' + r.daemon + '), ' + r.status }, [
+        h('span', { class: 'psu-dot ' + r.cls, 'aria-label': r.status }),
+        h('span', { class: 'psu-tile-name', text: r.name }),
+        h('span', { class: 'psu-tile-ip', text: r.ips.length ? r.ips[0] : '-' }),
+        h('span', { class: 'psu-tile-ram', text: PSU.fmtBytes(r.memBytes) })
+      ]));
+    });
+  }
+
   function paintMetrics(scope, m) {
     if (!m) { return; }
     var memUsed = m.memory.total_kb - m.memory.available_kb;
@@ -417,12 +553,13 @@
     var timer = null;
     function tick() {
       if (document.hidden) { return; }
-      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('play'), PSU.api('workloads')]).then(function (r) {
+      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('play'), PSU.api('workloads'), PSU.api('incus')]).then(function (r) {
         if (r[0].ok) { paintStatus(scope, r[0].data); cfg.gate = r[0].data.release_gate; scope.dispatchEvent(new CustomEvent('psu:status', { detail: r[0].data })); }
         else { paintStatus(scope, null); }
         if (r[1].ok) { paintMetrics(scope, r[1].data); }
         paintPlay(scope, r[2]);
         paintWorkloads(scope, r[3]);
+        paintIncusTile(scope, r[4]);
       });
     }
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { tick(); } });
@@ -489,10 +626,12 @@
       if (phrase) { f.confirm = typed; }
       /* the button is off from here on, before the request is even sent */
       if (opts.pending) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: true } })); }
+      if (opts.onSend) { opts.onSend(); }
       return PSU.post(action, f).then(function (resp) {
         notify(scope, resp.ok ? 'ok' : 'crit', resp.ok ? label + ' completed.' : PSU.errorText(resp));
         /* a refused or failed request changes no state: nothing to wait for, the button is free again */
         if (opts.pending && !resp.ok) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: false } })); }
+        if (opts.onFail && !resp.ok) { opts.onFail(); }
         scope.dispatchEvent(new CustomEvent('psu:refresh'));
       });
     });
@@ -532,10 +671,12 @@
     var lastStatus = null;
     var lastPlay = null;
     var lastWorkloads = null;
+    var lastIncus = null;
     var pending = {};
+    var rowPending = {};
 
     function refreshAll() {
-      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('list'), PSU.api('play'), PSU.api('workloads')]).then(function (r) {
+      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('list'), PSU.api('play'), PSU.api('workloads'), PSU.api('incus')]).then(function (r) {
         if (r[0].ok) { lastStatus = r[0].data; paintStatus(scope, lastStatus); cfg.gate = lastStatus.release_gate; applyLocks(); }
         else { paintStatus(scope, null); }
         if (r[1].ok) { paintMetrics(scope, r[1].data); }
@@ -545,8 +686,30 @@
         renderBundles(scope, r[2], lastStatus);
         paintPlay(scope, r[3]);
         paintWorkloads(scope, r[4]);
+        lastIncus = r[5];
+        paintTable();
         applyLocks();
       });
+    }
+
+    function paintTable() {
+      rowPending = PSU.settleRowPending(rowPending, PSU.incusRows(lastIncus), Date.now());
+      paintIncus(scope, lastIncus, lastStatus, rowPending, onContainer);
+    }
+
+    /* Start needs no phrase; Stop asks for the container's exact name. Seats have no buttons: polyseatd manages them. */
+    function onContainer(action, row) {
+      if (rowPending[row.name]) { return; }
+      var fields = { name: row.name };
+      var mark = { on: function () { rowPending[row.name] = { action: action, from: row.status, since: Date.now() }; paintTable(); },
+                   off: function () { delete rowPending[row.name]; paintTable(); } };
+      if (action === 'start') {
+        runAction(scope, 'Start ' + row.name, 'workload_start', fields, row.name, { alwaysConfirm: true, onSend: mark.on, onFail: mark.off,
+          body: 'Start the container ' + row.name + '. It is checked against the Incus policy first.' });
+      } else {
+        runAction(scope, 'Stop ' + row.name, 'workload_stop', fields, row.name, { danger: true, onSend: mark.on, onFail: mark.off,
+          body: 'Stop the container ' + row.name + ' cleanly (up to 2 minutes). Its services are unavailable until it is started again.' });
+      }
     }
 
     function applyLocks() {

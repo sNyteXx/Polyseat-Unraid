@@ -534,7 +534,8 @@ require_mutation_allowed() {
         # approval, and a signed build leaves it to the operator on the console.
         play-recover) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-recover exists only in an owner-mode build" ;;
         # The permanent workloads daemon is an owner-mode feature too; its own settings and guards replace the token.
-        workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run)
+        workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
+        workloads-instance-start | workloads-instance-stop | incus-overview)
           [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "the workloads daemon exists only in an owner-mode build" ;;
         # Owner mode: the admin's click (same-origin POST, CSRF token) is the approval of a settings change, not a
         # session; the canary whitelist still applies. boot only verifies and logs there (cmd_boot).
@@ -1323,15 +1324,17 @@ canary_command_allowed() {
       [[ $CANARY_OPERATION -ne 1 ]] && return 0 ;;
   esac
   if [[ $CANARY_OPERATION -eq 9 ]]; then
-    # The permanent workloads daemon: the bootstrap of a fresh workspace, queries, and the stops of its stop sequence.
-    # Instances are created and configured by the operator with the incus client (docs/workloads.md), never by the
-    # controller: it never starts, deletes, execs into or changes the devices of one.
+    # The permanent workloads daemon: the bootstrap of a fresh workspace, queries, the stops of its stop sequence, and the
+    # start of one listed container (workloads-instance-start; its stop is the stop of the sequence). Instances are created
+    # and configured by the operator with the incus client (docs/workloads.md), never by the controller: it never deletes,
+    # execs into or changes the devices of one, and starts only the one it was asked to.
     case "$*" in
       "storage create $WL_POOL dir source=$INCUS_DIR/storage-pools/$WL_POOL" | \
       "profile device add default root disk path=/ pool=$WL_POOL" | \
       "query /1.0/storage-pools/$WL_POOL" | 'query /1.0/profiles/default' | 'query /1.0/instances?recursion=2' | \
       "admin shutdown --timeout $WL_SHUTDOWN_TIMEOUT") return 0 ;;
     esac
+    [[ $# -eq 2 && $1 == start && $2 =~ $PLAY_NAME_RE ]] && return 0 # workloads-instance-start: one listed container
     [[ $# -eq 4 && $1 == stop && $2 =~ $PLAY_NAME_RE && "$3 $4" == "--timeout $WL_STOP_TIMEOUT" ]] && return 0
     [[ $# -eq 5 && $1 == stop && $2 =~ $PLAY_NAME_RE && "$3 $4 $5" == '--force --timeout 10' ]] && return 0
     [[ $# -eq 4 && $1 == config && $2 == set && $3 =~ $PLAY_NAME_RE && $4 == boot.autostart=false ]] && return 0
@@ -5082,6 +5085,140 @@ cmd_workloads_status() { # read-only: one JSON object
      updated: ($file.updated // null), policy: ($file.policy // {ok: true, violations: []}), instances: ($file.instances // [])}'
 }
 
+# ---- one container, started or stopped from the Incus page (owner builds)
+# The two verbs are the only way the WebUI touches a single container: start NAME and stop NAME --timeout WL_STOP_TIMEOUT, both
+# on the workloads daemon, only for a name the owner listed (WORKLOADS_INSTANCES), only while the supervisor reports "running"
+# (it keeps the policy guard going), and a start only while the instance and the daemon are inside the policy. Play seats
+# belong to polyseatd and are not reachable here. The containers are still created and configured with the incus client.
+wl_instance_guard() { # verb name : the checks both verbs share; dies with the reason, changes nothing
+  local verb=$1 name=${2:-} state
+  [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner ]] ||
+    die $EX_BLOCKED "$verb needs an owner-mode build"
+  [[ $name =~ $PLAY_NAME_RE ]] || die $EX_USAGE "usage: $verb NAME (lower-case letters, digits and dashes)"
+  wl_log_enable
+  wl_enter
+  wl_instances_setting | grep -qxF -- "$name" || die $EX_BLOCKED "$name is not listed in WORKLOADS_INSTANCES"
+  state=$(cmd_workloads_status | jq -r '.state // ""') || state=""
+  [[ $state == running ]] || die $EX_BLOCKED "the workloads daemon is not running (state: ${state:-unknown}); $verb needs state running"
+}
+
+cmd_workloads_instance_start() { # NAME
+  local name out
+  [[ $# -eq 1 ]] || die $EX_USAGE "usage: workloads-instance-start NAME"
+  name=$1
+  wl_instance_guard workloads-instance-start "$name"
+  out=$(wl_policy_check) || die $EX_BLOCKED "the Incus policy could not be evaluated; $name was not started"
+  if grep -q -e '^global' -e "^instance $name: " <<< "$out"; then
+    die $EX_BLOCKED "$name was not started: outside the policy ($(head -n 3 <<< "$out" | tr '\n' ';' | head -c 300))"
+  fi
+  log info "workloads-instance-start: starting $name"
+  INCUS_CMD_TIMEOUT=60 run_incus start "$name" >/dev/null || die $EX_HEALTH "incus could not start $name"
+  printf 'started %s\n' "$name"
+}
+
+cmd_workloads_instance_stop() { # NAME
+  local name
+  [[ $# -eq 1 ]] || die $EX_USAGE "usage: workloads-instance-stop NAME"
+  name=$1
+  wl_instance_guard workloads-instance-stop "$name"
+  log info "workloads-instance-stop: stopping $name (up to ${WL_STOP_TIMEOUT}s)"
+  INCUS_CMD_TIMEOUT=$((WL_STOP_TIMEOUT + 30)) run_incus stop "$name" --timeout "$WL_STOP_TIMEOUT" >/dev/null ||
+    die $EX_HEALTH "incus could not stop $name within ${WL_STOP_TIMEOUT}s"
+  printf 'stopped %s\n' "$name"
+}
+
+# ---- the Incus overview (read-only)
+# One JSON object for the Incus page and the dashboard tile: the play daemon's state and seats, the workloads daemon's state,
+# limits and containers, and per instance what its cgroup says (CPU % of one CPU over 0.5 s, memory.current, memory.max).
+# The instances come from the files the two supervisors keep (polyseatd-status.json, workloads-status.json): Incus is never asked.
+cg_file() { # dir file : the one-line number (or "max") in a cgroup file, if the file is a regular file and says exactly that
+  local f=$1/$2 v
+  [[ -f $f && ! -L $f ]] || return 1
+  { v=$(< "$f"); } 2>/dev/null || return 1
+  [[ $v =~ ^([0-9]+|max)$ ]] || return 1
+  printf '%s\n' "$v"
+}
+
+cg_usage_usec() { # dir : usage_usec of the group's cpu.stat
+  local f=$1/cpu.stat key val
+  [[ -f $f && ! -L $f ]] || return 1
+  while read -r key val; do
+    [[ $key == usage_usec && $val =~ ^[0-9]+$ ]] && { printf '%s\n' "$val"; return 0; }
+  done < "$f" 2>/dev/null
+  return 1
+}
+
+incus_cgroup_dir() { # kind name : the container's payload group (workloads: the new layout, then the one below daemon/); no symlinks
+  local name=$2 p
+  local -a candidates
+  [[ $name =~ $PLAY_NAME_RE ]] || return 1
+  if [[ $1 == seat ]]; then
+    candidates=("$WL_CGROUP_ROOT/polyseat-unraid-canary/daemon/lxc.payload.$name")
+  else
+    candidates=("$WL_CGROUP/lxc.payload.$name" "$WL_CGROUP/daemon/lxc.payload.$name")
+  fi
+  for p in "${candidates[@]}"; do
+    if [[ -d $p && ! -L $p ]]; then printf '%s\n' "$p"; return 0; fi
+  done
+  return 1
+}
+
+cmd_incus_overview() {
+  local play wl stats="" i kind name dir mb cpus a b delta tenths cpu mem max
+  local -a kinds=() names=() dirs=() first=()
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: incus-overview"
+  # play_state first: it reads the play instance's files, wl_enter (in cmd_workloads_status) points the globals at the other one.
+  play=$(play_state 2>/dev/null) || play='{"state":"unavailable"}'
+  jq -e 'type == "object"' <<< "$play" >/dev/null 2>&1 || play='{"state":"unavailable"}'
+  wl=$(cmd_workloads_status) || die $EX_CORRUPT "cannot work out the state of the workloads daemon"
+  mb=$(cfg_get WORKLOADS_MEMORY_MB 0) cpus=$(cfg_get WORKLOADS_CPUS "")
+  schema_validate WORKLOADS_MEMORY_MB "$mb" || mb=0
+  schema_validate WORKLOADS_CPUS "$cpus" || cpus=""
+  while IFS=$'\t' read -r kind name; do
+    [[ $name =~ $PLAY_NAME_RE ]] || continue
+    kinds+=("$kind") names+=("$name")
+  done < <(jq -r --arg re "$PLAY_NAME_RE" '
+      ((.seats // []) | if type == "array" then . else [] end | map(select(type == "object" and (.name | type == "string" and test($re)))) | .[] | ["seat", .name] | @tsv)' <<< "$play"
+    jq -r --arg re "$PLAY_NAME_RE" '
+      ((.instances // []) | if type == "array" then . else [] end | map(select(type == "object" and (.name | type == "string" and test($re)))) | .[] | ["workload", .name] | @tsv)' <<< "$wl")
+  for i in "${!names[@]}"; do
+    dirs[i]=$(incus_cgroup_dir "${kinds[i]}" "${names[i]}") || dirs[i]=""
+    first[i]=""
+    [[ -z ${dirs[i]} ]] || first[i]=$(cg_usage_usec "${dirs[i]}") || first[i]=""
+  done
+  (( ${#names[@]} == 0 )) || sleep 0.5
+  for i in "${!names[@]}"; do
+    dir=${dirs[i]} cpu=null mem=null max=null
+    if [[ -n $dir ]]; then
+      a=${first[i]}
+      if [[ -n $a ]] && b=$(cg_usage_usec "$dir") && (( b >= a )); then
+        delta=$((b - a)) tenths=$((delta / 500)) # delta microseconds over 0.5 s = delta / 5000 percent, in tenths
+        cpu="$((tenths / 10)).$((tenths % 10))"
+      fi
+      mem=$(cg_file "$dir" memory.current) || mem=null
+      [[ $mem =~ ^[0-9]+$ ]] || mem=null
+      max=$(cg_file "$dir" memory.max) || max=null
+      [[ $max =~ ^[0-9]+$ ]] || max=null # "max" = no limit
+    fi
+    stats+=$(jq -nc --arg k "${kinds[i]}:${names[i]}" --argjson c "$cpu" --argjson m "$mem" --argjson x "$max" \
+      '{($k): {cpu_pct: $c, mem_bytes: $m, mem_max: $x}}')$'\n'
+  done
+  stats=$(jq -sc 'add // {}' <<< "$stats")
+  jq -n --argjson play "$play" --argjson wl "$wl" --argjson stats "$stats" --argjson mb "$mb" --arg cpus "$cpus" --arg re "$PLAY_NAME_RE" '
+    def ips: [(.ips // []) | if type == "array" then .[] else empty end | select(type == "string")];
+    def stat($kind): . as $i | ($stats[$kind + ":" + $i.name] // {cpu_pct: null, mem_bytes: null, mem_max: null});
+    def valid: type == "object" and (.name | type == "string" and test($re)) and (.status | type == "string");
+    {ok: true,
+     play: ({state: ($play.state // "unavailable")} +
+            (if ($play.reason | type) == "string" then {reason: $play.reason} else {} end) +
+            {url: ($play.url // null), alive: ($play.alive // null), expires_at: ($play.expires_at // null), last_end: ($play.last_end // null),
+             seats: [(($play.seats // []) | if type == "array" then .[] else empty end) | select(valid) |
+                     {name, status, ips: ips} + stat("seat")]}),
+     workloads: {state: ($wl.state // "stopped"), memory_max_mb: $mb, cpus: $cpus,
+                 instances: [(($wl.instances // []) | if type == "array" then .[] else empty end) | select(valid) |
+                             {name, status, autostart: ((.autostart // "") == "true"), ips: ips} + stat("workload")]}}'
+}
+
 workloads_boot() { # owner boot path: the permanent workloads daemon is the one thing that starts by itself (WORKLOADS_ENABLED)
   local out="$LOG_DIR/$PLUGIN.log"
   [[ -d $LOG_DIR && ! -L $LOG_DIR && ! -L $out ]] || { log error "boot: the controller log is not usable; the workloads daemon was not started"; return 1; }
@@ -5884,6 +6021,8 @@ usage: polyseatctl COMMAND [args]
              play-stop [--wait SECONDS] | play-status (aliases of polyseatd-stop/-status, no token)
              play-recover (after a session ended without a clean stop: prove nothing runs, restore the host, record it)
              workloads-start | workloads-stop [--wait SECONDS] | workloads-status (the permanent Incus; docs/workloads.md)
+             workloads-instance-start NAME | workloads-instance-stop NAME (one listed container; the daemon must be running)
+             incus-overview (read-only: play seats and workload containers with state, addresses, CPU and memory, as JSON)
              workloads-recover --approve (reopen a workspace without a clean-stop record, once nothing of it runs)
  installs (need --approve): stage ARCHIVE MANIFEST SIG | activate SHA | update ARCHIVE MANIFEST SIG
                             rollback | recover | uninstall
@@ -5917,7 +6056,8 @@ main() {
     stage | config-set | config-reset | activate | update | rollback | recover | uninstall | start | stop | restart | boot | canary-smoke | seat-image-stage | desktop-smoke | gpu-smoke | steam-smoke | steam-session | steam-session-pin | \
     steam-session-status | steam-session-stop | persist-smoke | daemon-stage | polyseatd-session | polyseatd-play | \
     polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | \
-    workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run) ;;
+    workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
+    workloads-instance-start | workloads-instance-stop | incus-overview) ;;
     *) usage ;;
   esac
   require_mutation_allowed "$cmd" "${args[@]}"
@@ -5955,6 +6095,9 @@ main() {
       workloads-start) cmd_workloads_start "${args[@]}"; return ;;
       workloads-stop) cmd_workloads_stop "${args[@]}"; return ;;
       workloads-recover) cmd_workloads_recover; return ;;
+      workloads-instance-start) cmd_workloads_instance_start "${args[@]}"; return ;;
+      workloads-instance-stop) cmd_workloads_instance_stop "${args[@]}"; return ;;
+      incus-overview) cmd_incus_overview "${args[@]}"; return ;;
       workloads-run) cmd_workloads_run "${args[@]}"; return ;;
       # A second click must be refused at once, not queued behind the running session for two minutes.
       play-start) play_lock_free || die $EX_PENDING "a play session or another controller operation is already running" ;;
@@ -5986,7 +6129,8 @@ main() {
     polyseatd-play) cmd_polyseatd_play "${args[@]}"; owner_session_end $? ;;
     play-start) cmd_play_start "${args[@]}" ;;
     play-recover) cmd_play_recover "${args[@]}" ;;
-    workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run)
+    workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
+    workloads-instance-start | workloads-instance-stop | incus-overview)
       die $EX_BLOCKED "the workloads daemon needs an owner-mode canary build" ;;
     start)
       require_no_journal

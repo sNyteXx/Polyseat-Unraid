@@ -367,10 +367,11 @@ class AllowlistTests(unittest.TestCase):
                         f"storage create workloads dir source={self.INCUS}/storage-pools/workloads",
                         "profile device add default root disk path=/ pool=workloads",
                         "admin shutdown --timeout 60", "stop ubuntudev --timeout 120", "stop ubuntudev --force --timeout 10",
-                        "config set ubuntudev boot.autostart=false"):
+                        "config set ubuntudev boot.autostart=false", "start ubuntudev", "start test-2"):
             with self.subTest(command=command):
                 self.assertTrue(self.allowed(9, command))
-        for command in ("start ubuntudev", "delete ubuntudev", "delete ubuntudev --force", "init images:ubuntu/26.04 x",
+        for command in ("start Bad_Name", "start", "start ubuntudev --force", "start ubuntudev x", "start -d", "start images:ubuntu/26.04",
+                        "restart ubuntudev", "delete ubuntudev", "delete ubuntudev --force", "init images:ubuntu/26.04 x",
                         "exec ubuntudev -- sh", "admin shutdown", "admin shutdown --timeout 600", "stop ubuntudev",
                         "stop ubuntudev --timeout 5", "stop ubuntudev --force --timeout 5", "stop ubuntudev --force",
                         "stop Bad_Name --timeout 120", "stop ubuntudev --timeout 120 --force",
@@ -396,6 +397,8 @@ class AllowlistTests(unittest.TestCase):
                         "stop seat1 --timeout 90", "query /1.0/profiles/default x"):
             self.assertFalse(self.allowed(9, command), command)
         self.assertTrue(self.allowed(8, "stop seat1 --timeout 90"))
+        for operation in (1, 2, 3, 4, 5, 6, 7, 8):
+            self.assertFalse(self.allowed(operation, "start ubuntudev"), operation)
         for operation in (1, 2, 3, 4, 5, 6, 7):
             self.assertFalse(self.allowed(operation, "stop ubuntudev --timeout 120"))
             self.assertFalse(self.allowed(operation, "query /1.0/instances?recursion=2"))
@@ -1169,6 +1172,182 @@ class CommandLineTests(Fixture):
         self.assertEqual(status()["state"], "stopped")
 
 
+class IncusOverviewTests(Fixture):
+    """incus-overview: play seats and workload containers in one JSON object, CPU and memory read from cgroup files."""
+
+    def cg(self, rel, usage=None, current=None, maximum=None):
+        d = self.dir / "cg" / rel
+        d.mkdir(parents=True)
+        if usage is not None:
+            (d / "cpu.stat").write_text(f"usage_usec {usage}\nuser_usec 1\nsystem_usec 1\n")
+        if current is not None:
+            (d / "memory.current").write_text(f"{current}\n")
+        if maximum is not None:
+            (d / "memory.max").write_text(f"{maximum}\n")
+        return d
+
+    def overview(self, pre="", sleeper=""):
+        # the 0.5 s between the two CPU samples is a function here: it advances the fake counters instead of waiting
+        res = self.bash(f"{pre}\nsleep() {{ {sleeper or ':'}; }}\ncmd_incus_overview", api=False, check=0)
+        return json.loads(res.stdout)
+
+    def status_file(self, instances, state="running"):
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "workloads-status.json").write_text(json.dumps({"schema": 1, "state": state, "instances": instances}))
+
+    def test_shape_with_both_cgroup_layouts_and_a_missing_memory_controller(self):
+        self.cfg(WORKLOADS_INSTANCES="ubuntudev test", WORKLOADS_MEMORY_MB="28672", WORKLOADS_CPUS="0-15")
+        self.status_file([
+            {"name": "ubuntudev", "type": "container", "status": "Running", "autostart": "true", "ips": ["192.168.178.144"]},
+            {"name": "test", "type": "container", "status": "Running", "autostart": "false", "ips": []},
+            {"name": "off", "type": "container", "status": "Stopped", "autostart": "", "ips": []},
+            {"name": "Bad Name", "status": "Running", "ips": []}])
+        self.cg("polyseat-unraid-workloads/lxc.payload.ubuntudev", usage=1_000_000, current=4_294_967_296, maximum="max")   # new layout
+        self.cg("polyseat-unraid-workloads/daemon/lxc.payload.test", usage=2_000_000)   # current layout, no memory controller
+        self.cg("polyseat-unraid-workloads/daemon/lxc.payload.ubuntudev", usage=5, current=1, maximum=2)   # the new layout wins
+        self.cg("polyseat-unraid-canary/daemon/lxc.payload.seat1", usage=10_000_000, current=1_073_741_824, maximum=2_147_483_648)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "polyseatd-status.json").write_text(json.dumps({"alive": True, "url": "https://192.168.178.24:47800", "expires_at": 2000000000,
+            "seats": [{"name": "seat1", "status": "Running", "autostart": "false"}, {"name": "Bad Seat", "status": "Running"},
+                      {"name": "seat2", "status": "Stopped"}]}))
+        sleeper = ('for f in "$D"/cg/polyseat-unraid-workloads/lxc.payload.ubuntudev "$D"/cg/polyseat-unraid-workloads/daemon/lxc.payload.test '
+                   '"$D"/cg/polyseat-unraid-canary/daemon/lxc.payload.seat1; do read -r _ v < "$f/cpu.stat"; '
+                   'printf "usage_usec %s\\n" $((v + 250000)) > "$f/cpu.stat"; done')  # 250 ms of CPU in 0.5 s = 50 %
+        out = self.overview('exec 6> "$LOCKFILE"; flock -n 6; exec 7> "$WL_LOCKFILE"; flock -n 7', sleeper)
+        self.assertEqual(out["ok"], True)
+        self.assertEqual(out["play"]["state"], "running")
+        self.assertEqual(out["play"]["url"], "https://192.168.178.24:47800")
+        self.assertEqual([s["name"] for s in out["play"]["seats"]], ["seat1", "seat2"])
+        seat1, seat2 = out["play"]["seats"]
+        self.assertEqual(seat1, {"name": "seat1", "status": "Running", "ips": [], "cpu_pct": 50.0, "mem_bytes": 1073741824, "mem_max": 2147483648})
+        self.assertEqual(seat2, {"name": "seat2", "status": "Stopped", "ips": [], "cpu_pct": None, "mem_bytes": None, "mem_max": None})
+        wl = out["workloads"]
+        self.assertEqual((wl["state"], wl["memory_max_mb"], wl["cpus"]), ("running", 28672, "0-15"))
+        by = {i["name"]: i for i in wl["instances"]}
+        self.assertEqual(sorted(by), ["off", "test", "ubuntudev"])
+        self.assertEqual(by["ubuntudev"], {"name": "ubuntudev", "status": "Running", "autostart": True, "ips": ["192.168.178.144"],
+                                           "cpu_pct": 50.0, "mem_bytes": 4294967296, "mem_max": None})   # memory.max "max" is no limit
+        self.assertEqual(by["test"], {"name": "test", "status": "Running", "autostart": False, "ips": [],
+                                      "cpu_pct": 50.0, "mem_bytes": None, "mem_max": None})   # no memory.current in this layout
+        self.assertEqual((by["off"]["cpu_pct"], by["off"]["mem_bytes"]), (None, None))
+
+    def test_without_any_daemon_it_is_an_empty_but_valid_answer(self):
+        out = self.overview()
+        self.assertEqual(out["play"]["state"], "idle")
+        self.assertEqual(out["play"]["seats"], [])
+        self.assertEqual((out["workloads"]["state"], out["workloads"]["instances"]), ("stopped", []))
+        self.assertEqual((out["workloads"]["memory_max_mb"], out["workloads"]["cpus"]), (0, ""))
+
+    def test_cgroup_files_are_read_only_when_they_are_what_they_should_be(self):
+        self.status_file([{"name": "ubuntudev", "status": "Running", "autostart": "true", "ips": []}])
+        real = self.cg("elsewhere", usage=7, current=77, maximum=777)
+        (self.dir / "cg/polyseat-unraid-workloads").mkdir()
+        (self.dir / "cg/polyseat-unraid-workloads/lxc.payload.ubuntudev").symlink_to(real)   # a symlinked group is never followed
+        grp = self.cg("polyseat-unraid-workloads/daemon/lxc.payload.ubuntudev", usage="notanumber", current="12 34", maximum="-1")
+        (grp / "cpu.stat").write_text("usage_usec abc\n")
+        out = self.overview()
+        inst = out["workloads"]["instances"][0]
+        self.assertEqual((inst["cpu_pct"], inst["mem_bytes"], inst["mem_max"]), (None, None, None))
+        # a counter that went backwards is no percentage
+        (grp / "cpu.stat").write_text("usage_usec 100\n")
+        out = self.overview(sleeper='printf "usage_usec 50\\n" > "$D/cg/polyseat-unraid-workloads/daemon/lxc.payload.ubuntudev/cpu.stat"')
+        self.assertIsNone(out["workloads"]["instances"][0]["cpu_pct"])
+
+    def test_the_overview_never_asks_incus(self):
+        self.status_file([{"name": "ubuntudev", "status": "Running", "autostart": "true", "ips": ["192.168.178.144"]}])
+        self.overview()
+        self.assertEqual(self.calls(), [])
+        body = re.search(r"^cmd_incus_overview\(\) \{.*?^\}", CTL.read_text(), re.M | re.S).group(0)
+        self.assertNotIn("run_incus", body)
+        self.assertNotIn("incus ", body.replace("incus-overview", ""))
+
+
+class InstanceStartStopTests(Fixture):
+    def running(self):
+        """What the supervisor does: holds the lock and reports `running`."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "workloads-status.json").write_text(json.dumps({"state": "running", "instances": []}))
+        return 'exec 7> "$WL_LOCKFILE"; flock -n 7;'
+
+    def test_start_and_stop_run_exactly_one_incus_command_each(self):
+        pre = self.running()
+        res = self.bash(f"{pre} cmd_workloads_instance_start ubuntudev; echo rc=$?; cmd_workloads_instance_stop ubuntudev; echo rc=$?")
+        self.assertEqual(res.stdout.count("rc=0"), 2, res.stdout + res.stderr)
+        calls = [c for c in self.calls() if not c.startswith("query")]
+        self.assertEqual(calls, ["start ubuntudev", "stop ubuntudev --timeout 120"])
+        log = (self.dir / "var/log/polyseat-unraid/polyseat-unraid.log").read_text()
+        self.assertIn("workloads-instance-start: starting ubuntudev", log)
+        self.assertIn("workloads-instance-stop: stopping ubuntudev", log)
+
+    def refused(self, verb, name, pre=None, **kw):
+        pre = self.running() if pre is None else pre
+        res = self.bash(f"{pre} cmd_workloads_instance_{verb} {name}", **kw)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertEqual([c for c in self.calls() if c.startswith(("start", "stop"))], [], "nothing may reach Incus")
+        return res
+
+    def test_bad_names_and_arguments_are_usage_errors(self):
+        for verb in ("start", "stop"):
+            for name in ("'Bad Name'", "'x;y'", "-d", "'../x'", "''", "UPPER", "'a b'"):
+                with self.subTest(verb=verb, name=name):
+                    self.assertEqual(self.refused(verb, name).returncode, 1)
+            self.assertEqual(self.refused(verb, "ubuntudev extra").returncode, 1)
+            self.assertEqual(self.bash(f"cmd_workloads_instance_{verb}").returncode, 1)
+
+    def test_only_listed_instances(self):
+        for verb in ("start", "stop"):
+            res = self.refused(verb, "other")
+            self.assertIn("not listed in WORKLOADS_INSTANCES", res.stderr)
+
+    def test_the_daemon_must_be_running_and_not_in_transition(self):
+        for verb in ("start", "stop"):
+            (self.run_dir / "workloads-status.json").unlink(missing_ok=True)
+            res = self.refused(verb, "ubuntudev", pre="")                       # no supervisor at all
+            self.assertIn("state: stopped", res.stderr)
+            for state in ("starting", "stopping", "degraded", "failed"):
+                self.run_dir.mkdir(parents=True, exist_ok=True)
+                (self.run_dir / "workloads-status.json").write_text(json.dumps({"state": state}))
+                res = self.refused(verb, "ubuntudev", pre='exec 7> "$WL_LOCKFILE"; flock -n 7;')
+                self.assertIn("needs state running", res.stderr, (verb, state))
+
+    def test_a_start_is_refused_for_a_violation_of_the_instance_or_a_global_one_but_a_stop_is_not(self):
+        bad = good_instance()
+        bad["config"]["security.privileged"] = "true"
+        self.set_api([bad, good_instance("test")])
+        self.cfg(WORKLOADS_INSTANCES="ubuntudev test")
+        res = self.refused("start", "ubuntudev")
+        self.assertIn("outside the policy", res.stderr)
+        res = self.bash(f"{self.running()} cmd_workloads_instance_start test; echo rc=$?")        # another instance's violation does not matter
+        self.assertIn("rc=0", res.stdout)
+        self.assertIn("start test", self.calls())
+        self.set_api([good_instance()], projects=[{"name": "default"}, {"name": "extra"}])   # a global violation
+        (self.dir / "calls").unlink()
+        self.assertIn("outside the policy", self.refused("start", "ubuntudev").stderr)
+        # stopping a container is always what the owner may want, even then
+        res = self.bash(f"{self.running()} cmd_workloads_instance_stop ubuntudev; echo rc=$?")
+        self.assertIn("rc=0", res.stdout)
+        self.assertIn("stop ubuntudev --timeout 120", self.calls())
+
+    def test_an_unreadable_policy_refuses_the_start(self):
+        res = self.bash(f"{self.running()} run_incus() {{ return 1; }}; cmd_workloads_instance_start ubuntudev")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("could not be evaluated", res.stderr)
+
+    def test_an_incus_failure_is_reported(self):
+        wrap = 'eval "real_$(declare -f run_incus)"; run_incus() { [[ $1 == start || $1 == stop ]] && return 1; real_run_incus "$@"; }'
+        for verb in ("start", "stop"):
+            res = self.bash(f"{self.running()} {wrap}; cmd_workloads_instance_{verb} ubuntudev")
+            self.assertNotEqual(res.returncode, 0, verb)
+            self.assertIn("incus could not", res.stderr)
+
+    def test_the_verbs_exist_only_in_owner_builds_on_the_command_line(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+        for verb in ("workloads-instance-start", "workloads-instance-stop"):
+            res = sb.ctl(verb, "ubuntudev")
+            self.assertEqual(res.code, 2, res.text)
+
+
 class GateAndDispatchTests(unittest.TestCase):
     def gate(self, mode, gate, cmd, *extra):
         script = ('POLYSEAT_APPROVAL_MODE=$1 POLYSEAT_RELEASE_GATE=$2 ROOT=""; id() { printf "0\\n"; }; '
@@ -1176,7 +1355,8 @@ class GateAndDispatchTests(unittest.TestCase):
         return source_ctl(script, mode, gate, cmd, *extra)
 
     def test_the_workloads_verbs_exist_in_owner_builds_only_and_need_no_token(self):
-        for cmd in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run"):
+        for cmd in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run",
+                    "workloads-instance-start", "workloads-instance-stop", "incus-overview"):
             with self.subTest(cmd=cmd):
                 res = self.gate("owner", "canary", cmd)
                 self.assertIn("ALLOWED", res.stdout)
@@ -1208,17 +1388,22 @@ class GateAndDispatchTests(unittest.TestCase):
         early = main[:main.index("  acquire_lock\n")]
         for line in ("workloads-status) cmd_workloads_status; return ;;", 'workloads-start) cmd_workloads_start "${args[@]}"; return ;;',
                      'workloads-stop) cmd_workloads_stop "${args[@]}"; return ;;', "workloads-recover) cmd_workloads_recover; return ;;",
-                     'workloads-run) cmd_workloads_run "${args[@]}"; return ;;'):
+                     'workloads-run) cmd_workloads_run "${args[@]}"; return ;;',
+                     'workloads-instance-start) cmd_workloads_instance_start "${args[@]}"; return ;;',
+                     'workloads-instance-stop) cmd_workloads_instance_stop "${args[@]}"; return ;;',
+                     'incus-overview) cmd_incus_overview "${args[@]}"; return ;;'):
             self.assertIn(line, early)
         late = main[main.index("  acquire_lock\n"):]
         self.assertIn('die $EX_BLOCKED "the workloads daemon needs an owner-mode canary build"', late)
-        for verb in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run"):
+        for verb in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run",
+                     "workloads-instance-start", "workloads-instance-stop", "incus-overview"):
             self.assertIn(verb, main.split("require_mutation_allowed", 1)[0])
 
     def test_a_controller_without_the_owner_canary_build_refuses_every_verb_on_the_command_line(self):
         sb = Sandbox()
         self.addCleanup(sb.cleanup)
-        for verb in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run"):
+        for verb in ("workloads-start", "workloads-stop", "workloads-status", "workloads-recover", "workloads-run",
+                     "workloads-instance-start", "workloads-instance-stop", "incus-overview"):
             with self.subTest(verb=verb):
                 res = sb.ctl(verb, "--approve")
                 self.assertEqual(res.code, 2, res.text)

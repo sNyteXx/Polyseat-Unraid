@@ -130,9 +130,10 @@ function psu_origin_ok(array $server): bool
 /* ------------------------------------------------------- controller calls ---- */
 
 const PSU_READ_COMMANDS = ['status', 'metrics', 'list', 'config-get', 'logs', 'diagnose', 'preflight', 'health', 'verify',
-                           'polyseatd-status', 'play-status', 'workloads-status'];
+                           'polyseatd-status', 'play-status', 'workloads-status', 'incus-overview'];
 const PSU_WRITE_COMMANDS = ['start', 'stop', 'restart', 'activate', 'rollback', 'recover', 'config-set', 'config-reset',
-                            'play-start', 'play-stop', 'play-recover', 'workloads-start', 'workloads-stop'];
+                            'play-start', 'play-stop', 'play-recover', 'workloads-start', 'workloads-stop',
+                            'workloads-instance-start', 'workloads-instance-stop'];
 
 /** Allowlist for every argument vector the WebUI may ever pass to polyseatctl. */
 function psu_ctl_args_ok(array $args): bool
@@ -151,11 +152,13 @@ function psu_ctl_args_ok(array $args): bool
         case 'status':
             return $rest === [] || $rest === ['--json'];
         case 'metrics': case 'list': case 'config-get': case 'diagnose': case 'preflight': case 'health':
-        case 'polyseatd-status': case 'play-status': case 'workloads-status':
+        case 'polyseatd-status': case 'play-status': case 'workloads-status': case 'incus-overview':
         case 'start': case 'stop': case 'restart': case 'config-reset':
         case 'play-start': case 'play-stop': case 'play-recover': // no --approve and no --wait from the web: the controller writes its own approval
         case 'workloads-start': case 'workloads-stop': // no --boot, --wait or --approve either; workloads-recover is console-only
             return $rest === [];
+        case 'workloads-instance-start': case 'workloads-instance-stop': // exactly one container name; the controller checks it against WORKLOADS_INSTANCES
+            return count($rest) === 1 && preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D', $rest[0]) === 1;
         case 'verify':
             return $rest === [] || (count($rest) === 1 && preg_match('/^[0-9a-f]{64}$/D', $rest[0]) === 1);
         case 'logs':
@@ -287,6 +290,62 @@ function psu_workloads_view(array $status): array
     ];
 }
 
+/** A non-negative number (int or float) or null; anything else is null. */
+function psu_num_or_null($value, float $max = 1.0e15)
+{
+    return (is_int($value) || is_float($value)) && $value >= 0 && $value <= $max ? $value : null;
+}
+
+/**
+ * What the Incus table and the dashboard tile may show of incus-overview: per instance (play seats and workload containers)
+ * name, state, IPv4 addresses, CPU percent and memory, plus the two daemons' state and the workloads limits. Everything else
+ * is dropped, and a name or state that is not well-formed drops its row.
+ */
+function psu_incus_view(array $data): array
+{
+    $rows = function ($list, bool $withAutostart): array {
+        $out = [];
+        foreach (array_slice(is_array($list) ? $list : [], 0, 64) as $inst) {
+            if (!is_array($inst) || !is_string($inst['name'] ?? null) || !is_string($inst['status'] ?? null)
+                || preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D', $inst['name']) !== 1
+                || preg_match('/^[A-Za-z]{1,16}$/D', $inst['status']) !== 1) {
+                continue;
+            }
+            $ips = [];
+            foreach (array_slice(is_array($inst['ips'] ?? null) ? $inst['ips'] : [], 0, 8) as $ip) {
+                if (is_string($ip) && preg_match('/^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$/D', $ip) === 1) {
+                    $ips[] = $ip;
+                }
+            }
+            $row = ['name' => $inst['name'], 'status' => $inst['status'], 'ips' => $ips,
+                    'cpu_pct' => psu_num_or_null($inst['cpu_pct'] ?? null, 100000.0),
+                    'mem_bytes' => psu_num_or_null($inst['mem_bytes'] ?? null), 'mem_max' => psu_num_or_null($inst['mem_max'] ?? null)];
+            if ($withAutostart) {
+                $row['autostart'] = ($inst['autostart'] ?? false) === true;
+            }
+            $out[] = $row;
+        }
+        return $out;
+    };
+    $play = is_array($data['play'] ?? null) ? $data['play'] : [];
+    $wl = is_array($data['workloads'] ?? null) ? $data['workloads'] : [];
+    $playStates = ['idle', 'busy', 'running', 'needs-recovery'];
+    $wlStates = ['stopped', 'starting', 'running', 'degraded', 'stopping', 'failed', 'orphaned'];
+    $cpus = is_string($wl['cpus'] ?? null) && preg_match('/^[0-9]+(?:[,-][0-9]+)*$/D', $wl['cpus']) === 1 ? $wl['cpus'] : '';
+    return [
+        'play' => [
+            'state' => is_string($play['state'] ?? null) && in_array($play['state'], $playStates, true) ? $play['state'] : 'unknown',
+            'seats' => $rows($play['seats'] ?? null, false),
+        ],
+        'workloads' => [
+            'state' => is_string($wl['state'] ?? null) && in_array($wl['state'], $wlStates, true) ? $wl['state'] : 'stopped',
+            'memory_max_mb' => is_int($wl['memory_max_mb'] ?? null) && $wl['memory_max_mb'] >= 0 && $wl['memory_max_mb'] <= 100000000 ? $wl['memory_max_mb'] : 0,
+            'cpus' => $cpus,
+            'instances' => $rows($wl['instances'] ?? null, true),
+        ],
+    ];
+}
+
 /** @return array{code:int,out:string,err:string,timeout:bool} */
 function psu_run_ctl(array $args, int $timeoutSeconds = 60): array
 {
@@ -369,6 +428,7 @@ function psu_confirm_phrase(string $action, string $subject = ''): string
         case 'play_stop': return 'STOP';
         case 'play_recover': return 'WIEDERHERSTELLEN';
         case 'workloads_stop': return 'STOP WORKLOADS'; // not STOP: the containers of the owner's dev box go down with it
+        case 'workload_stop': return $subject; // one container: its exact name
         case 'restart': return 'RESTART';
         case 'config_reset': return 'RESET';
     }
@@ -421,6 +481,17 @@ function psu_handle(array $server, array $get, array $post): array
             $data = psu_json_from($result);
             if ($data !== null) {
                 return $reply(200, ['ok' => true, 'data' => psu_workloads_view($data), 'now' => time()]);
+            }
+            return $result['code'] === 2 ? $reply(200, ['ok' => true, 'data' => null, 'now' => time()])
+                                         : $reply(502, ['ok' => false, 'error' => 'unavailable']);
+        }
+        if ($action === 'incus') {
+            // Read-only: play seats and workload containers in one list. The controller refuses (exit 2) in a build without
+            // the workloads daemon; the page then shows the play part it has from the other actions.
+            $result = psu_run_ctl(['incus-overview'], 15);
+            $data = psu_json_from($result);
+            if ($data !== null) {
+                return $reply(200, ['ok' => true, 'data' => psu_incus_view($data), 'now' => time()]);
             }
             return $result['code'] === 2 ? $reply(200, ['ok' => true, 'data' => null, 'now' => time()])
                                          : $reply(502, ['ok' => false, 'error' => 'unavailable']);
@@ -480,6 +551,15 @@ function psu_handle(array $server, array $get, array $post): array
             $args = ['workloads-stop'];
             $phrase = psu_confirm_phrase('workloads_stop');
             break;
+        case 'workload_start': case 'workload_stop':
+            // One workload container (never a seat: those belong to polyseatd). Stop needs its exact name typed.
+            $name = psu_str($post['name'] ?? '');
+            if (preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D', $name) !== 1) {
+                return $reply(400, ['ok' => false, 'error' => 'params']);
+            }
+            $args = [$action === 'workload_start' ? 'workloads-instance-start' : 'workloads-instance-stop', $name];
+            $phrase = $action === 'workload_stop' ? psu_confirm_phrase('workload_stop', $name) : '';
+            break;
         case 'rollback':
             $args = ['rollback', '--approve'];
             $phrase = psu_confirm_phrase('rollback');
@@ -536,14 +616,14 @@ function psu_handle(array $server, array $get, array $post): array
     }
 
     // The permanent workloads daemon exists only where an admin's click is the approval too.
-    if (in_array($action, ['workloads_start', 'workloads_stop'], true) && ($status['approval_mode'] ?? 'signed') !== 'owner') {
+    if (in_array($action, ['workloads_start', 'workloads_stop', 'workload_start', 'workload_stop'], true) && ($status['approval_mode'] ?? 'signed') !== 'owner') {
         return $reply(423, ['ok' => false, 'error' => 'locked',
                             'detail' => 'This build has no workloads daemon: it needs an owner-mode build.']);
     }
 
     // play-start verifies and stages hundreds of MB from the flash drive before it returns; play-recover reads the process
     // table and every instance's backup.yaml first; workloads-start verifies the runtime.
-    $slow = in_array($action, ['service', 'activate', 'rollback', 'recover', 'play_start', 'play_recover', 'workloads_start'], true);
+    $slow = in_array($action, ['service', 'activate', 'rollback', 'recover', 'play_start', 'play_recover', 'workloads_start', 'workload_start', 'workload_stop'], true);
     $result = psu_run_ctl($args, $slow ? 240 : 30);
     if ($result['timeout']) {
         return $reply(504, ['ok' => false, 'error' => 'timeout']);
