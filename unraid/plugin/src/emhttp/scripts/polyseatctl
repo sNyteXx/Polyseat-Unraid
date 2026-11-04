@@ -3137,6 +3137,28 @@ polyseatd_library_resolve() { # the LIBRARY_PATH setting (else the default) is t
   POLYSEATD_LIBRARY_MOUNT=$path POLYSEATD_LIBRARY="$path/library"
 }
 
+# Unraid's emhttpd may set a share's top directory to 0777 nobody:users at array start (Tower 2026-11-04 14:15, after an unclean
+# shutdown: polyseat and polyseat-games); the plugin's two datasets must stay root's, and the checks then refuse every start.
+# Owner request 2026-11-04: exactly that share default is taken back, only on a ZFS dataset's own mount point, never below
+# it and never any other owner or mode (those stay for the checks to refuse).
+share_root_reclaim() { # logical path
+  local dir=$ROOT$1 src
+  [[ -d $dir && ! -L $dir && $(stat -c '%u %g %a' -- "$dir") == '99 100 777' ]] || return 0
+  if ! sandbox || ci_real_system; then
+    src=$(findmnt -n -o FSTYPE,TARGET --mountpoint "$dir" 2>/dev/null | tr -s ' ')
+    [[ $src == "zfs $dir" ]] || return 0
+  fi
+  { chown 0:0 -- "$dir" && chmod 0755 -- "$dir"; } || { log error "$1: cannot take it back from Unraid's share defaults"; return 1; }
+  log warn "$1: Unraid had set it to 0777 nobody:users (share defaults); back to root:root 0755"
+}
+
+share_roots_reclaim() { # the persistent dataset and the game library
+  share_root_reclaim "$PERSIST_MOUNT" || true
+  if (LOG_ENABLED=0; polyseatd_library_resolve) 2>/dev/null; then
+    polyseatd_library_resolve && share_root_reclaim "$POLYSEATD_LIBRARY_MOUNT" || true
+  fi
+}
+
 polyseatd_library_check() { # read-only: a dataset of its own is mounted at the library path, has a quota and only root writes its root
   local mp dataset fstype target src quota mode
   polyseatd_library_resolve || return 1
@@ -3897,6 +3919,7 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   # The approval: this host, these bytes, these actions, this long. Removed again unless the session was launched.
   # shellcheck disable=SC2154  # rc is assigned inside the trap itself
   trap 'rc=$?; [[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; gpu_hold_release polyseat-play; }; exit "$rc"' EXIT
+  share_roots_reclaim
   write_json_atomic "$OWNER_APPROVAL" "$(jq -n --arg host "$(canary_host_sha256)" --arg bundle "$sha" --arg seat "$seat_sha" \
     --arg daemon "$daemon_sha" --argjson now "$now" --argjson expires "$expires" --argjson actions "$OWNER_ACTIONS" \
     '{schema: 1, mode: "owner", host_sha256: $host, archive_sha256: $bundle, seat_image_sha256: $seat, daemon_sha256: $daemon,
@@ -5020,6 +5043,7 @@ cmd_workloads_start() { # [--boot] : check everything, launch the supervisor (de
       for ((i = 0; i < 120; i++)); do wl_root_delegated >/dev/null && break; sleep 5; done
     fi
   fi
+  share_roots_reclaim
   wl_precheck || die $EX_BLOCKED "workloads prechecks failed; nothing was started"
   rm -f -- "$WL_STOPFILE" "$WL_STATUS"
   wl_launch_detached run || die $EX_BLOCKED "cannot launch the workloads supervisor"
@@ -5535,6 +5559,7 @@ cmd_boot_owner() { # owner decision 2026-11-01: after a reboot nothing starts by
   if [[ -z $PTR_CURRENT ]]; then log info "boot: no bundle installed"; return 0; fi
   verify_bundle_files "$PTR_CURRENT" || die $EX_VERIFY "boot: bundle $PTR_CURRENT on the flash failed verification"
   log info "boot: bundle $PTR_CURRENT verified on the flash; nothing is started (a play session is started from the WebUI)"
+  share_roots_reclaim
   # The one exception, by the owner's setting: the permanent workloads daemon (never a play session).
   if [[ $(cfg_get WORKLOADS_ENABLED no) == yes ]]; then workloads_boot || log error "boot: the workloads daemon was not started"; fi
 }

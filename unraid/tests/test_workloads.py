@@ -1129,6 +1129,27 @@ class CommandLineTests(Fixture):
         text = CTL.read_text()
         self.assertNotIn('> "$WL_CGROUP_ROOT/cgroup.subtree_control"', text)
 
+    def test_unraids_share_defaults_are_taken_back_and_nothing_else(self):
+        # Tower 2026-11-04: emhttpd set polyseat and polyseat-games to 0777 nobody:users at array start; every start refused
+        res = self.bash(r'''
+          mkdir -p "$ROOT$PERSIST_MOUNT" "$ROOT/mnt/download/polyseat-games" "$ROOT/mnt/other"
+          stat() { case ${@: -1} in *polyseat-games) echo "${LIB_MODE:-99 100 777}" ;; *) echo "${PERSIST_MODE:-0 0 711}" ;; esac; }
+          chown() { echo "chown $*" >> "$D/calls"; }; chmod() { echo "chmod $*" >> "$D/calls"; }
+          share_roots_reclaim; echo "rc=$?"
+          PERSIST_MODE="99 100 777" LIB_MODE="99 100 775" share_roots_reclaim
+          PERSIST_MODE="1000 100 777" LIB_MODE="0 0 777" share_roots_reclaim
+          share_root_reclaim /mnt/missing; echo "rc=$?"''', api=False, check=0)
+        calls = (self.dir / "calls").read_text().splitlines()
+        self.assertEqual([c.split(" -- ")[0] + " " + c.rsplit("/", 1)[-1] for c in calls],
+                         ["chown 0:0 polyseat-games", "chmod 0755 polyseat-games", "chown 0:0 polyseat", "chmod 0755 polyseat"])
+        self.assertEqual(res.stdout.split(), ["rc=0", "rc=0"])
+        self.assertIn("back to root:root 0755", (self.dir / "var/log/polyseat-unraid/polyseat-unraid.log").read_text())
+        text = CTL.read_text()
+        for caller in ("cmd_boot_owner() {", "cmd_play_start() (", "cmd_workloads_start() {"):
+            body = text[text.index(caller):]
+            body = body[:body.index("\n}\n") if caller.endswith("{") else body.index("\n)\n")]
+            self.assertIn("share_roots_reclaim", body, caller)
+
     def test_no_pipeline_ends_in_a_grep_that_quits_early(self):
         # under pipefail, grep -q quitting at the first match can SIGPIPE the writer and fail the pipeline: a listed
         # instance read as unlisted (flaky InstanceStartStopTests, 2026-11-04). find -quit writes one line and is done.

@@ -61,6 +61,14 @@ The seat GPU (`0000:01:00.0`) also serves the GamingVM and, on Tower, a local LL
   GPU is bound to `nvidia`.
 - The GPU preflight itself is unchanged: it still decides read-only, and refuses if anything else holds the GPU.
 
+## Unraid's share defaults on the plugin's datasets
+
+The persistent dataset (`/mnt/cache/polyseat`) and the game library (`LIBRARY_PATH`, default `/mnt/download/polyseat-games`)
+must be `root:root` and writable by root only. Unraid's emhttpd can reset a share's top directory to `0777 nobody:users`
+at array start (Tower 2026-11-04 after an unclean shutdown); every play and workloads start then refused. `boot`,
+`play-start` and `workloads-start` take back exactly that default (`99 100 777` on a ZFS dataset's own mount point) to
+`root:root 0755` and log it; any other owner or mode is left for the checks to refuse. Nothing below the top directory changes.
+
 ## Memory floor: the session ends gracefully first
 
 A play session may load the host fully on purpose, but not to the point where Unraid itself is short of memory. The
