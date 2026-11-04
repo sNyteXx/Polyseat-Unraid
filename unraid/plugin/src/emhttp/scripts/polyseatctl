@@ -168,6 +168,7 @@ init_paths() {
   SLOTS="$RAM_DIR/slots"
   CURRENT="$RAM_DIR/current"
   RUN_DIR="$ROOT/var/run/$PLUGIN"
+  GPU_HOLD_DIR="$ROOT/var/run/gpu-holds"
   CANARY_SESSION="$RUN_DIR/canary-session.json"
   LOG_DIR="$ROOT/var/log/$PLUGIN"
   SUBID_DIR="$ROOT/etc"
@@ -2575,6 +2576,26 @@ cmd_desktop_smoke() (
   printf 'PASS: CPU-only desktop canary (systemd, headless sway, screenshot, Sunshine software encoder); no NIC, no GPU, no persistence claim.\n'
 )
 
+# The seat GPU is shared with other users the owner set up (owner request 2026-11-04): Docker containers carrying the label
+# polyseat.gpu-yield=true (Strata, a local LLM server) yield it, and a hold file in /var/run/gpu-holds tells them, the libvirt
+# hook of the GPU VMs and the strata-gate that someone else has it now. Only labelled containers are stopped, never started.
+GPU_YIELD_LABEL="polyseat.gpu-yield=true"
+
+gpu_hold_take() { # name : announce the hold, then stop the containers that yield the GPU
+  local ids names
+  { install -d -m 0755 -- "$GPU_HOLD_DIR" && : > "$GPU_HOLD_DIR/$1"; } || { log error "gpu: cannot write $GPU_HOLD_DIR/$1"; return 1; }
+  command -v docker >/dev/null 2>&1 || return 0
+  ids=$(timeout 20 docker ps -q --filter "label=$GPU_YIELD_LABEL" 2>/dev/null) || { log warn "gpu: Docker did not answer; no container stopped"; return 0; }
+  [[ -n $ids ]] || return 0
+  # shellcheck disable=SC2086  # ids are Docker's hex ids, one per word
+  names=$(timeout 20 docker inspect -f '{{.Name}}' $ids 2>/dev/null | tr -d / | tr '\n' ' ')
+  log info "gpu: stopping the containers that yield the GPU: ${names:-$ids}"
+  # shellcheck disable=SC2086
+  timeout 90 docker stop -t 30 $ids >/dev/null || { log error "gpu: a container that yields the GPU did not stop: ${names:-$ids}"; return 1; }
+}
+
+gpu_hold_release() { rm -f -- "$GPU_HOLD_DIR/$1"; }
+
 gpu_release_check() { # : no process of this plugin's bounded tree still holds the test GPU
   local minor held
   minor=$(awk -F: '/^Device Minor/ { gsub(/[ \t]/, "", $2); print $2 }' \
@@ -3669,6 +3690,8 @@ play_last_end_write() { # reason clean(true|false) [recovered(true|false)] : wha
 
 cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, on the LAN, until the operator stops it
   local dir="$RUN_DIR/play-evidence" ip pid="" cfg remaining expires deadline last guard=0 out i a ended
+  # play-start took the GPU hold for this session; every end gives it back (the full trap below takes this over).
+  trap 'gpu_hold_release polyseat-play' EXIT
   [[ $POLYSEAT_RELEASE_GATE == canary && $# -eq 0 ]] || die $EX_BLOCKED "polyseatd-play needs a canary build and takes no arguments"
   require_approval polyseatd-play
   require_no_journal
@@ -3686,6 +3709,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   remaining=$(( expires - $(date -u +%s) ))
   (( remaining >= POLYSEATD_MIN_SECONDS + POLYSEATD_TEARDOWN_SECONDS )) ||
     die $EX_BLOCKED "polyseatd-play needs $((POLYSEATD_MIN_SECONDS + POLYSEATD_TEARDOWN_SECONDS)) s left on the token, it has $remaining s"
+  gpu_hold_take polyseat-play || die $EX_BLOCKED "the GPU could not be taken over from the containers that share it; nothing was started"
   if ! gpu_preflight_run "$GPU_CANARY_PCI"; then
     for a in "${GPU_RES[@]}"; do [[ ${a%%$'\t'*} == FAIL ]] && log error "gpu-preflight: ${a#*$'\t'}"; done
     die $EX_BLOCKED "GPU is not available for seats now; nothing was started"
@@ -3699,7 +3723,8 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   # shellcheck disable=SC2154  # rc is assigned inside the trap itself
   trap 'rc=$?; if [[ -n $pid ]]; then polyseatd_stop "$pid" || true; fi
     if [[ $CANARY_RUN_OWNED -eq 1 ]]; then play_stop_seats || true; svc_stop full || rc=4; play_lxc_state_remove; fi
-    play_host_off || rc=4; polyseatd_run_state_remove || true; rm -f -- "$RUN_DIR/polyseatd-status.json"; exit "$rc"' EXIT
+    play_host_off || rc=4; polyseatd_run_state_remove || true; rm -f -- "$RUN_DIR/polyseatd-status.json"; gpu_hold_release polyseat-play
+    exit "$rc"' EXIT
   svc_start || exit $EX_HEALTH
   if ! INCUS_CMD_TIMEOUT=10 run_incus query /1.0/storage-pools/default >/dev/null 2>&1; then
     run_incus storage create default dir "source=$INCUS_DIR/storage-pools/default" || exit $EX_HEALTH
@@ -3766,6 +3791,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   polyseatd_run_state_remove || exit $EX_HEALTH
   rm -f -- "$RUN_DIR/polyseatd-stop" "$RUN_DIR/polyseatd-status.json" "$RUN_DIR/play-end-reason"
   play_last_end_write "$ended" true || log warn "play: cannot record how the session ended"
+  gpu_hold_release polyseat-play
   trap - EXIT
   printf 'PASS: play session ended (polyseatd on https://%s:%s, seats stopped, Incus clean stop recorded, host restored).\n' \
     "$ip" "$POLYSEATD_PORT"
@@ -3870,7 +3896,7 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   now=$(date -u +%s) expires=$(( now + 10#$hours * 3600 ))
   # The approval: this host, these bytes, these actions, this long. Removed again unless the session was launched.
   # shellcheck disable=SC2154  # rc is assigned inside the trap itself
-  trap 'rc=$?; [[ $launched -eq 1 ]] || rm -f -- "$OWNER_APPROVAL"; exit "$rc"' EXIT
+  trap 'rc=$?; [[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; gpu_hold_release polyseat-play; }; exit "$rc"' EXIT
   write_json_atomic "$OWNER_APPROVAL" "$(jq -n --arg host "$(canary_host_sha256)" --arg bundle "$sha" --arg seat "$seat_sha" \
     --arg daemon "$daemon_sha" --argjson now "$now" --argjson expires "$expires" --argjson actions "$OWNER_ACTIONS" \
     '{schema: 1, mode: "owner", host_sha256: $host, archive_sha256: $bundle, seat_image_sha256: $seat, daemon_sha256: $daemon,
@@ -3906,6 +3932,9 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   polyseatd_precheck || die $EX_BLOCKED "polyseatd prechecks failed; nothing was started"
   play_limits || die $EX_BLOCKED "PLAY_CPU_PERCENT or PLAY_MEMORY_MB is not usable; nothing was started"
   play_pin_precheck || die $EX_BLOCKED "PLAY_SEAT_CPUS is not usable on this host; nothing was started"
+  # The containers that share the GPU give it up here already, so that the preflight below sees it free; the session keeps
+  # the hold and gives it back when it ends.
+  gpu_hold_take polyseat-play || die $EX_BLOCKED "the GPU could not be taken over from the containers that share it; nothing was started"
   if ! gpu_preflight_run "$GPU_CANARY_PCI"; then
     for a in "${GPU_RES[@]}"; do [[ ${a%%$'\t'*} == FAIL ]] && log error "gpu-preflight: ${a#*$'\t'}"; done
     die $EX_BLOCKED "GPU is not available for seats now; nothing was started"
@@ -4264,6 +4293,7 @@ cmd_play_recover() ( # owner mode, root, under the lock: prove that nothing runs
   play_records_remove play-recover $PLAY_RECORDS polyseatd-status.json polyseatd-status.json.new "${CANARY_SESSION##*/}.reason" ||
     die $EX_BLOCKED "play-recover: the clean-stop record is written, but a session record could not be removed; run play-recover again after looking at it"
   play_last_end_write "$reason" false true || log warn "play-recover: cannot record how the session ended"
+  gpu_hold_release polyseat-play
   log info "play-recover: done; a new session can be started"
   printf 'recovered after %s: host restored, clean-stop record %s; a new session can be started\n' "$reason" "$([[ $existing -eq 1 ]] && echo kept || echo written)"
 )

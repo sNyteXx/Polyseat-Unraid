@@ -1530,6 +1530,41 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertIn("play_host_off || rc=4", body)  # the failure path restores the host too
 
+    def test_the_gpu_is_taken_over_before_the_preflight_and_given_back_on_every_end(self):
+        text = CTL.read_text()
+        body = re.search(r"^cmd_polyseatd_play\(\) \([^\n]*\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
+        self.assertLess(body.index("trap 'gpu_hold_release polyseat-play' EXIT"), body.index("gpu_hold_take polyseat-play ||"))
+        self.assertLess(body.index("gpu_hold_take polyseat-play ||"), body.index("gpu_preflight_run"))
+        self.assertEqual(body.count("gpu_hold_release polyseat-play"), 3)   # early trap, full trap, clean end
+        recover = text[text.index("play_recover_host_restore ||"):text.index("play-recover: done")]
+        self.assertIn("gpu_hold_release polyseat-play", recover)
+        start = re.search(r"^cmd_play_start\(\) \([^\n]*\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
+        self.assertLess(start.index("gpu_hold_take polyseat-play ||"), start.index("gpu_preflight_run"))
+        self.assertIn('[[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; gpu_hold_release polyseat-play; }', start)
+
+    def test_a_gpu_hold_stops_only_labelled_containers_and_is_written_first(self):
+        d = Path(tempfile.mkdtemp(prefix="polyseat-gpuhold-"))
+        self.addCleanup(shutil.rmtree, d)
+        script = f'''
+          source <(sed -n '/^GPU_YIELD_LABEL=/,/^gpu_hold_release()/p' "{CTL}")
+          log() {{ echo "log $*"; }}
+          timeout() {{ shift; "$@"; }}          # a real timeout would exec the real docker, not the stub below
+          GPU_HOLD_DIR={d}/holds
+          docker() {{ echo "docker $* hold=$(ls {d}/holds)" >> {d}/calls
+            case $1 in ps) echo abc123 ;; inspect) echo /strata-gyro ;; stop) return ${{STOP_RC:-0}} ;; esac; }}
+          gpu_hold_take polyseat-play; echo "rc=$?"
+          STOP_RC=1 gpu_hold_take polyseat-play; echo "rc=$?"
+          gpu_hold_release polyseat-play; ls {d}/holds | wc -l'''
+        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        calls = (d / "calls").read_text().splitlines()
+        self.assertEqual(calls[0], "docker ps -q --filter label=polyseat.gpu-yield=true hold=polyseat-play")
+        self.assertIn("docker stop -t 30 abc123 hold=polyseat-play", calls)
+        self.assertEqual(res.stdout.split()[-1], "0")
+        self.assertIn("rc=0", res.stdout)
+        self.assertIn("rc=1", res.stdout)
+        self.assertIn("did not stop: strata-gyro", res.stdout)
+        self.assertFalse(any(c.startswith("docker start") for c in calls))
+
 
 class NftStubTests(unittest.TestCase):
     """Incus 7.5.1 only knows nftables; Tower has no nft. The canary daemon gets a read-only stub so that a bridged

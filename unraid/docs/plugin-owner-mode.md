@@ -48,6 +48,19 @@ SHA-256, the actions `stage activate seat-image-stage daemon-stage polyseatd-pla
 to 24 hours in owner mode only** (`PLAY_OWNER_MAX_WINDOW`), because otherwise the setting's range would be a lie and
 there is no human to re-sign; the budget watchdog applies the same window. A signed build still caps at 6 hours.
 
+## Sharing the seat GPU with other users
+
+The seat GPU (`0000:01:00.0`) also serves the GamingVM and, on Tower, a local LLM server in Docker (Strata). Owner request
+2026-11-04: a session or VM start takes it over cleanly instead of being refused.
+- A Docker container carrying the label **`polyseat.gpu-yield=true`** gives the GPU up: `play-start` (and the session it
+  launches) stops every running container with that label (`docker stop -t 30`, bounded at 90 s) right before the GPU
+  preflight. The controller only stops such containers, it never starts one.
+- While the session runs, the hold file `/var/run/gpu-holds/polyseat-play` tells others that the GPU is taken; it is removed
+  on every end of the session (clean, failure path, `play-recover`). The libvirt hook of the GPU VMs writes
+  `/var/run/gpu-holds/vm-NAME` the same way; Strata's on-demand gate starts its server only while no hold exists and the
+  GPU is bound to `nvidia`.
+- The GPU preflight itself is unchanged: it still decides read-only, and refuses if anything else holds the GPU.
+
 ## Memory floor: the session ends gracefully first
 
 A play session may load the host fully on purpose, but not to the point where Unraid itself is short of memory. The
