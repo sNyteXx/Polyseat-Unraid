@@ -10,6 +10,53 @@ that changes behaviour, including changes that need seats to be built again.
 When that happens it is written here, because it is the one kind of update that
 costs a few minutes per seat rather than a restart.
 
+## 0.47.2
+
+**A new seat no longer stalls on its one package mirror.** The Arch image a
+seat is built from names a single mirror, mirrors.kernel.org in Dallas, and
+pacman gives up the whole transaction when it slows to nothing for ten
+seconds. That stopped joser's provisioning in September and louis's today, at
+the step that fetches a gigabyte or two. A seat whose list still has one server
+now gets Arch's own geo mirror first, then the first four of the host's list
+when the host is an Arch or an Arch derivative, then the image's mirror as the
+last resort; the original is kept beside it as `mirrorlist.image`. A list with
+two servers or more is somebody's choice and is left exactly as it is.
+
+No seat needs building again: it happens at the start of the packages step, so
+on the next provisioning or software update of a seat that needs it. The list
+was generated from this host's and every mirror in it answered.
+
+## 0.47.1
+
+**The library has a section per launcher.** Steam, Lutris, Faugus and the folders no launcher carries each have a heading now, with their games in the pool, the ones waiting after an uninstall, and the host's Share list for that launcher below them. Until now all of it was one table and the launcher showed only in the small print. A folder is under every launcher that carries an entry for it, which the daemon now reports per folder; a folder whose Lutris or Faugus entry has not been read yet stays under "Other folders" until the next round has read it. The columns line up across the sections.
+
+No seat needs building again. Looked at with made-up data, at desktop width and at phone width.
+
+## 0.47.0
+
+**Faugus is carried like Lutris.** Every seat now has Faugus Launcher, 2.5.6
+from a package of this repository, since it is in no Arch repository. A game in
+a seat's Faugus is a Moonlight card that starts it directly, and one whose
+folder is in the shared directory appears in every other seat's Faugus by
+itself: the daemon reads the entry where the game was added and writes one from
+it wherever the folder arrives, with that seat's own prefix, so its own saves,
+and the Proton CachyOS the seat already has instead of a second download. On
+the host, the Library section lists Faugus's games beside Lutris's, and Share
+moves one into `~/Games/shared` and points Faugus and its desktop shortcut at
+the new place. Launch arguments and commands run around a game do not travel,
+and nothing is written while Faugus is open, because it would save its own list
+over the new entry.
+
+The machinery is now one piece for both launchers, `share.go`. Nothing about
+Lutris changed on the way, apart from a folder that Faugus moves on the host
+being followed by Lutris's entries for it too, and the other way round.
+
+**Seats need provisioning** for Faugus itself, Generation 70. The cards and the
+carried entries need nothing else. Tested against copies of the host's and a
+seat's Faugus, and the launch command Faugus builds from a written entry was
+checked inside a container with the package installed; no game has been started
+from a carried entry yet.
+
 ## 0.46.0
 
 **Steam's screensaver stays off a running game.** Steam counts input and a
