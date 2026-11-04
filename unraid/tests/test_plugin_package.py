@@ -122,6 +122,14 @@ PLAY_UHID_LINES = {
 # the daemon starts (test_workloads pins the set and the one call site). It names the tool once, as a constant; the call
 # is `"$WL_MODPROBE" -- "$mod"`, which is not the word the denylist looks for.
 WORKLOADS_MODPROBE_LINES = {("", 'WL_MODPROBE="/sbin/modprobe"')}
+# Owner 2026-11-04: a play session takes the seat GPU over from Docker containers the owner labelled
+# polyseat.gpu-yield=true (Strata). Exactly these lines of gpu_hold_take, which only lists, names and stops such containers.
+GPU_YIELD_DOCKER_LINES = {
+    'command -v docker >/dev/null 2>&1 || return 0',
+    'ids=$(timeout 20 docker ps -q --filter "label=$GPU_YIELD_LABEL" 2>/dev/null) || { log warn "gpu: Docker did not answer; no container stopped"; return 0; }',
+    "names=$(timeout 20 docker inspect -f '{{.Name}}' $ids 2>/dev/null | tr -d / | tr '\\n' ' ')",
+    'timeout 90 docker stop -t 30 $ids >/dev/null || { log error "gpu: a container that yields the GPU did not stop: ${names:-$ids}"; return 1; }',
+}
 
 
 # The one systemctl the controller may name: upstream's session stop, run INSIDE a seat through `incus exec` as its
@@ -429,6 +437,9 @@ class DenylistTests(unittest.TestCase):
                             continue
                         if (path.name == "polyseatctl" and pattern == r"\bmodprobe\b"
                                 and (function, line.strip()) in WORKLOADS_MODPROBE_LINES):
+                            continue
+                        if (path.name == "polyseatctl" and pattern == r"\bdocker\b" and function == "gpu_hold_take"
+                                and line.strip() in GPU_YIELD_DOCKER_LINES):
                             continue
                         # The controller may *read* or log about these; it may not run them.
                         if pattern == r"\bmodprobe\b":
