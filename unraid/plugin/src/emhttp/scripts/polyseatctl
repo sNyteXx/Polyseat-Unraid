@@ -1633,7 +1633,7 @@ canary_leak_check() {
     # either daemon: this one's own (operation 9), or, for the play side, one whose INCUS_DIR is the workloads workspace.
     if [[ $exe == "$SLOTS"/*/payload/bin/incus ]]; then
       [[ $CANARY_OPERATION -eq 9 ]] && continue
-      { tr '\0' '\n' < "$proc/environ" | grep -qxF "INCUS_DIR=$ROOT$WL_DATA_DIR/incus"; } 2>/dev/null && continue
+      { tr '\0' '\n' < "$proc/environ" | grep -xF "INCUS_DIR=$ROOT$WL_DATA_DIR/incus" >/dev/null; } 2>/dev/null && continue
     fi
     if [[ -n $exe && $exe == "$SLOTS"/* ]]; then found+=" $pid"; continue; fi
     mapfile -d '' -t argv 2>/dev/null < "$proc/cmdline" || continue  # silence first: the process may be gone
@@ -3178,7 +3178,7 @@ polyseatd_run_state_remove() { # polyseatd's own RAM directory (observer records
   dir=$(lxc_mount_real "$POLYSEATD_RUN_STATE")
   [[ -e $dir || -L $dir ]] || return 0
   [[ -d $dir && ! -L $dir && $(stat -c %u -- "$dir") == 0 ]] || { log error "polyseatd: $POLYSEATD_RUN_STATE is not its directory"; return 1; }
-  ! awk -v r="$dir" '$5 == r || index($5, r "/") == 1' /proc/self/mountinfo | grep -q . ||
+  ! awk -v r="$dir" '$5 == r || index($5, r "/") == 1' /proc/self/mountinfo | grep . >/dev/null ||
     { log error "polyseatd: something is mounted below $POLYSEATD_RUN_STATE"; return 1; }
   # The input broker's marks (broker.py SEALED): a tree of empty directories named after device paths. Only such a
   # tree is removed, deepest first with rmdir; a file or link anywhere in it leaves all of it for inspection (run 28).
@@ -4537,16 +4537,19 @@ wl_runtime_ready() { # the pointer's bundle verified on the flash and its slot l
     { log error "workloads: the runtime slot is not in RAM and could not be rebuilt (controller busy?)"; return 1; }
 }
 
+wl_root_delegated() { # read-only : the controller the cgroup root does not delegate yet, if any (stdout)
+  local controller available enabled
+  available=" $(< "$WL_CGROUP_ROOT/cgroup.controllers") " enabled=" $(< "$WL_CGROUP_ROOT/cgroup.subtree_control") "
+  for controller in cpu cpuset memory pids; do
+    [[ $available == *" $controller "* && $enabled == *" $controller "* ]] || { printf '%s\n' "$controller"; return 1; }
+  done
+}
+
 wl_cgroup_precheck() { # read-only: before any state exists, and again right before the group is made
-  local controller available enabled mems
+  local controller mems
   [[ $(fs_type "$WL_CGROUP_ROOT") == cgroup2fs && ! -L $WL_CGROUP ]] || { log error "workloads: unified cgroup v2 required"; return 1; }
   [[ ! -e $WL_CGROUP ]] || { log error "workloads: $WL_CGROUP exists already; workloads-stop clears it"; return 1; }
-  available=" $(< "$WL_CGROUP_ROOT/cgroup.controllers") "
-  enabled=" $(< "$WL_CGROUP_ROOT/cgroup.subtree_control") "
-  for controller in cpu cpuset memory pids; do
-    [[ $available == *" $controller "* && $enabled == *" $controller "* ]] ||
-      { log error "workloads: $controller is not already delegated at cgroup root"; return 1; }
-  done
+  controller=$(wl_root_delegated) || { log error "workloads: $controller is not already delegated at cgroup root"; return 1; }
   mems=$(< "$WL_CGROUP_ROOT/cpuset.mems.effective") || return 1
   [[ $mems =~ ^[0-9]+([,-][0-9]+)*$ ]] || { log error "workloads: unexpected NUMA topology"; return 1; }
   wl_limits || { log error "workloads: WORKLOADS_CPUS or WORKLOADS_MEMORY_MB is not usable on this host"; return 1; }
@@ -4980,6 +4983,12 @@ cmd_workloads_start() { # [--boot] : check everything, launch the supervisor (de
   if [[ $boot -eq 1 ]]; then
     # At array start the pools may still be coming up.
     for ((i = 0; i < 24; i++)); do (LOG_ENABLED=0; persist_mount_check) >/dev/null 2>&1 && break; sleep 5; done
+    # Unraid's cgroup root delegates cpu some time after the pools are mounted (seen on Tower: only after Docker starts).
+    # Never enabled here; waited for, bounded.
+    if ! wl_root_delegated >/dev/null; then
+      log info "boot: waiting up to 10 min for the cgroup root to delegate cpu, cpuset, memory and pids"
+      for ((i = 0; i < 120; i++)); do wl_root_delegated >/dev/null && break; sleep 5; done
+    fi
   fi
   wl_precheck || die $EX_BLOCKED "workloads prechecks failed; nothing was started"
   rm -f -- "$WL_STOPFILE" "$WL_STATUS"
@@ -5044,7 +5053,7 @@ wl_nothing_runs() { # no daemon, no group, no process that belongs to the instan
     [[ $pid == "$$" || $pid == "$BASHPID" ]] && continue
     { cgroup=$(< "$proc/cgroup"); } 2>/dev/null || continue
     [[ $cgroup == "0::/${WL_CGROUP##*/}"* ]] && { log error "workloads: process $pid is still in the workloads group"; return 1; }
-    if { tr '\0' '\n' < "$proc/environ"; } 2>/dev/null | grep -qxF "INCUS_DIR=$INCUS_DIR"; then
+    if { tr '\0' '\n' < "$proc/environ"; } 2>/dev/null | grep -xF "INCUS_DIR=$INCUS_DIR" >/dev/null; then
       log error "workloads: process $pid still works on $INCUS_DIR"
       return 1
     fi
@@ -5121,7 +5130,7 @@ wl_instance_guard() { # verb name : the checks both verbs share; dies with the r
   [[ $name =~ $PLAY_NAME_RE ]] || die $EX_USAGE "usage: $verb NAME (lower-case letters, digits and dashes)"
   wl_log_enable
   wl_enter
-  wl_instances_setting | grep -qxF -- "$name" || die $EX_BLOCKED "$name is not listed in WORKLOADS_INSTANCES"
+  wl_instances_setting | grep -xF -- "$name" >/dev/null || die $EX_BLOCKED "$name is not listed in WORKLOADS_INSTANCES"
   state=$(cmd_workloads_status | jq -r '.state // ""') || state=""
   [[ $state == running ]] || die $EX_BLOCKED "the workloads daemon is not running (state: ${state:-unknown}); $verb needs state running"
 }

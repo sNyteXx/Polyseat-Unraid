@@ -71,7 +71,9 @@ current layout, `.../polyseat-unraid-workloads/daemon/lxc.payload.NAME`), seats 
 percentage of one CPU, `mem_bytes` is `memory.current`, `mem_max` is `memory.max` (`max` = no limit = `null`); anything that cannot
 be read is `null` (a group without the memory controller has no `memory.current`).
 
-**Start** (`workloads-start`, returns once the supervisor is launched; `--boot` also waits up to 2 minutes for the pool):
+**Start** (`workloads-start`, returns once the supervisor is launched; `--boot` also waits up to 2 minutes for the pool and
+up to 10 minutes for the cgroup root to delegate `cpu cpuset memory pids`, which Unraid does only some time after array start;
+on Tower 2026-11-04 the boot start failed three times on exactly that. The controller never enables a root controller itself):
 1. Takes the workloads lock, refuses over a daemon or cgroup of an earlier run (`workloads-stop` clears them).
 2. The active runtime must verify on the flash (one is activated once by `play-start`, or by `activate`). After a reboot its RAM slot is rebuilt from the flash, as `boot` does for
    other builds, under the controller lock (waits up to 60 s for it; a play session has the slot already and is not waited for).

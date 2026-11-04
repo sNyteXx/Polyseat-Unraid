@@ -1112,6 +1112,39 @@ class CommandLineTests(Fixture):
           cmd_workloads_start --boot''', api=False, check=0)
         self.assertEqual((self.dir / "probes").read_text().split(), ["probe"] * 3)
 
+    def test_boot_waits_for_the_cgroup_root_to_delegate_but_never_enables_a_controller(self):
+        # Tower: at array start the root delegates cpu only after Docker came up; the boot start failed there (2026-11-04)
+        res = self.bash(r'''
+          wl_runtime_ready() { :; }; wl_launch_detached() { :; }; persist_mount_check() { :; }
+          wl_precheck() { echo "precheck root=[$(< "$WL_CGROUP_ROOT/cgroup.subtree_control")]" >> "$D/order"; }
+          mkdir -p "$WL_CGROUP_ROOT"; printf 'cpuset cpu io memory pids\n' > "$WL_CGROUP_ROOT/cgroup.controllers"
+          printf 'memory pids\n' > "$WL_CGROUP_ROOT/cgroup.subtree_control"
+          wl_root_delegated() { echo probe >> "$D/order"
+            [[ $(grep -c probe "$D/order") -ge 3 ]] && printf 'cpuset cpu memory pids\n' > "$WL_CGROUP_ROOT/cgroup.subtree_control"
+            [[ $(< "$WL_CGROUP_ROOT/cgroup.subtree_control") == *cpu* ]]; }
+          cmd_workloads_start --boot''', api=False, check=0)
+        self.assertEqual((self.dir / "order").read_text().split("\n")[-2], "precheck root=[cpuset cpu memory pids]")
+        self.assertIn("waiting up to 10 min for the cgroup root", (self.dir / "var/log/polyseat-unraid/polyseat-unraid.log").read_text())
+        # an operator's start does not wait; and nothing writes the root's subtree_control
+        text = CTL.read_text()
+        self.assertNotIn('> "$WL_CGROUP_ROOT/cgroup.subtree_control"', text)
+
+    def test_no_pipeline_ends_in_a_grep_that_quits_early(self):
+        # under pipefail, grep -q quitting at the first match can SIGPIPE the writer and fail the pipeline: a listed
+        # instance read as unlisted (flaky InstanceStartStopTests, 2026-11-04). find -quit writes one line and is done.
+        bad = [line for line in CTL.read_text().splitlines()
+               if re.search(r"\|\s*grep -q", line) and "-print -quit" not in line]
+        self.assertEqual(bad, [])
+
+    def test_the_root_check_names_the_first_missing_controller(self):
+        res = self.bash(r'''
+          mkdir -p "$WL_CGROUP_ROOT"; printf 'cpuset cpu io memory pids\n' > "$WL_CGROUP_ROOT/cgroup.controllers"
+          printf 'cpuset memory pids\n' > "$WL_CGROUP_ROOT/cgroup.subtree_control"
+          wl_root_delegated; echo "rc=$?"
+          printf 'cpuset cpu memory pids\n' > "$WL_CGROUP_ROOT/cgroup.subtree_control"
+          wl_root_delegated; echo "rc=$?"''', api=False, check=0)
+        self.assertEqual(res.stdout.split(), ["cpu", "rc=1", "rc=0"])
+
     def test_stop_with_nothing_running_returns_at_once_and_clears_stale_requests(self):
         res = self.bash('touch "$WL_STOPFILE" "$WL_CLAIM"; cmd_workloads_stop --wait 5', api=False, check=0)
         self.assertFalse((self.run_dir / "workloads-stop").exists())
