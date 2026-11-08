@@ -10,6 +10,110 @@ that changes behaviour, including changes that need seats to be built again.
 When that happens it is written here, because it is the one kind of update that
 costs a few minutes per seat rather than a restart.
 
+## 0.49.0
+
+**Uploads over 4 GiB arrive whole.** A folder dropped on a seat card went up
+as one request, and Firefox ends an HTTP/2 request body at 4 GiB less one byte
+whatever length it announced. A 6.6 GB game folder arrived as its first
+4 GiB and the upload failed with `request declared a Content-Length of
+6656486238 but only wrote 4294967295 bytes`. Reproduced with Firefox 159
+against a test server before anything was changed. The interface now sends a
+drop as several requests of at most one GiB: small files bundled, and a file
+larger than that in pieces the seat puts back together as the player,
+under a hidden name until the last piece is in. The progress line runs across
+all of them, and a drop that fails part way says what had already arrived.
+
+A single file over one GiB only goes into a seat that is running. A seat that
+is switched off is written through the Incus file API, which cannot rename, so
+the file would carry its name while it is still incomplete. Several smaller
+files still go into a seat that is off as before.
+
+Not yet clicked through in the real interface: the piece script ran as the
+player in a seat and put three pieces back together byte for byte, and the
+splitting was run under node, but a real upload over 4 GiB through the page
+has not been made.
+
+## 0.48.0
+
+**Games from the EA App and Ubisoft Connect are shared like any other.**
+Both run inside a Faugus prefix and install their games into a directory of
+their own in it, `Program Files/EA Games` for the EA App, which kept them out
+of the shared folders: moved out and pointed at, the store no longer knew
+them, and an entry in another seat with a new prefix would start them without
+the store they need. Now the daemon makes that directory a link to the
+member's shared folders, before it reads Faugus on every round. A store
+installs straight into the shared folders from then on and finds its games
+where it put them, and the pool carries them to every seat like any folder.
+Games that were in the store's directory already are moved into the shared
+folders first, once nothing in them has changed for ten minutes and nothing
+runs out of them, so a paused download is left alone.
+
+A Faugus entry for such a game, made once where it was installed, reaches
+every member that has the same store installed through Faugus, in that
+member's own prefix of the store and with its runner. That is the one step
+that stays by hand in a seat: install the EA App or Ubisoft Connect from
+Faugus there and sign in with the seat's own account, since a licence belongs
+to an account. Whether a seat's EA App then lists the game as installed or
+first checks the files has not been seen yet.
+
+Epic, Rockstar and Battle.net are not linked: the first two keep their
+launcher among their games, and Battle.net installs every game straight into
+Program Files. Epic is what Heroic is for.
+
+**Heroic is in every seat, and its games are carried like Lutris's.** Epic,
+GOG and Amazon games installed with Heroic anywhere appear in every other
+seat's Heroic and as Moonlight cards. Heroic used to be a flatpak somebody
+could pick in the software section, and a game installed with it stayed in
+that seat; it is now installed into every seat from Heroic's own pacman
+package, version 2.22.4, pinned by checksum, and gone from the software
+catalog. That package names libappindicator-gtk3 and http-parser, which
+Arch does not have; nothing in it links either, so pacman is told to take
+both as there. Tried in a seat: it installs and no library is missing.
+
+Before it reads Heroic, the daemon points it at the member's shared folders
+as the directory it installs into, unless somebody chose a directory other
+than Heroic's own ~/Games/Heroic, so a game installed from then on is shared
+from its first byte. One installed before is moved with Share in the Heroic
+section on the host. Every seat signs in to Epic, GOG or Amazon in Heroic with
+its own account, as with Steam.
+
+The next software update of each seat installs Heroic; no seat needs building
+again.
+
+## 0.47.4
+
+**Share says what is in the way.** Sharing a Faugus game was refused with
+"Faugus is open here" while no Faugus window was open anywhere: the EA App,
+started through Faugus, sat in the tray and kept Faugus's runner alive, and
+the runner writes the whole game list back when it ends, which would have put
+the moved game's old place back. The refusal now names what runs, "Faugus is
+running EA App here", the title as Faugus shows it, and "Faugus is open" only
+when it is the window.
+
+Lutris had no such check at all, because it keeps no list it would write
+back. What it can do is run the very game being shared, and the move then
+pulled its folder out from under it. Share on a Lutris game now waits while
+any of the person's processes runs out of that game's folder, and says
+"Lutris is running Madison here" when one does.
+
+No seat needs building again.
+
+## 0.47.3
+
+**A game taken out of a launcher no longer stays listed under it.** The pool
+carries a Lutris or Faugus entry from the member that made it to every other
+one, and kept what it learned from that entry until the folder itself left the
+pool. A game moved from Lutris to Faugus on the host therefore went on being
+listed under Lutris in the library, and the Lutris entries written for it in the
+seats stayed beside the new Faugus ones: Madison has been in both since the
+move on November 3rd. Now, once the member the entry came from no longer has
+one for that folder, the daemon forgets it, takes back the entries it wrote
+from it in the other members, and lists the game only where it still is. An
+entry another member made by hand is never touched, and the first member to
+offer the game again in that launcher carries it from then on.
+
+No seat needs building again.
+
 ## 0.47.2
 
 **A new seat no longer stalls on its one package mirror.** The Arch image a
