@@ -10,6 +10,46 @@ that changes behaviour, including changes that need seats to be built again.
 When that happens it is written here, because it is the one kind of update that
 costs a few minutes per seat rather than a restart.
 
+## 0.50.1
+
+**Faugus games start in their own folder.** A Faugus game picked in Moonlight or
+in the seat's app grid was started without a working directory. Sunshine then
+used /usr/bin and the grid used its own. Faugus changes into the game's folder
+only for a start out of its own window, so a game that opens its files relative
+to where it was started could not find them. Elden Ring looked for `Data0.bhd`
+in the wrong place and stopped on a white screen with a `Dantelion2 Panic`
+in `CSEblFileManager.cpp`. Moonlight's entry now carries Sunshine's
+`working-dir`, and the grid's entry changes there with `env -C`, because
+nwg-drawer ignores `Path=`. A folder name with `"`, `$`, `\`, `%` or a
+backtick in it gets neither and starts as before.
+
+No seat has to be provisioned again. The entries are rewritten on the next scan.
+
+Reproduced in a seat before the change: the same game crashed every time
+started from the home directory and ran when started from its folder.
+The new scan and the new launcher line were run in that seat. Starting from
+Moonlight and from the grid with the new daemon has not been tried yet.
+
+## 0.50.0
+
+**Resuming a game resumes it.** Leaving Moonlight without quitting and coming
+back started the game a second time instead of returning to it. The daemon had
+been closing the application in Sunshine as soon as a client left, so that the
+next connection would be a launch and get the right size; a launch also runs the
+entry's command, and that is what started the game again. Nothing is closed any
+more. The size comes from Sunshine instead: the seats' build now carries a
+second patch that runs the resize, the framerate cap and the session marker
+again when a client resumes, with that client's values. The app list is not
+reloaded while a game waits to be resumed either, since a reload makes Sunshine
+forget it; it is reloaded once the game is quit in Moonlight.
+
+**Seats have to be provisioned again** (generation 71) to get Sunshine
+2026.914.233613-1.2. A seat on the old build resumes the game but at the size it
+was left at, which is how it behaved before 0.31.10.
+
+Built and unit-tested here; a resume against the new Sunshine in a seat has not
+been run.
+
 ## 0.49.0
 
 **Uploads over 4 GiB arrive whole.** A folder dropped on a seat card went up
