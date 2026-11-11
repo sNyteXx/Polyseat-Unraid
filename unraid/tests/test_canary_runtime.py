@@ -221,6 +221,44 @@ class CanaryRuntimeTests(unittest.TestCase):
         self.assertIn('"$group/cgroup.kill"', body)
         self.assertIn('>/dev/null 2>&1 </dev/null 9>&-', body)
 
+    def test_guardian_kill_does_not_print_a_shell_job_crash(self):
+        result = self.shell(r'''
+          POLYSEAT_RELEASE_GATE=canary
+          RUN_DIR="$1" CANARY_SESSION="$1/session.json" CANARY_CGROUP="$1/group"
+          mkdir -p "$CANARY_CGROUP/daemon"
+          pid=$BASHPID
+          jq -n --argjson pid "$pid" --arg start "$(canary_process_starttime "$pid")" \
+            --argjson expiry "$(( $(date +%s) + 60 ))" --argjson deadline "$(( $(canary_monotonic_seconds) + 60 ))" \
+            '{pid:$pid,starttime:$start,expires_at:$expiry,deadline_monotonic:$deadline}' > "$CANARY_SESSION"
+          canary_watchdog_check() { return 0; }
+          canary_guardian_check() { [[ -s $RUN_DIR/canary-guardian.pid ]]; }
+          canary_guardian_start || exit 10
+          read -r guardian unused < "$RUN_DIR/canary-guardian.pid"
+          kill -KILL "$guardian" || exit 11
+          sleep 0.2
+          echo stopped
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stopped", result.stdout)
+        self.assertNotIn("Killed", result.stderr)
+
+    def test_owner_health_uses_play_budget_and_persistent_workspace(self):
+        result = self.shell(r'''
+          POLYSEAT_RELEASE_GATE=canary POLYSEAT_APPROVAL_MODE=owner
+          expected="$1/incus"
+          cfg_get() { printf '%s\n' "$2"; }
+          schema_validate() { return 0; }
+          persist_validate_data_dir() { INCUS_DIR=$expected; }
+          health_check() {
+            [[ $CANARY_OPERATION == 8 && $INCUS_DIR == "$expected" &&
+               $CANARY_CPUSET == "$CANARY_HOST_CPUSET" && $CANARY_MEMORY_MAX == max &&
+               $CANARY_CPU_MAX == 'max 100000' && $CANARY_PIDS_MAX == "$PLAY_PIDS_MAX" ]]
+          }
+          cmd_health
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("healthy", result.stdout)
+
     def test_only_image_inside_verified_signed_slot_can_be_consumed(self):
         sb = Sandbox()
         self.addCleanup(sb.cleanup)

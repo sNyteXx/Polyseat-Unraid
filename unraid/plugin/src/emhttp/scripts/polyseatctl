@@ -1876,6 +1876,8 @@ canary_guardian_start() {
   ' canary-guardian "$CANARY_CGROUP" "$RUN_DIR/canary-guardian.pid" "$pid" "$started" "$expiry" "$deadline" \
     >/dev/null 2>&1 </dev/null 9>&- &
   guardian=$!
+  # The cgroup deliberately kills this witness on stop; Bash must not report it as a crashed job.
+  disown "$guardian"
   for ((i = 0; i < 30; i++)); do
     canary_guardian_check && return 0
     kill -0 "$guardian" 2>/dev/null || break
@@ -2267,13 +2269,14 @@ svc_start() {
         chmod 0600 -- "$INCUS_DIR/unix.socket" || break
       fi
     fi
-    if health_check 2>/dev/null; then
+    if (LOG_ENABLED=0; health_check) 2>/dev/null; then
       CANARY_HEALTH_DEADLINE=0
       log info "service started and healthy"
       return 0
     fi
     svc_pid >/dev/null || { [[ $i -gt 6 ]] && break; }
   done
+  health_check || true
   log error "service did not become healthy within ${timeout}s"
   CANARY_HEALTH_DEADLINE=0
   svc_stop daemon || true
@@ -5813,6 +5816,10 @@ cmd_verify() { # [sha]
 }
 
 cmd_health() {
+  if [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner ]]; then
+    CANARY_OPERATION=8
+    canary_budget_select play || exit $EX_BLOCKED
+  fi
   validate_data_dir || exit $EX_BLOCKED
   health_check || exit $EX_HEALTH
   echo healthy

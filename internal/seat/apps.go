@@ -510,12 +510,12 @@ func polyseatApps(launchers []installed, games []Game) ([]app, []string) {
 		}
 
 		ours = append(ours, app{
-			Name:      name,
-			Detached:  detached,
-			PrepCmd:   prepCmd,
-			ImagePath: image,
+			Name:       name,
+			Detached:   detached,
+			PrepCmd:    prepCmd,
+			ImagePath:  image,
 			WorkingDir: dir,
-			Polyseat:  true,
+			Polyseat:   true,
 		})
 
 		names = append(names, name)

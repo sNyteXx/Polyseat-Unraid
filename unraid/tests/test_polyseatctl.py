@@ -90,6 +90,18 @@ class GateTests(Base):
 
 
 class InstallLifecycleTests(Base):
+    def test_start_waits_for_socket_without_logging_transient_health_errors(self):
+        self.assertOk(self.sb.install(self.sb.make_bundle("1.0.0")))
+        incus = self.sb.data / "incus"
+        incus.mkdir(exist_ok=True)
+        (incus / "START_DELAY").write_text("1.2")
+        self.assertOk(self.sb.ctl("start"))
+        log = self.sb.log_file.read_text()
+        self.assertIn("service started and healthy", log)
+        self.assertNotIn("health: management socket missing", log)
+        (incus / "FAIL_HEALTH").touch()
+        self.assertNotEqual(self.sb.ctl("health").code, 0)
+
     def test_stage_activate_start_stop_roundtrip(self):
         b = self.sb.make_bundle("1.0.0")
         self.assertOk(self.sb.install(b))

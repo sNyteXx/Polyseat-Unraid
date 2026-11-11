@@ -57,6 +57,8 @@ with open(d + "/events.log", "a") as log:
 with open(d + "/env.log", "a") as log:
     log.write("apparmor=%s selinux=%s ld=%s\\n" % (os.environ.get("INCUS_SECURITY_APPARMOR"),
               os.environ.get("INCUS_SECURITY_SELINUX"), os.environ.get("LD_LIBRARY_PATH")))
+if os.path.exists(d + "/START_DELAY"):
+    time.sleep(float(open(d + "/START_DELAY").read()))
 sock = d + "/unix.socket"
 try:
     os.unlink(sock)
