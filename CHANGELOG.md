@@ -10,6 +10,112 @@ that changes behaviour, including changes that need seats to be built again.
 When that happens it is written here, because it is the one kind of update that
 costs a few minutes per seat rather than a restart.
 
+## 0.53.1
+
+**Games in a folder with a space in its name start from the seat's app grid
+again.** Since 0.50.1 an entry in the grid names the game's folder so that the
+game starts inside it, and it named it in quotes. nwg-drawer, which draws the
+grid, removes every quote from an entry's command before it runs it, so the
+folder fell apart at its first space and nothing started. DinoBones, Elden Ring,
+Metal Gear Solid V and Viva Piñata were affected. Started from Faugus's own
+window they worked, because Faugus sets the folder itself. The folder is now
+written without spaces or quotes and `polyseat-capped -C` turns it back into the
+path. The test for this now does what the grid does to the command, which the
+old one left out.
+
+The daemon updates the grid entries and `polyseat-capped` on its own. Seats do
+not have to be provisioned again.
+
+## 0.53.0
+
+**Buttons no longer turn black when the pad selects them.** Proton starts
+Xalia beside every Windows program, a helper that lets a gamepad move through
+dialogs and marks the chosen control with a frame. That frame is a window with
+its middle cut away by an X shape. sway ignores X shapes, so the part that was
+cut away is drawn black and covers the control. Reported in NHSE started from
+Faugus; in a seat a plain test window with a shape was black wherever the shape
+removed it, and the same window without one was transparent. Xalia is now off
+in seats. Windows dialogs are worked with the pad pointer, Select and Start held
+together.
+
+**Windows programs float at their own size.** sway placed every window from
+Proton as a tile. A Windows window of fixed size then became a full-height
+column with the form in its corner and black around it, and that column took
+focus away from the windows in front of it. Anything Proton runs from Faugus,
+Lutris or Heroic now opens floating at the size it asks for, as it would on
+Windows. Games in fullscreen are not affected.
+
+**Floating windows have a title bar** to drag them by with the pad pointer.
+Before, a floating window could only be moved with Super held.
+
+Other shaped Windows windows, such as launchers with irregular outlines, still
+show black where they should be transparent. That needs sway itself to honour X
+shapes and is not part of this release.
+
+**Seats have to be provisioned again** (generation 74).
+
+Tried by hand in a seat before it was written down: the float rule and the title
+bar were set at runtime and approved from the couch, and Xalia's black frame was
+reproduced and measured. The release as a whole has not run on a seat.
+
+## 0.52.0
+
+**Windows can be closed without a keyboard.** sway draws no close buttons, so
+the only way to close a window in a seat was Super+Q, which a client with a
+gamepad and no keyboard does not have. The bar now carries a Close button next
+to the title of the focused window, and it closes that window. The title beside
+it says which one that is before the click.
+
+**Focus follows a click, not the pointer.** Until now a window took focus as
+soon as the pointer passed over it, which is sway's default and not what anybody
+used to another desktop expects. With the Close button it was also wrong: on its
+way up to the bar the pointer crossed the window under the button, focused it,
+and the button closed that one. A window is now focused by clicking into it, A
+on the pad. Scrolling still goes to the window under the pointer, and a new
+window is still focused when it opens.
+
+**Seats have to be provisioned again** (generation 73). That writes the new bar
+and sway config and restarts the session.
+
+Not tried on a seat yet.
+
+## 0.51.0
+
+**Steam hears the controller only while Steam is in front.** Playing a game
+outside Steam, Animal Crossing in Eden for one, a press on the Xbox button
+opened Big Picture on the other workspace, and from then on every button went
+to Steam as well as to the game. Steam never grabs a pad. It reads it alongside
+the game, and once it has a window of its own it acts on what it reads, whether
+anybody can see that window or not. A Steam nobody has signed in to opens Big
+Picture on the Xbox button even from the silent start. Steam's own switch,
+"Guide button focuses Steam", made no difference: Big Picture opened with it
+set in `config.vdf`, in `localconfig.vdf` and through Steam's settings call.
+
+A new helper in every seat, `polyseat-steam-pad`, keeps a second pad for each
+controller, the Steam pad. It carries the presses while gamescope (or a Steam
+window) is focused in sway and lets go of everything as soon as something else
+is. Steam is started with `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` naming the
+Steam pad, so it opens that one and leaves Sunshine's pad alone. Steam passes
+the exception on to the games it starts, so a Steam game sees the Steam pad
+only, and where Steam Input wraps it, only Steam's virtual pad. Everything
+else the session starts is told to ignore the Steam pad. Sunshine's pad itself
+is untouched, so Eden's and every other game's controller bindings stay as
+they were. Rumble from a Steam game is passed from the Steam pad to Sunshine's
+pad. The pointer helper skips the Steam pad.
+
+**Seats have to be provisioned again** (generation 72). That installs the
+helper, the new environment of the session's units and the new
+`polyseat-steam`, and restarts the session.
+
+Measured in seat vince with a stand-in for Sunshine's pad (045e:0b13, with
+rumble) and Steam's own logs. With Eden's workspace focused and Big Picture
+open, the Xbox button and A reached the game's pad and nothing reached Steam.
+With gamescope focused, the Xbox button opened Steam's menu. A rumble effect
+uploaded to the Steam pad was uploaded, played and erased on the pad behind it.
+With Steam Input wrapping the Steam pad, DREDGE held Steam's virtual pad and
+not the Steam pad underneath. A real controller through Moonlight has not been
+tried yet.
+
 ## 0.50.1
 
 **Faugus games start in their own folder.** A Faugus game picked in Moonlight or
