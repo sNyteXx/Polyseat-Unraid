@@ -320,6 +320,23 @@
     return resp && resp.detail ? base + ' ' + resp.detail : base;
   };
 
+  /* ---- the GPU card. resp is the API reply of action=gpu; mirrors psu_gpu_view() in lib.php. The holds are the files in
+     /var/run/gpu-holds: "polyseat-play" while a play session runs, "vm-<name>" while a VM that owns the GPU runs. */
+  PSU.gpuView = function (resp) {
+    var d = resp && resp.ok ? resp.data : null;
+    if (!d) { return { text: 'Unavailable', cls: 'warn', pci: '-', driver: '-', holds: [] }; }
+    var holds = Array.isArray(d.holds) ? d.holds.filter(function (x) { return typeof x === 'string'; }) : [];
+    var vm = holds.filter(function (x) { return /^vm-/.test(x); })[0];
+    var text, cls;
+    if (vm) { text = 'VM ' + vm.slice(3); cls = 'warn'; }
+    else if (holds.indexOf('polyseat-play') !== -1) { text = 'Play session'; cls = 'ok'; }
+    else if (d.owner === 'vm') { text = 'Passed through to a VM'; cls = 'warn'; }
+    else if (d.owner === 'host') { text = 'Host, free'; cls = 'muted'; }
+    else if (d.owner === 'none') { text = 'No driver bound'; cls = 'muted'; }
+    else { text = 'Other driver'; cls = 'warn'; }
+    return { text: text, cls: cls, pci: d.pci || '-', driver: d.driver || 'none', holds: holds };
+  };
+
   /* --------------------------------------------------------------- DOM utils ---- */
 
   function h(tag, attrs, children) {
@@ -420,15 +437,39 @@
     var v = PSU.playView(resp);
     var pills = scope.querySelectorAll('[data-bind="play-pill"]');
     for (var i = 0; i < pills.length; i++) { setPill(pills[i], v); }
-    setText(scope, 'play-url', v.url || '-');
-    setText(scope, 'play-seats', v.seats);
+    var urls = scope.querySelectorAll('[data-bind="play-url"]');
+    for (var u = 0; u < urls.length; u++) {
+      urls[u].textContent = v.url || '-';
+      if (v.url) { urls[u].setAttribute('href', v.url); } else { urls[u].removeAttribute('href'); }
+    }
+    var chips = scope.querySelectorAll('[data-bind="play-seats"]');
+    var seatList = resp && resp.ok && resp.data && Array.isArray(resp.data.seats) ? resp.data.seats : null;
+    for (var c = 0; c < chips.length; c++) {
+      chips[c].textContent = '';
+      if (seatList && seatList.length) {
+        seatList.forEach(function (s) {
+          chips[c].appendChild(h('span', { class: 'psu-chip' }, [h('span', { class: 'psu-dot ' + PSU.incusStatusClass(s.status), 'aria-hidden': 'true' }), s.name + ' ' + s.status]));
+        });
+      } else { chips[c].textContent = seatList ? 'none yet' : '-'; }
+    }
     setText(scope, 'play-remaining', v.remaining);
     setText(scope, 'play-note', v.note || '-');
     setText(scope, 'play-text', v.text);
     var opens = scope.querySelectorAll('[data-bind="play-open"]');
-    for (var j = 0; j < opens.length; j++) {
-      if (v.url) { opens[j].setAttribute('href', v.url); } else { opens[j].removeAttribute('href'); }
-      opens[j].hidden = !v.url;
+    for (var j = 0; j < opens.length; j++) { opens[j].hidden = !v.url; }
+  }
+
+  function paintGpu(scope, resp) {
+    var v = PSU.gpuView(resp);
+    var pills = scope.querySelectorAll('[data-bind="gpu-pill"]');
+    for (var i = 0; i < pills.length; i++) { setPill(pills[i], v); }
+    setText(scope, 'gpu-pci', v.pci);
+    setText(scope, 'gpu-driver', v.driver);
+    var holds = scope.querySelectorAll('[data-bind="gpu-holds"]');
+    for (var k = 0; k < holds.length; k++) {
+      holds[k].textContent = '';
+      if (!v.holds.length) { holds[k].textContent = 'none'; }
+      v.holds.forEach(function (name) { holds[k].appendChild(h('span', { class: 'psu-chip', text: name })); });
     }
   }
 
@@ -456,15 +497,21 @@
 
   /* The Incus table of the page. pending (container name -> {action, from, since}) keeps a just-confirmed button off. */
   function paintIncus(scope, resp, status, pending, onAct) {
-    var body = scope.querySelector('[data-bind="incus-rows"]');
     var wl = resp && resp.ok && resp.data ? resp.data.workloads : null;
     setText(scope, 'workloads-memory', wl ? (wl.memory_max_mb > 0 ? wl.memory_max_mb + ' MB' : 'unlimited') : '-');
     setText(scope, 'workloads-cpus', wl ? (wl.cpus || 'all') : '-');
-    if (!body) { return; }
+    var all = PSU.incusRows(resp);
+    /* the Overview lists seats and containers, the Containers tab only the containers */
+    [['incus-rows', all], ['container-rows', all.filter(function (r) { return r.kind === 'workload'; })]].forEach(function (pair) {
+      var body = scope.querySelector('[data-bind="' + pair[0] + '"]');
+      if (body) { paintIncusRows(body, resp, status, pending, onAct, pair[1]); }
+    });
+  }
+
+  function paintIncusRows(body, resp, status, pending, onAct, rows) {
     body.textContent = '';
-    var rows = PSU.incusRows(resp);
     if (!rows.length) {
-      var text = !resp || !resp.ok ? 'Instance list unavailable.' : (!resp.data ? 'Not in this build.' : 'No seats or containers yet.');
+      var text = !resp || !resp.ok ? 'Instance list unavailable.' : (!resp.data ? 'Not in this build.' : (body.getAttribute('data-bind') === 'container-rows' ? 'No workload containers yet.' : 'No seats or containers yet.'));
       body.appendChild(h('tr', {}, [h('td', { colspan: '9', class: 'psu-muted', text: text })]));
     }
     rows.forEach(function (r) {
@@ -485,7 +532,7 @@
         actions = [start, stop];
       }
       body.appendChild(h('tr', {}, [
-        h('td', { 'data-label': 'Name' }, [h('strong', { text: r.name })]),
+        h('td', { 'data-label': 'Name', class: 'psu-col-name' }, [h('strong', { text: r.name })]),
         h('td', { 'data-label': 'Type', text: r.type }),
         h('td', { 'data-label': 'Daemon', text: r.daemon }),
         h('td', { 'data-label': 'Status' }, [h('span', { class: 'psu-pill ' + r.cls, text: r.status })]),
@@ -493,7 +540,7 @@
         h('td', { 'data-label': 'CPU', text: r.cpu }),
         h('td', { 'data-label': 'RAM', text: r.ram }),
         h('td', { 'data-label': 'Autostart', text: r.autostart }),
-        h('td', {}, [h('div', { class: 'psu-actions' }, actions)])
+        h('td', { class: 'psu-col-actions' }, [h('div', { class: 'psu-actions' }, actions)])
       ]));
     });
   }
@@ -578,8 +625,12 @@
 
   /* ------------------------------------------------------------- tool page ---- */
 
+  /* The selected tab is kept in the URL hash. "sessions" is the old name of the Seats tab. Returns show(id) for the links that
+     jump to a tab (data-goto). */
+  var TAB_ALIAS = { sessions: 'seats' };
   function initTabs(scope, onShow) {
     var tabs = scope.querySelectorAll('[role="tab"]');
+    var known = Array.prototype.map.call(tabs, function (t) { return t.getAttribute('data-tab'); });
     function show(id, focus) {
       for (var i = 0; i < tabs.length; i++) {
         var on = tabs[i].getAttribute('data-tab') === id;
@@ -601,9 +652,18 @@
         });
       })(tabs[i], i);
     }
-    var wanted = (location.hash || '').replace('#', '');
-    var known = Array.prototype.map.call(tabs, function (t) { return t.getAttribute('data-tab'); });
-    show(known.indexOf(wanted) !== -1 ? wanted : known[0], false);
+    var jumps = scope.querySelectorAll('[data-goto]');
+    for (var j = 0; j < jumps.length; j++) {
+      jumps[j].addEventListener('click', function (e) { e.preventDefault(); show(this.getAttribute('data-goto'), false); });
+    }
+    function fromHash() {
+      var wanted = (location.hash || '').replace('#', '');
+      wanted = TAB_ALIAS[wanted] || wanted;
+      return known.indexOf(wanted) !== -1 ? wanted : known[0];
+    }
+    window.addEventListener('hashchange', function () { show(fromHash(), false); });
+    show(fromHash(), false);
+    return show;
   }
 
   function notify(scope, kind, text) {
@@ -676,7 +736,7 @@
     var rowPending = {};
 
     function refreshAll() {
-      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('list'), PSU.api('play'), PSU.api('workloads'), PSU.api('incus')]).then(function (r) {
+      Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('list'), PSU.api('play'), PSU.api('workloads'), PSU.api('incus'), PSU.api('gpu')]).then(function (r) {
         if (r[0].ok) { lastStatus = r[0].data; paintStatus(scope, lastStatus); cfg.gate = lastStatus.release_gate; applyLocks(); }
         else { paintStatus(scope, null); }
         if (r[1].ok) { paintMetrics(scope, r[1].data); }
@@ -687,8 +747,10 @@
         paintPlay(scope, r[3]);
         paintWorkloads(scope, r[4]);
         lastIncus = r[5];
+        paintGpu(scope, r[6]);
         paintTable();
         applyLocks();
+        syncSeats();
       });
     }
 
@@ -712,6 +774,27 @@
       }
     }
 
+    function each(selector, fn) {
+      var nodes = scope.querySelectorAll(selector);
+      for (var i = 0; i < nodes.length; i++) { fn(nodes[i]); }
+    }
+
+    /* Keep the frame across tab switches and failed polls so uploads and pairing survive a temporary status outage. */
+    var currentTab = '';
+    var frameOn = false;
+    function syncSeats() {
+      var frame = scope.querySelector('[data-bind="seats-frame"]');
+      if (!frame) { return; }
+      var state = PSU.playState(lastPlay);
+      var running = state === 'running' && !!(lastPlay.data && lastPlay.data.alive);
+      var want = running && currentTab === 'seats';
+      if (want && !frameOn) { frame.src = cfg.seats; frameOn = true; }
+      if ((state === 'idle' || state === 'needs-recovery') && frameOn) { frame.removeAttribute('src'); frameOn = false; }
+      frame.hidden = !frameOn;
+      each('[data-bind="seats-empty"]', function (el) { el.hidden = running || frameOn; });
+      each('[data-action="seats-reload"]', function (el) { el.hidden = !frameOn; });
+    }
+
     function applyLocks() {
       var locked = !lastStatus || lastStatus.release_gate === 'closed';
       var banner = scope.querySelector('[data-bind="gate-banner"]');
@@ -722,20 +805,19 @@
       var map = { start: state === 'ACTIVE' && !owner, stop: state === 'RUNNING', restart: state === 'RUNNING' && !owner,
                   rollback: state === 'RUNNING' || state === 'ACTIVE', recover: state === 'JOURNAL_PENDING' };
       Object.keys(map).forEach(function (k) {
-        var b = scope.querySelector('[data-do="' + k + '"]');
-        if (b) { b.disabled = locked || !map[k]; }
+        each('[data-do="' + k + '"]', function (b) { b.disabled = locked || !map[k]; });
       });
       var play = PSU.playButtons(lastStatus, lastPlay);
       Object.keys(play).forEach(function (k) {
-        var b = scope.querySelector('[data-do="play-' + k + '"]');
-        if (!b) { return; }
-        if (k === 'start' || k === 'stop') {
-          var view = PSU.playButtonView(k, play[k], pending);
-          b.disabled = view.disabled;
-          b.textContent = view.text;
-        } else {
-          b.disabled = !play[k];
-        }
+        each('[data-do="play-' + k + '"]', function (b) {
+          if (k === 'start' || k === 'stop') {
+            var view = PSU.playButtonView(k, play[k], pending);
+            b.disabled = view.disabled;
+            b.textContent = view.text;
+          } else {
+            b.disabled = !play[k];
+          }
+        });
       });
       /* an owner build has no service of its own to start, restart or stop: the Polyseat and Workloads cards are the controls */
       var svc = scope.querySelector('[data-bind="service-actions"]');
@@ -743,12 +825,10 @@
       var note = scope.querySelector('[data-bind="service-note"]');
       if (note) { note.hidden = !owner; }
       /* Wiederherstellen exists on the card only while an abnormal end needs it */
-      var rec = scope.querySelector('[data-do="play-recover"]');
-      if (rec) { rec.hidden = !play.recover; }
+      each('[data-do="play-recover"]', function (rec) { rec.hidden = !play.recover; });
       var wl = PSU.workloadsButtons(lastStatus, lastWorkloads);
       Object.keys(wl).forEach(function (k) {
-        var b = scope.querySelector('[data-do="workloads-' + k + '"]');
-        if (b) { b.disabled = !wl[k]; }
+        each('[data-do="workloads-' + k + '"]', function (b) { b.disabled = !wl[k]; });
       });
     }
 
@@ -781,7 +861,14 @@
       pending = next;
       applyLocks();
     });
-    initTabs(scope, function (id) { if (id === 'logs') { loadLogs(); } });
+    initTabs(scope, function (id) { currentTab = id; if (id === 'logs') { loadLogs(); } syncSeats(); });
+    var reload = scope.querySelector('[data-action="seats-reload"]');
+    if (reload) { reload.addEventListener('click', function () {
+      var frame = scope.querySelector('[data-bind="seats-frame"]');
+      if (frame && frameOn) { frame.src = cfg.seats; }
+    }); }
+
+    function on(selector, fn) { each(selector, function (b) { b.addEventListener('click', fn); }); }
 
     var service = {
       start: ['Start service', {}, { body: 'Start the Polyseat/Incus daemon.', alwaysConfirm: false }],
@@ -795,38 +882,33 @@
         runAction(scope, s[0], 'service', { 'do': k }, '', Object.assign({ phraseAction: k }, s[2]));
       }); }
     });
-    var ps = scope.querySelector('[data-do="play-start"]');
-    if (ps) { ps.addEventListener('click', function () {
+    on('[data-do="play-start"]', function () {
       if (pending.start) { return; }
       runAction(scope, 'Start play session', 'play_start', {}, '', { alwaysConfirm: true, pending: 'start',
         body: 'Verify the runtime, seat image and daemon on the flash drive, stage them and start a play session. ' +
           'This takes up to a minute; the session ends by itself after the configured length.' });
-    }); }
-    var pp = scope.querySelector('[data-do="play-stop"]');
-    if (pp) { pp.addEventListener('click', function () {
+    });
+    on('[data-do="play-stop"]', function () {
       if (pending.stop) { return; }
       runAction(scope, 'Stop play session', 'play_stop', {}, '', { danger: true, pending: 'stop',
         body: 'End the play session: players are disconnected, seats stop in order, Incus records a clean stop and the host is restored.' });
-    }); }
-    var pr = scope.querySelector('[data-do="play-recover"]');
-    if (pr) { pr.addEventListener('click', function () {
+    });
+    on('[data-do="play-recover"]', function () {
       runAction(scope, 'Wiederherstellen', 'play_recover', {}, '', { danger: true,
         body: 'Die letzte Session wurde nicht sauber beendet. Zuerst wird geprüft, dass nichts mehr läuft (kein incusd, kein polyseatd, ' +
           'kein Prozess in einem Seat oder in den Polyseat-cgroups, keine Mounts unter dem Datenverzeichnis) und dass keine Instanz ' +
           'automatisch startet. Erst danach wird der Host aus den Aufzeichnungen zurückgesetzt (Konsole, SysRq, CPU-Energieprofil, udev) ' +
           'und der saubere Stopp für Incus eingetragen. Schlägt eine Prüfung fehl, bleibt alles unverändert.' });
-    }); }
-    var ws = scope.querySelector('[data-do="workloads-start"]');
-    if (ws) { ws.addEventListener('click', function () {
+    });
+    on('[data-do="workloads-start"]', function () {
       runAction(scope, 'Start workloads', 'workloads_start', {}, '', { alwaysConfirm: true,
         body: 'Start the permanent workloads daemon. Its containers that are set to autostart start with it; nothing else changes.' });
-    }); }
-    var wp = scope.querySelector('[data-do="workloads-stop"]');
-    if (wp) { wp.addEventListener('click', function () {
+    });
+    on('[data-do="workloads-stop"]', function () {
       runAction(scope, 'Stop workloads', 'workloads_stop', {}, '', { danger: true,
         body: 'Stop the workloads daemon: every container is shut down cleanly (up to 2 minutes each), then Incus stops. ' +
           'The services in those containers are unavailable until the daemon is started again.' });
-    }); }
+    });
     var rb = scope.querySelector('[data-do="rollback"]');
     if (rb) { rb.addEventListener('click', function () { runAction(scope, 'Roll back', 'rollback', {}, '', { danger: true, body: 'Return to the previous runtime bundle.' }); }); }
     var rc = scope.querySelector('[data-do="recover"]');

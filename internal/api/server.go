@@ -47,6 +47,7 @@ type Server struct {
 	// through config, streaming and notify rather than reaching for it. See
 	// NewSetup.
 	manager *seat.Manager
+	uploads uploadStreams
 
 	auth    *auth.Store
 	updates *update.Checker
@@ -1455,7 +1456,19 @@ func (s *Server) receivePiece(r *http.Request, parts *uploadParts) (seat.Receive
 		return seat.Received{}, err
 	}
 
-	got, err := s.manager.ReceivePiece(r.PathValue("name"), up, offset, total)
+	var got seat.Received
+	if id := query.Get("transfer"); id != "" {
+		name := r.PathValue("name")
+		got, err = s.uploads.write(s.config().StateDir, id, name, up, offset, total,
+			func(file seat.Upload, start, length int64) (seat.Received, error) {
+				if length <= seat.PieceSize {
+					return s.manager.Receive(name, &singleUpload{file})
+				}
+				return s.manager.ReceivePiece(name, file, start, length)
+			})
+	} else {
+		got, err = s.manager.ReceivePiece(r.PathValue("name"), up, offset, total)
+	}
 	if err != nil {
 		return got, err
 	}

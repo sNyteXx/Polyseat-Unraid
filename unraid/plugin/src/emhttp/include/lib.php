@@ -38,7 +38,7 @@ function psu_json_inline($value): string
 function psu_asset(string $relative): string
 {
     $file = (defined('PSU_ASSET_DIR') ? PSU_ASSET_DIR : PSU_PLUGIN_DIR) . '/' . $relative;
-    $version = is_file($file) ? (string)filemtime($file) : '0';
+    $version = is_file($file) ? (string)hash_file('crc32b', $file) : '0';
     return '/plugins/polyseat-unraid/' . $relative . '?v=' . rawurlencode($version);
 }
 
@@ -435,6 +435,40 @@ function psu_confirm_phrase(string $action, string $subject = ''): string
     return '';
 }
 
+/* ------------------------------------------------------------------- GPU ---- */
+
+const PSU_SEAT_GPU = '0000:01:00.0';
+
+/**
+ * Who has the seat GPU, read-only: the kernel driver bound to it (sysfs) and the hold files that play sessions and VMs leave
+ * (tests define PSU_SYSFS_DIR and PSU_HOLD_DIR). owner: host (the vendor driver), vm (a passthrough stub driver, which all
+ * start with "vf"), none (no driver) or other.
+ *
+ * @return array{pci:string,driver:?string,owner:string,holds:list<string>}
+ */
+function psu_gpu_view(): array
+{
+    $sys = defined('PSU_SYSFS_DIR') ? PSU_SYSFS_DIR : '/sys';
+    $link = @readlink($sys . '/bus/pci/devices/' . PSU_SEAT_GPU . '/driver');
+    $driver = is_string($link) ? basename($link) : null;
+    if ($driver !== null && preg_match('/^[a-z0-9_-]{1,32}$/D', $driver) !== 1) {
+        $driver = null;
+    }
+    $owner = $driver === null ? 'none' : ($driver === 'nvidia' ? 'host' : (str_starts_with($driver, 'vf') ? 'vm' : 'other'));
+    $holds = [];
+    $dir = defined('PSU_HOLD_DIR') ? PSU_HOLD_DIR : '/var/run/gpu-holds';
+    foreach (is_dir($dir) ? (array)scandir($dir) : [] as $name) {
+        if (is_string($name) && preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/D', $name) === 1) {
+            $holds[] = $name;
+        }
+        if (count($holds) >= 16) {
+            break;
+        }
+    }
+    sort($holds);
+    return ['pci' => PSU_SEAT_GPU, 'driver' => $driver, 'owner' => $owner, 'holds' => $holds];
+}
+
 /* --------------------------------------------------------------- handler ---- */
 
 /**
@@ -495,6 +529,9 @@ function psu_handle(array $server, array $get, array $post): array
             }
             return $result['code'] === 2 ? $reply(200, ['ok' => true, 'data' => null, 'now' => time()])
                                          : $reply(502, ['ok' => false, 'error' => 'unavailable']);
+        }
+        if ($action === 'gpu') {
+            return $reply(200, ['ok' => true, 'data' => psu_gpu_view(), 'now' => time()]);
         }
         if ($action === 'diag') {
             $result = psu_run_ctl(['diagnose'], 30);

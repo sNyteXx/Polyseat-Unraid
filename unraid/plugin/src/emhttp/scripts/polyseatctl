@@ -3400,7 +3400,7 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
   out=$(jq -rn --argjson server "$server" --argjson projects "$projects" --argjson profiles "$profiles" \
     --argjson instances "$instances" --argjson pools "$pools" --argjson networks "$networks" \
     --arg source "$INCUS_DIR/storage-pools/default" --arg gpupci "$GPU_CANARY_PCI" --arg nic "$STEAM_NIC_PARENT" \
-    --arg library "$ROOT$POLYSEATD_LIBRARY/" --arg namere "$PLAY_NAME_RE" '
+    --arg mode "$POLYSEAT_APPROVAL_MODE" --arg library "$ROOT$POLYSEATD_LIBRARY/" --arg namere "$PLAY_NAME_RE" '
     def meta: if type == "object" and has("metadata") and has("type") then .metadata else . end;
     def nic: .type == "nic" and .nictype == "bridged" and .parent == $nic and (.name == "eth0" or .name == "eth1") and
       ((keys - ["type", "nictype", "parent", "name", "hwaddr"]) | length == 0);
@@ -3424,7 +3424,9 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
       (.key == "limits.memory" and (.value | test("^[0-9]+(MiB|GiB)$"))) or
       (.key == "nvidia.runtime" and (.value == "true" or .value == "false")) or
       (.key == "nvidia.driver.capabilities" and (.value | test("^[a-z0-9,]+$")))) | not)) | map("config " + .key);
-    def devices_ok: to_entries | map(select(.value | device | not) | "device " + .key + " " + (.value | tostring));
+    def devices_ok($seat): to_entries | map(select(((.value | device) or
+      ($mode == "owner" and $seat == "seat1" and .key == "tower-downloads" and
+       .value == {type:"disk", source:"/mnt/user/Downloads", path:"/home/player/TOWER", readonly:"true"})) | not) | "device " + .key + " " + (.value | tostring));
     [ (if ($server | meta | .config) == {} then empty else "server config" end),
       (if ($projects | meta | map(.name)) == ["default"] then empty else "projects" end),
       (if ($networks | meta | all(.[]; .managed == false)) then empty else "a managed network" end),
@@ -3437,7 +3439,7 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
         (if $i.type == "container" and ($i.name | test($namere)) and $i.profiles == ["default"] then empty
          else "instance " + $i.name end),
         ((($i.config // {}) | config_ok) + (($i.expanded_config // {}) | config_ok) +
-         (($i.devices // {}) | devices_ok) + (($i.expanded_devices // {}) | devices_ok) | unique | .[] | "instance " + $i.name + ": " + .))
+         (($i.devices // {}) | devices_ok($i.name)) + (($i.expanded_devices // {}) | devices_ok($i.name)) | unique | .[] | "instance " + $i.name + ": " + .))
     ] | .[]') || { log error "play: the Incus policy could not be evaluated"; return 1; }
   [[ -z $out ]] && return 0
   log error "play: outside the seat policy: $(head -n 5 <<< "$out" | tr '\n' ';' | head -c 900)"

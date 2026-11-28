@@ -46,7 +46,7 @@ $mytiles['polyseat-unraid']['column2'] = <<<EOT
     <span class="psu-pill muted" data-bind="workloads-pill">...</span>
    </div>
    <div class="psu-tile-list" data-bind="incus-list"><div class="psu-muted">Loading...</div></div>
-   <div class="psu-tile-play"><a href="/Incus">Open Incus (main menu)</a></div>
+   <div class="psu-tile-play"><a href="/Incus">Open Incus (main menu)</a> &middot; <a href="/Incus#seats">Seats</a></div>
   </div>
   {$psu_boot}
  </td></tr>

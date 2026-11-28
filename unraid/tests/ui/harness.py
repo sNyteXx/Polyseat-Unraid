@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -23,7 +24,7 @@ THEMES = {  # values observed in Unraid's palette files; only the variables this
     "gray": dict(bg="#000000", fg="#606e7f", mild="#121510", border="#404040", alt="#606e7f", link="#486dba", bar="#404040"),
 }
 STATES = {
-    "running": ({"state": "RUNNING", "release_gate": "closed", "version": "7.5.1-polyseat.ci", "current": "a" * 64, "previous": "b" * 64,
+    "running": ({"state": "RUNNING", "release_gate": "canary", "approval_mode": "owner", "version": "7.5.1-polyseat.ci", "current": "a" * 64, "previous": "b" * 64,
                  "controller": "0.1.0-wip", "data_dir": "/mnt/cache/appdata/polyseat"},
                 {"load": [1.9, 1.2, 0.8], "cpus": 8, "memory": {"total_kb": 33554432, "available_kb": 9437184},
                  "daemon": {"running": True, "pid": 4242, "rss_kb": 183000, "cpu_seconds": 12.5},
@@ -113,8 +114,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path.startswith("/plugins/polyseat-unraid/include/api.php"):
             status, metrics = STATES.get(state, STATES["running"])
             action = q.get("action", [""])[0]
+            now = int(time.time())
+            running = state == "running"
+            seats = [{"name": "seat1", "status": "Running", "ips": ["192.168.178.51"], "cpu_pct": 12.3, "mem_bytes": 3 << 30, "mem_max": 8 << 30},
+                     {"name": "seat2", "status": "Stopped", "ips": [], "cpu_pct": None, "mem_bytes": None, "mem_max": None}]
+            boxes = [{"name": "ubuntudev", "status": "Running", "autostart": True, "ips": ["192.168.178.144"], "cpu_pct": 3.0, "mem_bytes": 4 << 30, "mem_max": None},
+                     {"name": "test", "status": "Stopped", "autostart": False, "ips": [], "cpu_pct": None, "mem_bytes": None, "mem_max": None}]
+            wl = {"state": "running", "enabled": True, "policy_ok": True, "violations": [], "note": "", "memory_max_mb": 28672, "cpus": "0-15", "instances": boxes}
+            play = {"ok": True, "state": "running" if running else "idle", "now": now, "reason": None, "last_end": None,
+                    "data": {"url": "https://192.168.178.24:47800", "alive": True, "seats": seats, "expires_at": now + 7000} if running else None}
+            if action == "play":
+                return self.send(200, "application/json", json.dumps(play))
+            if action == "workloads":
+                return self.send(200, "application/json", json.dumps({"ok": True, "data": wl, "now": now}))
+            if action == "incus":
+                return self.send(200, "application/json", json.dumps({"ok": True, "now": now, "data": {"play": {"state": play["state"], "seats": seats if running else []}, "workloads": wl}}))
+            if action == "gpu":
+                return self.send(200, "application/json", json.dumps({"ok": True, "now": now, "data": {"pci": "0000:01:00.0", "driver": "nvidia", "owner": "host",
+                                                                                                        "holds": ["polyseat-play"] if running else []}}))
             data = {"status": status, "metrics": metrics, "list": BUNDLES if state != "empty" else [], "logs": LOG, "diag": "== diagnostics (redacted)\nstate=" + status["state"] + "\n"}.get(action)
             return self.send(200, "application/json", json.dumps({"ok": True, "data": data}))
+        if url.path.startswith("/plugins/polyseat-unraid/include/polyseatd.php"):
+            return self.send(200, "text/html", "<!doctype html><body style='font:14px sans-serif;background:#222;color:#ddd;padding:20px'><h2>Polyseat (stand-in for the proxied interface)</h2><p>seat1, seat2</p></body>")
         if url.path.startswith("/plugins/polyseat-unraid/"):
             rel = url.path[len("/plugins/polyseat-unraid/"):]
             f = (EMHTTP / rel).resolve()
@@ -125,7 +146,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = url.path.split("/")[2]
             theme = q.get("theme", ["black"])[0]
             state = q.get("state", ["running"])[0]
-            files = {"tile": ("PolyseatTile.page", "Dashboard"), "tool": ("PolyseatTool.page", "Polyseat"), "settings": ("PolyseatSettings.page", "Polyseat Settings")}
+            files = {"tile": ("PolyseatTile.page", "Dashboard"), "incus": ("Incus.page", "Incus"), "tool": ("PolyseatTool.page", "Polyseat"), "settings": ("PolyseatSettings.page", "Polyseat Settings")}
             page, title = files[name]
             key = (page, theme)
             if key not in self.cache:
@@ -144,7 +165,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="psu-harness-") as tmp:
         Handler.workdir = Path(tmp)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        print(f"harness on http://127.0.0.1:{port}/page/tool?theme=black", flush=True)
+        print(f"harness on http://127.0.0.1:{port}/page/incus?theme=black", flush=True)
         server.serve_forever()
 
 

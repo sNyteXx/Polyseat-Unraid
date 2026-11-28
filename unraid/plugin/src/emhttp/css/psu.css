@@ -49,7 +49,7 @@
 .psu .psu-grid { display: grid; gap: var(--psu-gap); grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .psu .psu-grid.wide { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 .psu .psu-card.full { grid-column: 1 / -1; }
-.psu .psu-page { max-width: 1280px; padding: 4px 0 24px; }
+.psu .psu-page { text-align: left; width: 100%; padding: 4px 0 24px; }
 .psu .psu-page > * + * { margin-top: var(--psu-gap); }
 
 /* ---------- key/value ---------- */
@@ -200,9 +200,85 @@
   .psu .psu-actions button.psu-btn, .psu .psu-actions a.psu-btn { flex: 1 1 100%; }
   .psu .psu-tab { padding: 9px 12px; }
 }
+/* ---------- one tabbed surface: card grid, card heads, chips, help, slim bars, embedded Seats ---------- */
+.psu .psu-cards { display: grid; gap: var(--psu-gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.psu .psu-panel > * + * { margin-top: var(--psu-gap); }
+.psu .psu-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 8px; position: relative; }
+.psu .psu-card-head > h3 { font-size: 1.5rem; margin: 0; margin-right: auto; }
+.psu .psu-card-head > .psu-spacer { flex: 1 1 auto; }
+.psu .psu-card > h3 { margin-bottom: 8px; }
+.psu .psu-lead { margin: 0 0 10px; color: var(--psu-muted); }
+.psu .psu-card-actions { margin-top: 14px; }
+.psu .psu-card p.psu-muted { margin: 10px 0 0; }
+.psu .psu-card p.psu-muted:empty { display: none; }
+.psu .psu-spacer { flex: 1 1 auto; }
+.psu dl.psu-kv { grid-template-columns: max-content minmax(0, 1fr); }
+.psu dl.psu-kv dt { width: auto; text-align: left; white-space: nowrap; }
+
+.psu .psu-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.psu .psu-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; border-radius: 999px; line-height: 1.8;
+  border: 1px solid var(--psu-border); background: var(--background-color, transparent); font-size: 1.2rem; white-space: nowrap;
+}
+
+/* long help sits behind a small "?" */
+.psu details.psu-help { position: static; }
+.psu details.psu-help > summary {
+  list-style: none; cursor: pointer; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; border: 1px solid var(--psu-border); color: var(--psu-muted); font-size: 1.2rem; font-weight: 600; user-select: none;
+}
+.psu details.psu-help > summary::-webkit-details-marker { display: none; }
+.psu details.psu-help > summary:hover, .psu details.psu-help[open] > summary { border-color: var(--psu-accent); color: var(--psu-fg); }
+.psu details.psu-help > summary:focus-visible { outline: 2px solid var(--psu-accent); outline-offset: 2px; }
+.psu details.psu-help > p {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 10px 14px; font-size: 1.2rem;
+  border: 1px solid var(--psu-border); border-left: 3px solid var(--psu-accent); border-radius: 6px; color: var(--psu-fg);
+  background: var(--background-color, #1d1b1b); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* tables: horizontal scroll instead of squeezed columns; the name column leads */
+.psu .psu-table-wrap { overflow-x: auto; }
+.psu table.psu-incus-table th, .psu table.psu-incus-table td { white-space: nowrap; vertical-align: middle; }
+.psu table.psu-incus-table th:first-child, .psu table.psu-incus-table td:first-child { padding-left: 4px; }
+.psu table.psu-incus-table td.psu-col-actions { text-align: right; width: 1%; }
+.psu table.psu-incus-table td.psu-col-actions .psu-actions { justify-content: flex-end; }
+.psu table.psu-incus-table button.psu-btn { padding: 4px 12px; }
+
+/* slim state bar above the embedded Seats and the Containers table */
+.psu .psu-slimbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; border: 1px solid var(--psu-border);
+  border-radius: var(--psu-radius); background: var(--psu-card);
+}
+.psu .psu-slimbar button.psu-btn { padding: 4px 14px; }
+.psu .psu-slimbar [hidden], .psu .psu-empty[hidden] { display: none; }
+.psu iframe.psu-seats-frame {
+  display: block; width: 100%; height: max(80vh, 560px); border: 1px solid var(--psu-border); border-radius: var(--psu-radius);
+  background: var(--background-color, transparent);
+}
+.psu iframe.psu-seats-frame[hidden] { display: none; }
+.psu .psu-empty {
+  text-align: center; padding: 56px 16px; border: 1px dashed var(--psu-border); border-radius: var(--psu-radius); background: var(--psu-card);
+}
+.psu .psu-empty h3 { margin-bottom: 6px; }
+.psu .psu-empty p { margin: 6px 0 14px; }
+.psu .psu-card-head > select.psu-input { width: auto; padding: 4px 8px; }
+.psu .psu-card-head button.psu-btn { padding: 4px 14px; }
+
+@media (max-width: 680px) {
+  .psu .psu-cards { grid-template-columns: 1fr; }
+  .psu iframe.psu-seats-frame { height: 80vh; min-height: 420px; }
+  .psu .psu-slimbar button.psu-btn { flex: 1 1 auto; }
+  .psu table.psu-incus-table td { white-space: normal; }
+  .psu table.psu-incus-table td.psu-col-actions { text-align: left; width: auto; }
+}
+
 @media (hover: none) and (pointer: coarse) {
   .psu button.psu-btn, .psu a.psu-btn, .psu .psu-tab { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .psu .psu-bar > i { transition: none; }
 }
+
+.psu table.psu-incus-table td[data-label="IPv4"] { white-space: normal; max-width: 24em; }
+.psu .psu-card p { text-align: left; }
+.psu .psu-empty p { text-align: center; }

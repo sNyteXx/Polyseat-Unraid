@@ -569,4 +569,28 @@ t('the controller verbs of the Incus page are in the allowlists', function () {
     ok(in_array('workloads-instance-start', PSU_WRITE_COMMANDS, true) && in_array('workloads-instance-stop', PSU_WRITE_COMMANDS, true));
 });
 
+t('the GPU card reads the bound driver and the hold files, read-only', function () {
+    $root = sys_get_temp_dir() . '/psu-gpu-' . getmypid(); // not in PSU_TEST_DIR: a container's root-owned directories would block its cleanup
+    @mkdir($root . '/sys/bus/pci/devices/0000:01:00.0', 0777, true);
+    @mkdir($root . '/holds', 0777, true);
+    define('PSU_SYSFS_DIR', $root . '/sys');
+    define('PSU_HOLD_DIR', $root . '/holds');
+    $link = $root . '/sys/bus/pci/devices/0000:01:00.0/driver';
+    @unlink($link);
+    eq(psu_gpu_view(), ['pci' => '0000:01:00.0', 'driver' => null, 'owner' => 'none', 'holds' => []]);
+    symlink('../../../../bus/pci/drivers/nvidia', $link);
+    touch($root . '/holds/polyseat-play');
+    touch($root . '/holds/vm-GamingVM');
+    touch($root . '/holds/bad name');
+    $v = psu_gpu_view();
+    eq([$v['driver'], $v['owner'], $v['holds']], ['nvidia', 'host', ['polyseat-play', 'vm-GamingVM']]);
+    unlink($link);
+    symlink('../../../../bus/pci/drivers/vf' . 'io-pci', $link);
+    eq(psu_gpu_view()['owner'], 'vm');
+    [$status, , $body] = psu_handle(['REQUEST_METHOD' => 'GET'], ['action' => 'gpu'], []);
+    eq($status, 200);
+    eq(json_decode($body, true)['data']['holds'], ['polyseat-play', 'vm-GamingVM']);
+    exec('rm -rf ' . escapeshellarg($root));
+});
+
 exit($failures === 0 ? 0 : 1);

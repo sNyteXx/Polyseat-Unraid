@@ -1376,7 +1376,7 @@ class PlayTests(unittest.TestCase):
                 app.stage_copy(app.image.read_bytes())
                 self.assertEqual(app.check(actions[0]), want)
 
-    def guard(self, instances, profile=None):
+    def guard(self, instances, profile=None, mode="signed"):
         script = r"""
           POLYSEAT_RELEASE_GATE=canary; init_paths 2>/dev/null; ROOT=""
           INCUS_DIR=/mnt/cache/polyseat/incus/incus GPU_CANARY_PCI=0000:01:00.0
@@ -1385,10 +1385,19 @@ class PlayTests(unittest.TestCase):
             '/1.0/profiles?recursion=1') printf '[%s]' "$PROFILE" ;; '/1.0/instances?recursion=1') printf '%s' "$INSTANCES" ;;
             '/1.0/storage-pools?recursion=1') echo '[{"name": "default", "driver": "dir", "config": {"source": "/mnt/cache/polyseat/incus/incus/storage-pools/default"}}]' ;;
             '/1.0/networks?recursion=1') echo '[{"name": "br0", "managed": false}]' ;; esac; }
-          play_seat_guard
+          POLYSEAT_APPROVAL_MODE="$1" play_seat_guard
         """
         env = {"PATH": "/usr/bin:/bin", "INSTANCES": json.dumps(instances), "PROFILE": json.dumps(profile or self.PROFILE)}
-        return source_ctl(script, env=env)
+        return source_ctl(script, mode, env=env)
+
+    def test_owner_downloads_is_read_only_and_scoped_to_seat1(self):
+        device = {"type": "disk", "path": "/home/player/TOWER", "source": "/mnt/user/Downloads", "readonly": "true"}
+        seat = dict(self.SEAT, devices={"tower-downloads": device})
+        self.assertEqual(self.guard([seat], mode="owner").returncode, 0)
+        self.assertNotEqual(self.guard([seat]).returncode, 0)
+        self.assertNotEqual(self.guard([dict(seat, name="seat2")], mode="owner").returncode, 0)
+        device["readonly"] = "false"
+        self.assertNotEqual(self.guard([seat], mode="owner").returncode, 0)
 
     def test_seat_policy_allows_upstreams_seat_and_nothing_else(self):
         persisted = {"name": "polyseat-persist-cpu", "type": "container", "profiles": ["default"],

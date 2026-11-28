@@ -56,7 +56,7 @@ class PhpLibraryTests(unittest.TestCase):
         command = php_command(self.dir)
         if command is None:
             self.skipTest("neither php nor docker available")
-        files = [EMHTTP / "include" / "lib.php", EMHTTP / "include" / "api.php"]
+        files = [EMHTTP / "include" / "lib.php", EMHTTP / "include" / "api.php", EMHTTP / "include" / "polyseatd.php"]
         for page in EMHTTP.glob("*.page"):
             body = page.read_text().split("\n---\n", 1)
             if len(body) == 2 and "<?" in body[1]:
@@ -68,6 +68,41 @@ class PhpLibraryTests(unittest.TestCase):
             result = subprocess.run(args, capture_output=True, text=True, timeout=120,
                                     env=dict(os.environ, PSU_TEST_DIR=str(self.dir)))
             self.assertEqual(result.returncode, 0, f"{path.name}: {result.stdout}{result.stderr}")
+
+
+class PolyseatdProxyTests(unittest.TestCase):
+    """include/polyseatd.php: the same-origin proxy that embeds polyseatd's own web interface in the Seats tab."""
+
+    PROXY = EMHTTP / "include" / "polyseatd.php"
+
+    def test_proxy_cookie_scope_uploads_csrf_and_streaming(self):
+        temp = tempfile.TemporaryDirectory(prefix="polyseat-proxy-test-")
+        self.addCleanup(temp.cleanup)
+        workdir = Path(temp.name)
+        os.chmod(workdir, 0o777)
+        command = php_command(workdir)
+        if command is None:
+            self.skipTest("neither php nor docker available")
+        (workdir / "run").mkdir()
+        os.chmod(workdir / "run", 0o777)
+        result = subprocess.run([*command, str(UNRAID / "tests" / "php" / "proxy_run.php")], capture_output=True, text=True,
+                                env=dict(os.environ, PSU_TEST_DIR=str(workdir)), timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("FAIL", result.stdout)
+        self.assertGreaterEqual(result.stdout.count("\nok ") + result.stdout.startswith("ok "), 12, result.stdout)
+
+    def test_the_proxy_never_switches_certificate_checking_off_and_serves_only_the_listed_methods(self):
+        text = self.PROXY.read_text()
+        self.assertIn("CURLOPT_SSL_VERIFYPEER] = true", text)
+        self.assertIn("CURLOPT_SSL_VERIFYHOST] = 2", text)
+        self.assertIn("CURLOPT_CAINFO", text)
+        self.assertNotRegex(text, r"VERIFY(PEER|HOST)\]?\s*=>?\s*(false|0)")
+        allowed = re.search(r"foreach \(\[('Content-Type'[^\]]*)\] as \$ok\)", text).group(1)
+        self.assertNotIn("Cookie", allowed)  # only a short list of response headers is forwarded
+        self.assertIn("'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'", text)
+        self.assertIn("X-Accel-Buffering: no", text)
+        self.assertNotIn("HTTP_COOKIE", text)
+        self.assertNotIn("HTTP_ORIGIN", text)
 
 
 class SchemaConsistencyTests(unittest.TestCase):
@@ -421,26 +456,63 @@ class JsTests(unittest.TestCase):
                                         "total": "1.0 GB", "free": "512 MB"}])
         self.assertEqual(out["none"], [[], [], []])
 
-    def test_the_overview_leads_with_the_polyseat_card_and_has_no_legacy_buttons_in_an_owner_build(self):
+    def test_the_page_is_one_tabbed_surface_with_the_overview_cards_and_no_legacy_buttons_in_an_owner_build(self):
         page = (EMHTTP / "Incus.page").read_text()
-        overview = page[page.index('id="psu-p-overview"'):page.index('id="psu-p-sessions"')]
-        order = [overview.index(m) for m in ('data-bind="play-card"', 'data-bind="workloads-card"', 'data-bind="incus-card"', "<h3>Service</h3>",
-                                              "<h3>Resources</h3>", "<h3>Isolation</h3>")]
+        tabs = re.findall(r'role="tab"[^>]*data-tab="([a-z]+)"', page)
+        self.assertEqual(tabs, ["overview", "seats", "containers", "runtime", "logs"])
+        for tab in tabs:
+            self.assertIn(f'id="psu-p-{tab}"', page)
+            self.assertIn(f'aria-controls="psu-p-{tab}"', page)
+        panel = lambda name, nxt: page[page.index(f'id="psu-p-{name}"'):page.index(f'id="psu-p-{nxt}"')]
+        overview = panel("overview", "seats")
+        order = [overview.index(m) for m in ('data-bind="play-card"', 'data-bind="workloads-card"', 'data-bind="gpu-card"', 'data-bind="incus-card"')]
         self.assertEqual(order, sorted(order))
-        self.assertEqual(overview.index('<div class="psu-card"'), overview.index('<div class="psu-card" data-bind="play-card"'))  # the first card
-        card = overview[order[0]:order[1]]
+        self.assertEqual(overview.index('<section'), overview.rindex('<section', 0, order[0]))  # the Play session card leads
+        play = overview[order[0]:order[1]]
         for needle in ('data-bind="play-pill"', 'data-bind="play-url"', 'data-bind="play-seats"', 'data-bind="play-remaining"',
-                       'data-do="play-start"', 'data-do="play-stop"', 'data-do="play-recover"', 'data-bind="play-open"', "Open Polyseat"):
-            self.assertIn(needle, card)
-        # one set of buttons: the second tab only shows
-        sessions = page[page.index('id="psu-p-sessions"'):page.index('id="psu-p-runtime"')]
-        self.assertNotIn("data-do=", sessions)
-        # the legacy service buttons sit in a container that an owner build hides
-        service = overview[order[3]:order[4]]
-        self.assertRegex(service, r'data-bind="service-actions"[^>]*>\s*<button[^>]*data-do="start"')
+                       'data-do="play-start"', 'data-do="play-stop"', 'data-do="play-recover"', 'data-goto="seats"', "Manage seats &amp; pairing",
+                       "psu-help"):
+            self.assertIn(needle, play)
+        self.assertNotIn("Open Polyseat", page)  # polyseatd is embedded, never opened in a tab of its own
+        for needle in ('data-bind="gpu-pci"', 'data-bind="gpu-driver"', 'data-bind="gpu-holds"'):
+            self.assertIn(needle, overview)
+        # Seats: the embedded interface through the proxy, state bar with the play controls, an empty state with Start
+        seats = panel("seats", "containers")
+        self.assertIn('data-bind="seats-frame"', seats)
+        self.assertIn('data-bind="seats-empty"', seats)
+        self.assertEqual(seats.count('data-do="play-start"'), 2)
+        self.assertIn("'seats' => '/plugins/polyseat-unraid/include/polyseatd.php?p=%2F'", page)
+        # Containers: the workloads rows with per-container buttons (made from the rows) and the daemon controls
+        containers = panel("containers", "runtime")
+        self.assertIn('data-bind="container-rows"', containers)
+        self.assertIn('data-do="workloads-start"', containers)
+        # the legacy service buttons sit in a container that an owner build hides (Runtime & updates)
+        runtime = panel("runtime", "logs")
+        self.assertRegex(runtime, r'data-bind="service-actions"[^>]*>\s*<button[^>]*data-do="start"')
+        for needle in ("<h3>Resources</h3>", "<h3>Isolation</h3>", "<h3>Runtime bundles</h3>"):
+            self.assertIn(needle, runtime)
         text = JS.read_text()
         self.assertIn("svc.hidden = owner", text)
         self.assertIn(".psu .psu-actions[hidden]", (EMHTTP / "css" / "psu.css").read_text())
+        self.assertIn("minmax(min(100%, 320px), 1fr)", (EMHTTP / "css" / "psu.css").read_text())
+
+    def test_the_selected_tab_is_kept_in_the_hash_and_the_old_name_still_works(self):
+        text = JS.read_text()
+        self.assertIn("history.replaceState(null, '', '#' + id)", text)
+        self.assertIn("{ sessions: 'seats' }", text)
+        self.assertIn("hashchange", text)
+
+    def test_gpu_view(self):
+        out = self.run_node(f"""
+          const PSU = require({json.dumps(str(JS))});
+          const r = (owner, holds, driver) => ({{ok: true, data: {{pci: '0000:01:00.0', driver: driver, owner: owner, holds: holds}}}});
+          console.log(JSON.stringify([
+            PSU.gpuView(r('host', [], 'nvidia')), PSU.gpuView(r('host', ['polyseat-play'], 'nvidia')),
+            PSU.gpuView(r('vm', ['vm-GamingVM'], 'x')), PSU.gpuView(r('vm', [], 'x')), PSU.gpuView(r('none', [], null)),
+            PSU.gpuView({{ok: false}}), PSU.gpuView(undefined)].map(v => [v.text, v.cls, v.holds])));""")
+        self.assertEqual(out, [["Host, free", "muted", []], ["Play session", "ok", ["polyseat-play"]],
+                               ["VM GamingVM", "warn", ["vm-GamingVM"]], ["Passed through to a VM", "warn", []],
+                               ["No driver bound", "muted", []], ["Unavailable", "warn", []], ["Unavailable", "warn", []]])
 
     def test_settings_and_tile_point_to_the_incus_tab_and_the_tile_lists_the_instances(self):
         settings = (EMHTTP / "PolyseatSettings.page").read_text()

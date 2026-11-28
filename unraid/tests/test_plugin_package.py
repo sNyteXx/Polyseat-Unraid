@@ -281,7 +281,7 @@ class PackageTests(unittest.TestCase):
             for name in ("scripts/polyseatctl", "event/disks_mounted", "event/stopping_svcs"):
                 self.assertEqual(members[f"{base}/{name}"].mode, 0o755, name)
             for name in ("PolyseatTool.page", "Incus.page", "PolyseatSettings.page", "PolyseatTile.page", "Polyseat.page", "schema.json",
-                         "include/lib.php", "include/api.php", "js/psu.js", "css/psu.css", "icons/polyseat-unraid.svg"):
+                         "include/lib.php", "include/api.php", "include/polyseatd.php", "js/psu.js", "css/psu.css", "icons/polyseat-unraid.svg"):
                 self.assertEqual(members[f"{base}/{name}"].mode, 0o644, name)
             for member in members.values():
                 self.assertTrue(member.isreg() or member.isdir(), member.name)
@@ -408,6 +408,7 @@ class DenylistTests(unittest.TestCase):
         PLUGIN / "src/emhttp/PolyseatTile.page",
         PLUGIN / "src/emhttp/include/lib.php",
         PLUGIN / "src/emhttp/include/api.php",
+        PLUGIN / "src/emhttp/include/polyseatd.php",
     ]
 
     def test_no_forbidden_host_mutations_in_shipped_code(self):

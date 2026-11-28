@@ -2331,7 +2331,9 @@ async function walkEntry(entry, prefix, out) {
 // goes up as several requests of at most this much, and a single file larger
 // than this goes up in pieces the seat puts back together. The same number as
 // seat.PieceSize.
-const PIECE = 1024 * 1024 * 1024;
+// Tower's nginx accepts 20 MiB bodies. Leave room for multipart headers.
+const unraidEmbed = document.querySelector('meta[name="polyseat-unraid"]') !== null;
+const PIECE = unraidEmbed ? 16 * 1024 * 1024 : 1024 * 1024 * 1024;
 
 // A drop cut into the requests it goes up as: either several whole files that
 // together stay under PIECE, or one piece of one file that is larger.
@@ -2351,11 +2353,12 @@ function requests(chosen) {
     if (one.file.size > PIECE) {
       flush();
 
+      const transfer = unraidEmbed ? crypto.randomUUID() : null;
       for (let offset = 0; offset < one.file.size; offset += PIECE) {
         const blob = one.file.slice(offset, offset + PIECE);
 
         out.push({
-          piece: { ...one, blob, offset, total: one.file.size },
+          piece: { ...one, blob, offset, transfer, total: one.file.size },
           size: blob.size,
         });
       }
@@ -2363,7 +2366,7 @@ function requests(chosen) {
       continue;
     }
 
-    if (size + one.file.size > PIECE) flush();
+    if (size + one.file.size > PIECE || (unraidEmbed && batch.length >= 128)) flush();
 
     batch.push(one);
     size += one.file.size;
@@ -2405,6 +2408,7 @@ async function send(name, chosen) {
 
         form.append("file", blob, as);
         path += `?offset=${offset}&total=${whole}`;
+        if (request.piece.transfer) path += `&transfer=${request.piece.transfer}`;
       } else {
         // The third argument is the part's file name, and it is where the path
         // goes: a folder upload is one part per file and this is the only thing

@@ -100,7 +100,7 @@ that was not restored, the status file of a session that is gone, or a persisten
 Reasons the card knows: `memory-floor`, `memory-floor-hard`, `memory-floor-timeout`, `expired`, `gpu-ownership-changed`,
 `resource-policy-or-budget`, `host-not-restored`, `session-process-gone`, `no-clean-stop`, `unknown`.
 
-The **Wiederherstellen** button is on the Polyseat card (Incus → Sessions & seats) **only** while the status says
+The **Wiederherstellen** button is on the Polyseat card (Incus → Seats & pairing) **only** while the status says
 `needs-recovery`, in an owner build, with the gate open. It runs `play-recover` (root, owner approval mode only: a signed
 build refuses it; refused at once if anything holds the controller lock). It does exactly what the operator did by hand, in
 this order, and nothing else:
@@ -164,12 +164,23 @@ uses after its own bounded `play-stop`. Signed builds are unchanged. The workloa
 
 The page is the **Incus** tab of the main menu (`Incus.page`, `Menu="Tasks:75"`, `Type="xmenu"`: after VMs and before Apps), because the
 owner's dev box is an Incus container and so does not appear under VMs. Tools → Polyseat is a small page that links to it; Settings →
-Polyseat stays where it was. The Overview tab shows, top to bottom:
+Polyseat stays where it was. The page is one tabbed surface; the selected tab is kept in the URL hash (`/Incus#seats`; the old `#sessions` still opens Seats):
 
-- the **Polyseat card** (the play daemon: state `running`, `idle`, `busy` or `needs-recovery` from `play-status`, address, seats, time
-  left, how the last session ended; **Start**, **Stop**, **Wiederherstellen** (only when recovery is needed) and **Open Polyseat**
-  (only while it is up)) and the **Workloads card** (the workloads daemon: state, the `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` limits,
-  **Start** and **Stop** behind the typed phrase `STOP WORKLOADS`);
+1. **Overview**: a responsive card grid. The **Play session card** (state `running`, `idle`, `busy` or `needs-recovery` from
+   `play-status`, address as a link, seats as chips, time left, how the last session ended; **Start**, **Stop**, **Wiederherstellen**
+   (only when recovery is needed) and **Manage seats & pairing** (only while it is up)); the **Workloads card** (state, the
+   `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` limits, **Start** and **Stop** behind the typed phrase `STOP WORKLOADS`); the **GPU card**
+   (read-only: the kernel driver bound to `0000:01:00.0` read from sysfs, and the hold files in `/var/run/gpu-holds` such as
+   `polyseat-play` or `vm-<name>`; API action `gpu`, no Docker calls). Each card has one line of description; the long help is behind
+   a small "?". Below them the instances table (see below).
+2. **Seats**: polyseatd's own web interface, embedded in an iframe through the same-origin proxy (next section), with a slim bar for
+   the play state and Start/Stop. While no session runs it shows an empty state with Start; the frame loads on first use during a session and stays loaded until the session ends.
+3. **Containers**: the workload containers with per-container Start/Stop (typed name) and the workloads daemon's controls.
+4. **Runtime & updates**: Service, Resources, Isolation and the runtime bundles. 5. **Logs & diagnostics**.
+
+Tools -> Polyseat is a small page that links to the Incus tab; Settings -> Polyseat stays where it was. The Dashboard tile also links to
+the Seats tab. Details of the Overview's instances table and the other behaviour:
+
 - the **Instances table**, one row per play seat (`seat1`, `seat2`, ... from the play status) and per workload container (from the
   workloads status): name, type (Seat / Container), daemon (Play / Workloads), status, IPv4, CPU %, RAM (used / limit) and autostart.
   It is filled from one read-only call (`incus-overview`, see [workloads.md](workloads.md)); CPU and RAM come from the cgroup files,
@@ -180,7 +191,7 @@ Polyseat stays where it was. The Overview tab shows, top to bottom:
   validated against the instance-name pattern; the server compares the typed text with the name), and are refused by the controller
   when the container is not listed or, for a start, when the policy is violated. A confirmed button stays off and reads *Starting…* /
   *Stopping…* until the container's status changes (at most 200 s);
-- the legacy Service, Resources and Isolation cards.
+- the legacy Service, Resources and Isolation cards (now on Runtime & updates).
 
 - In an owner build the service Start/Restart/Stop buttons are hidden (a note says where the controls are) and the gate pill says
   **Owner mode**. Other builds are unchanged.
@@ -194,6 +205,26 @@ Polyseat stays where it was. The Overview tab shows, top to bottom:
 - Settings → top: *Open Incus (main menu)*. The Dashboard **Incus tile** is read-only: the play state, the workloads state and one line
   per instance (status dot, name, address, memory in use), filled in by the browser from the same overview and refreshed every 15 s;
   its header links to the Incus tab.
+
+In owner mode, seat1 also permits the read-only device `tower-downloads` from `/mnt/user/Downloads` at `/home/player/TOWER`.
+
+### The polyseatd proxy (`include/polyseatd.php`)
+
+polyseatd's interface (static `/`, `/app.js`, `/style.css`, and `/api/...` with a server-sent `/api/events`) is not re-implemented:
+`/plugins/polyseat-unraid/include/polyseatd.php?p=<path>` fetches it server-side and serves it from Unraid's own origin.
+
+- **Allowed**: `p` is `/`, `/app.js`, `/style.css` or starts with `/api/`; no `..`, `//`, `:`, `%2e`, `%5c`, control characters or
+  `#`, at most 2048 bytes. Methods GET, HEAD, POST, PUT, PATCH, DELETE.
+- The embedded view uses the normal Polyseat login. Only the daemon-issued session cookie is relayed under a separate name scoped to the proxy path (Secure, HttpOnly, SameSite=Strict).
+- Every write requires the Unraid CSRF token. Cross-site requests are refused. A separate plugin header preserves the check after Unraid validates and consumes its POST header.
+- **TLS**: the daemon's self-signed certificate is verified against `<state_dir>/tls/cert.pem` (its SAN holds the LAN address);
+  verification is never disabled.
+- **Index rewrite**: `/` is served with the two absolute references pointed at the proxy and a small script in front of `app.js` that
+  routes API calls, file uploads and the event stream through the proxy. The daemon joins 16 MiB browser requests into the original file or 1 GiB piece on its state disk. Up to four partial uploads are held, each reclaimed after two idle minutes or on daemon exit. Files up to 1 GiB can go to stopped seats.
+- **Streaming**: `/api/events` is relayed chunk by chunk (`X-Accel-Buffering: no`, no output buffering) until either side closes or 30
+  minutes pass (the browser reconnects by itself).
+- **No session**: 503 with "Polyseat is not running - start a play session" (HTML for pages, JSON for `/api/`).
+- Seat files are streamed as raw multipart data through PUT and forwarded as POST so repeated files and relative paths survive PHP form parsing.
 
 ## Approval in each mode
 
