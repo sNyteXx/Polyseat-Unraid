@@ -348,6 +348,10 @@ t('play start and stop: start only where an admin click is the approval, stop wi
     [$code] = post(['action' => 'play_stop', 'confirm' => 'STOP']); eq($code, 200);
     [$code] = post(['action' => 'play_start']); eq($code, 200);
     eq(array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status')), [['play-stop'], ['play-start']]);
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [$code] = post(['action' => 'play_start', 'gpu' => 'intel']); eq($code, 200);
+    eq(array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status')), [['play-start', '--intel']]);
+    [$code] = post(['action' => 'play_start', 'gpu' => 'all']); eq($code, 400);
     // a signed-approval build: the stop still works, the start is refused before the controller is asked
     stub_reset(['gate' => 'canary', 'mode' => 'signed']);
     [$code, $b] = post(['action' => 'play_start']);

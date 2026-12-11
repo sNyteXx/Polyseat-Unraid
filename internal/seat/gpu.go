@@ -28,16 +28,21 @@ const (
 	// VA-API, which on Linux is the only hardware path AMD has: AMF exists on
 	// Windows only.
 	VendorAMD Vendor = "amd"
+
+	VendorIntel Vendor = "intel"
 )
 
 // PCI vendor identifiers as sysfs reports them.
 const (
 	pciNVIDIA = "0x10de"
 	pciAMD    = "0x1002"
+	pciIntel  = "0x8086"
 )
 
 // GPU is everything the seats need to know about the host's card.
 type GPU struct {
+	pinned bool // An explicit PCI selection must never expand to all cards.
+
 	// Vendor decides the whole shape of provisioning: which packages go into
 	// the seat, which container options are set, which environment the session
 	// runs with and which encoder Sunshine is told to use.
@@ -92,20 +97,15 @@ func DetectGPU(root string) (GPU, error) {
 		return GPU{}, err
 	}
 
-	switch len(found) {
-	case 0:
-		return GPU{}, fmt.Errorf("no NVIDIA or AMD render node under %s/class/drm", root)
-	case 1:
-		return found[0], nil
-	}
-
-	for _, gpu := range found {
-		if gpu.Vendor == VendorNVIDIA {
-			return gpu, nil
+	// Keep automatic selection compatible. Intel is selected explicitly.
+	for _, vendor := range []Vendor{VendorNVIDIA, VendorAMD} {
+		for _, gpu := range found {
+			if gpu.Vendor == vendor {
+				return gpu, nil
+			}
 		}
 	}
-
-	return found[0], nil
+	return GPU{}, fmt.Errorf("no NVIDIA or AMD render node under %s/class/drm", root)
 }
 
 // supportedCards is every card in the machine a seat could be built on.
@@ -138,6 +138,20 @@ func supportedCards(root string) ([]GPU, error) {
 	return found, nil
 }
 
+func gpuAtPCI(root, pci string) (GPU, error) {
+	cards, err := supportedCards(root)
+	if err != nil {
+		return GPU{}, err
+	}
+	for _, card := range cards {
+		if card.PCI == pci && (card.Vendor != VendorIntel || card.Driver == "i915" || card.Driver == "xe") {
+			card.pinned = true
+			return card, nil
+		}
+	}
+	return GPU{}, fmt.Errorf("selected GPU %s has no usable render node", pci)
+}
+
 // GPUAt describes one render node by path, for the config override.
 //
 // The override names a device rather than a vendor because a device is the
@@ -146,7 +160,7 @@ func supportedCards(root string) ([]GPU, error) {
 func GPUAt(root, node string) (GPU, error) {
 	gpu, ok := readGPU(filepath.Join(root, "class/drm", filepath.Base(node)))
 	if !ok {
-		return GPU{}, fmt.Errorf("%s is not an NVIDIA or AMD render node", node)
+		return GPU{}, fmt.Errorf("%s is not a supported render node", node)
 	}
 
 	return gpu, nil
@@ -166,6 +180,8 @@ func readGPU(node string) (GPU, bool) {
 		gpu.Vendor = VendorNVIDIA
 	case pciAMD:
 		gpu.Vendor = VendorAMD
+	case pciIntel:
+		gpu.Vendor = VendorIntel
 	default:
 		return GPU{}, false
 	}
@@ -226,8 +242,8 @@ type stack struct {
 // stackFor returns the whole answer for one card.
 func stackFor(gpu GPU) stack {
 	switch gpu.Vendor {
-	case VendorAMD:
-		return stack{
+	case VendorAMD, VendorIntel:
+		s := stack{
 			config: map[string]string{
 				// Set to false rather than left out. Incus merges what it is
 				// given, so a seat that was built on this machine while an
@@ -289,6 +305,11 @@ func stackFor(gpu GPU) stack {
 			// otherwise, and a machine with two would be a coin toss.
 			adapter: gpu.RenderNode,
 		}
+		if gpu.Vendor == VendorIntel {
+			s.packages = []string{"intel-media-driver", "vulkan-intel", "lib32-vulkan-intel", "lib32-mesa", "libva-utils"}
+			s.env = append(s.env, "LIBVA_DRIVER_NAME=iHD")
+		}
+		return s
 
 	default:
 		return stack{
@@ -411,6 +432,10 @@ func gpuDevice(root string, gpu GPU, all bool) map[string]string {
 	// The machine that wants both cards in the seat, which is config's
 	// GPUAllCards and which says there what it costs. Asked first, so that
 	// switching it on takes the address off a seat that already has one.
+	if gpu.pinned {
+		device["pci"] = gpu.PCI
+		return device
+	}
 	if all || gpu.PCI == "" {
 		return device
 	}
@@ -456,9 +481,14 @@ func gpuDevice(root string, gpu GPU, all bool) map[string]string {
 func ensureCard(ctx context.Context, client *incusx.Client, name string, gpu GPU, all bool, log Logger) error {
 	device := gpuDevice("/sys", gpu, all)
 
-	changed, err := client.Configure(ctx, name, nil, map[string]map[string]string{
-		"gpu": device,
-	})
+	var config map[string]string
+	devices := map[string]map[string]string{}
+	if gpu.pinned {
+		stack := stackFor(gpu)
+		config, devices = stack.config, stack.devices
+	}
+	devices["gpu"] = device
+	changed, err := client.Configure(ctx, name, config, devices)
 	if err != nil {
 		return fmt.Errorf("name the card this seat uses: %w", err)
 	}

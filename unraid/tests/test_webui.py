@@ -480,7 +480,8 @@ class JsTests(unittest.TestCase):
         seats = panel("seats", "containers")
         self.assertIn('data-bind="seats-frame"', seats)
         self.assertIn('data-bind="seats-empty"', seats)
-        self.assertEqual(seats.count('data-do="play-start"'), 2)
+        self.assertEqual(seats.count('data-do="play-start" disabled'), 2)
+        self.assertEqual(seats.count('data-do="play-start" data-gpu="intel"'), 2)
         self.assertIn("'seats' => '/plugins/polyseat-unraid/include/polyseatd.php?p=%2F'", page)
         # Containers: the workloads rows with per-container buttons (made from the rows) and the daemon controls
         containers = panel("containers", "runtime")

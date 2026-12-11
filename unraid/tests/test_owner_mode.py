@@ -336,7 +336,7 @@ class PlayStartTests(unittest.TestCase):
         self.sign(self.daemon, "polyseat-unraid-daemon")
         self.daemon_sha = sha(raw.getvalue())
 
-    def start(self, pre="", **env):
+    def start(self, pre="", *args, **env):
         script = r"""
           POLYSEAT_ROOT="$1"; POLYSEAT_RELEASE_GATE=canary POLYSEAT_APPROVAL_MODE=owner
           init_paths; SCHEMA="$2"; LAUNCHES="$3"
@@ -349,13 +349,30 @@ class PlayStartTests(unittest.TestCase):
           ensure_state_dirs
           """ + pre + r"""
           POLYSEATD_SHA256=""
-          cmd_play_start
+          shift 3
+          cmd_play_start "$@"
         """
         environment = {"PATH": os.environ["PATH"], **env}
         proc = subprocess.run(["bash", "-c", "source <(sed '$d' \"$1\")\nshift\n" + script, "play", str(CTL), str(self.sb.root),
-                               str(CTL.parent.parent / "schema.json"), str(self.launches)],
+                               str(CTL.parent.parent / "schema.json"), str(self.launches), *args],
                               env=environment, capture_output=True, text=True)
         return proc
+
+    def test_intel_start_records_choice_without_claiming_rtx(self):
+        pre = r"""
+          polyseatd_precheck() {
+            mkdir -p "$POLYSEATD_DIR/etc" "$ROOT/sys/bus/pci/devices/$INTEL_GPU_PCI/drm/renderD128"
+            echo '{"gpu_pci":""}' > "$POLYSEATD_DIR/etc/polyseatd.json.in"
+          }
+          gpu_guard_quick() { [[ $1 == "$INTEL_GPU_PCI" ]]; }
+          gpu_is_char() { [[ $1 == "$ROOT/dev/dri/renderD128" ]]; }
+          gpu_hold_take() { exit 91; }
+          gpu_preflight_run() { exit 92; }
+        """
+        proc = self.start(pre, "--intel")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.approval()["play_gpu"], "intel")
+        self.assertTrue(self.launches.exists())
 
     def approval(self):
         return json.loads((self.sb.run_dir / "owner-approval.json").read_text())

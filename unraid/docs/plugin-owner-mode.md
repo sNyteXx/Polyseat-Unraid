@@ -48,14 +48,23 @@ SHA-256, the actions `stage activate seat-image-stage daemon-stage polyseatd-pla
 to 24 hours in owner mode only** (`PLAY_OWNER_MAX_WINDOW`), because otherwise the setting's range would be a lie and
 there is no human to re-sign; the budget watchdog applies the same window. A signed build still caps at 6 hours.
 
-## Sharing the seat GPU with other users
+## Debugging on the Intel iGPU
+
+In **Incus → Overview** or **Seats**, choose **Intel iGPU debug** to run the existing seats on Tower's UHD 770.
+The CLI equivalent is `polyseatctl play-start --intel`. Moonlight uses the same seat address and pairing.
+The controller keeps the RTX available to the local AI and checks the Intel PCI device throughout the session.
+On the first Intel start the daemon installs the seat's Intel media and Vulkan drivers. End the session with
+**Stop**. The regular **Start** selects the RTX and restores the NVIDIA runtime, renderer and NVENC configuration
+before bringing up the desktop. The selection applies to one session and all seats started in it.
+
+## Sharing the RTX in regular play sessions
 
 The seat GPU (`0000:01:00.0`) also serves the GamingVM and, on Tower, a local LLM server in Docker (Strata). Owner request
 2026-11-04: a session or VM start takes it over cleanly instead of being refused.
-- A Docker container carrying the label **`polyseat.gpu-yield=true`** gives the GPU up: `play-start` (and the session it
+- A Docker container carrying the label **`polyseat.gpu-yield=true`** gives the GPU up: regular `play-start` (and the session it
   launches) stops every running container with that label (`docker stop -t 30`, bounded at 90 s) right before the GPU
   preflight. The controller only stops such containers, it never starts one.
-- While the session runs, the hold file `/var/run/gpu-holds/polyseat-play` tells others that the GPU is taken; it is removed
+- While the RTX session runs, the hold file `/var/run/gpu-holds/polyseat-play` tells others that the GPU is taken; it is removed
   on every end of the session (clean, failure path, `play-recover`). The libvirt hook of the GPU VMs writes
   `/var/run/gpu-holds/vm-NAME` the same way; Strata's on-demand gate starts its server only while no hold exists and the
   GPU is bound to `nvidia`.

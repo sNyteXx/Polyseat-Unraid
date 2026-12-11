@@ -154,9 +154,11 @@ function psu_ctl_args_ok(array $args): bool
         case 'metrics': case 'list': case 'config-get': case 'diagnose': case 'preflight': case 'health':
         case 'polyseatd-status': case 'play-status': case 'workloads-status': case 'incus-overview':
         case 'start': case 'stop': case 'restart': case 'config-reset':
-        case 'play-start': case 'play-stop': case 'play-recover': // no --approve and no --wait from the web: the controller writes its own approval
+        case 'play-stop': case 'play-recover': // no --approve and no --wait from the web: the controller writes its own approval
         case 'workloads-start': case 'workloads-stop': // no --boot, --wait or --approve either; workloads-recover is console-only
             return $rest === [];
+        case 'play-start':
+            return $rest === [] || $rest === ['--intel'];
         case 'workloads-instance-start': case 'workloads-instance-stop': // exactly one container name; the controller checks it against WORKLOADS_INSTANCES
             return count($rest) === 1 && preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D', $rest[0]) === 1;
         case 'verify':
@@ -205,7 +207,7 @@ function psu_play_view(array $status): array
         'alive' => ($status['alive'] ?? false) === true,
         'seats' => $seats,
         'expires_at' => is_int($status['expires_at'] ?? null) ? $status['expires_at'] : null,
-    ];
+    ] + (in_array($status['gpu_mode'] ?? '', ['intel', 'nvidia'], true) ? ['gpu_mode' => $status['gpu_mode']] : []);
 }
 
 /**
@@ -571,7 +573,11 @@ function psu_handle(array $server, array $get, array $post): array
             $phrase = psu_confirm_phrase('activate', $sha);
             break;
         case 'play_start':
-            $args = ['play-start'];
+            $gpu = $post['gpu'] ?? 'nvidia';
+            if (!in_array($gpu, ['nvidia', 'intel'], true)) {
+                return $reply(400, ['ok' => false, 'error' => 'params']);
+            }
+            $args = $gpu === 'intel' ? ['play-start', '--intel'] : ['play-start'];
             break;
         case 'play_stop':
             $args = ['play-stop'];

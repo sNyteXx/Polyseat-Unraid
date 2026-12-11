@@ -202,7 +202,10 @@ func run(configPath, listenOverride string, logger *slog.Logger) error {
 		return err
 	}
 
-	manager := seat.NewManager(cfg, client, store, logger)
+	manager, err := seat.NewManager(cfg, client, store, logger)
+	if err != nil {
+		return err
+	}
 
 	managerDone := make(chan error, 1)
 	go func() { managerDone <- manager.Run(ctx) }()

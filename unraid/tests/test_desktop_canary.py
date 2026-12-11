@@ -628,7 +628,7 @@ class SteamCanaryPolicyTests(unittest.TestCase):
                        'desktop_selftest start "$STEAM_INSTANCE" steam "$dir" "$STEAM_SELFTEST_TIMEOUT"'):
             self.assertIn(needle, body)
         self.assertLess(body.index("steam_lan_precheck ||"), body.index("svc_start"))
-        self.assertIn("($CANARY_OPERATION -ne 3 && $CANARY_OPERATION -ne 4 && $CANARY_OPERATION -ne 5 && $CANARY_OPERATION -ne 8) ||\n"
+        self.assertIn("($CANARY_OPERATION -ne 3 && $CANARY_OPERATION -ne 4 && $CANARY_OPERATION -ne 5 && ($CANARY_OPERATION -ne 8 || $PLAY_GPU_MODE == intel)) ||\n"
                       "     $LXC_HOOK_READY -eq 1", CTL.read_text())
 
 
@@ -1376,7 +1376,7 @@ class PlayTests(unittest.TestCase):
                 app.stage_copy(app.image.read_bytes())
                 self.assertEqual(app.check(actions[0]), want)
 
-    def guard(self, instances, profile=None, mode="signed"):
+    def guard(self, instances, profile=None, mode="signed", gpu="nvidia"):
         script = r"""
           POLYSEAT_RELEASE_GATE=canary; init_paths 2>/dev/null; ROOT=""
           INCUS_DIR=/mnt/cache/polyseat/incus/incus GPU_CANARY_PCI=0000:01:00.0
@@ -1385,10 +1385,33 @@ class PlayTests(unittest.TestCase):
             '/1.0/profiles?recursion=1') printf '[%s]' "$PROFILE" ;; '/1.0/instances?recursion=1') printf '%s' "$INSTANCES" ;;
             '/1.0/storage-pools?recursion=1') echo '[{"name": "default", "driver": "dir", "config": {"source": "/mnt/cache/polyseat/incus/incus/storage-pools/default"}}]' ;;
             '/1.0/networks?recursion=1') echo '[{"name": "br0", "managed": false}]' ;; esac; }
-          POLYSEAT_APPROVAL_MODE="$1" play_seat_guard
+          POLYSEAT_APPROVAL_MODE="$1" PLAY_GPU_MODE="$2" play_seat_guard
         """
         env = {"PATH": "/usr/bin:/bin", "INSTANCES": json.dumps(instances), "PROFILE": json.dumps(profile or self.PROFILE)}
-        return source_ctl(script, mode, env=env)
+        return source_ctl(script, mode, gpu, env=env)
+
+    def test_owner_checks_the_selected_gpu_on_running_seats(self):
+        intel, rtx = "0000:00:02.0", "0000:01:00.0"
+        for mode, status, pci, runtime, allowed in (
+            ("intel", "Stopped", rtx, "true", True),
+            ("intel", "Running", intel, "false", True),
+            ("intel", "Running", intel, "true", False),
+            ("intel", "Running", rtx, "false", False),
+            ("intel", "Running", None, "false", False),
+            ("nvidia", "Stopped", intel, "false", True),
+            ("nvidia", "Running", intel, "false", False),
+            ("nvidia", "Running", rtx, "true", True),
+        ):
+            device = {"type": "gpu", "mode": "0666"}
+            if pci is not None:
+                device["pci"] = pci
+            config = {"nvidia.runtime": runtime}
+            devices = {"gpu": device}
+            seat = dict(self.SEAT, status=status, config=config, expanded_config=config,
+                        devices=devices, expanded_devices=devices)
+            with self.subTest(mode=mode, status=status, pci=pci, runtime=runtime):
+                result = self.guard([seat], mode="owner", gpu=mode)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
 
     def test_owner_downloads_is_read_only_and_scoped_to_seat1(self):
         device = {"type": "disk", "path": "/home/player/TOWER", "source": "/mnt/user/Downloads", "readonly": "true"}
@@ -1532,7 +1555,7 @@ class PlayTests(unittest.TestCase):
     def test_the_play_session_order(self):
         text = CTL.read_text()
         body = re.search(r"^cmd_polyseatd_play\(\) \([^\n]*\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
-        order = ["polyseatd_precheck ||", "gpu_preflight_run", "svc_start ||", "play_seat_guard ||", "play_host_on ||",
+        order = ["polyseatd_precheck ||", "play_gpu_prepare", "svc_start ||", "play_seat_guard ||", "play_host_on ||",
                  "polyseatd_launch", "polyseatd_stop \"$pid\" || exit", "play_stop_seats", "persist_clean_stop",
                  "svc_stop full ||", "play_host_off ||"]
         positions = [body.index(o) for o in order[:7]] + [body.rindex(o) for o in order[7:]]
@@ -1542,14 +1565,15 @@ class PlayTests(unittest.TestCase):
     def test_the_gpu_is_taken_over_before_the_preflight_and_given_back_on_every_end(self):
         text = CTL.read_text()
         body = re.search(r"^cmd_polyseatd_play\(\) \([^\n]*\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
-        self.assertLess(body.index("trap 'gpu_hold_release polyseat-play' EXIT"), body.index("gpu_hold_take polyseat-play ||"))
-        self.assertLess(body.index("gpu_hold_take polyseat-play ||"), body.index("gpu_preflight_run"))
-        self.assertEqual(body.count("gpu_hold_release polyseat-play"), 3)   # early trap, full trap, clean end
+        prepare = text.split("play_gpu_prepare() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(prepare.index("gpu_hold_take polyseat-play"), prepare.index("gpu_preflight_run"))
+        self.assertLess(body.index("trap 'play_gpu_release'"), body.index("play_gpu_prepare"))
+        self.assertEqual(body.count("play_gpu_release"), 3)
         recover = text[text.index("play_recover_host_restore ||"):text.index("play-recover: done")]
         self.assertIn("gpu_hold_release polyseat-play", recover)
-        start = re.search(r"^cmd_play_start\(\) \([^\n]*\n(.*?)^\)", text, re.MULTILINE | re.DOTALL).group(1)
-        self.assertLess(start.index("gpu_hold_take polyseat-play ||"), start.index("gpu_preflight_run"))
-        self.assertIn('[[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; gpu_hold_release polyseat-play; }', start)
+        start = text.split("cmd_play_start() (", 1)[1].split("\n)", 1)[0]
+        self.assertLess(start.index("play_gpu_prepare"), start.index("play_launch_detached"))
+        self.assertIn('rm -f -- "$OWNER_APPROVAL"; play_gpu_release;', start)
 
     def test_a_gpu_hold_stops_only_labelled_containers_and_is_written_first(self):
         d = Path(tempfile.mkdtemp(prefix="polyseat-gpuhold-"))

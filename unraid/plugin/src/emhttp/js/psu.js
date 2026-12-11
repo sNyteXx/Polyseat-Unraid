@@ -51,8 +51,7 @@
     return {
       network: 'polyseatd is reachable on the LAN at :47800 while a session runs (nothing listens otherwise); seats and workload ' +
         'containers are bridged onto br0; no firewall or routing changes',
-      gpu: 'Seats use the host\'s NVIDIA RTX by device access, admitted by the GPU admission guard: a VM that owns the GPU always ' +
-        'wins and a session that cannot get it does not start',
+      gpu: 'Play uses the NVIDIA RTX. Intel iGPU debug renders and streams on Intel, keeping the RTX available to local AI. The GPU admission guard checks VM ownership.',
       data: 'Seats and Incus: /mnt/cache/polyseat; games: the library dataset (LIBRARY_PATH); workloads: /mnt/cache/polyseat/workloads. ' +
         'The plugin never removes any of it'
     };
@@ -154,7 +153,7 @@
     var now = typeof resp.now === 'number' ? resp.now : Math.floor(Date.now() / 1000);
     var left = typeof d.expires_at === 'number' ? PSU.fmtDuration(d.expires_at - now) : '-';
     if (!d.alive) { return { text: 'Polyseat is down', cls: 'crit', url: '', seats: seats, remaining: left, note: '' }; }
-    return { text: 'Play session running', cls: 'ok', url: PSU.playUrl(d.url), seats: seats, remaining: left, note: '' };
+    return { text: d.gpu_mode === 'intel' ? 'Intel iGPU debug running' : 'Play session running', cls: 'ok', url: PSU.playUrl(d.url), seats: seats, remaining: left, note: '' };
   };
 
   /* Which Polyseat-card buttons may be pressed. Mirrors what the controller and lib.php enforce (they are the guards):
@@ -813,7 +812,7 @@
           if (k === 'start' || k === 'stop') {
             var view = PSU.playButtonView(k, play[k], pending);
             b.disabled = view.disabled;
-            b.textContent = view.text;
+            b.textContent = k === 'start' && b.dataset.gpu === 'intel' && !pending.start ? 'Intel iGPU debug' : view.text;
           } else {
             b.disabled = !play[k];
           }
@@ -884,8 +883,11 @@
     });
     on('[data-do="play-start"]', function () {
       if (pending.start) { return; }
-      runAction(scope, 'Start play session', 'play_start', {}, '', { alwaysConfirm: true, pending: 'start',
-        body: 'Verify the runtime, seat image and daemon on the flash drive, stage them and start a play session. ' +
+      var intel = this.dataset.gpu === 'intel';
+      runAction(scope, intel ? 'Start Intel iGPU debug session' : 'Start play session', 'play_start', intel ? {gpu: 'intel'} : {}, '', {
+        alwaysConfirm: true, pending: 'start',
+        body: intel ? 'Start your seats on the Intel iGPU. The RTX stays available to local AI. Connect with Moonlight as usual.' :
+          'Verify the runtime, seat image and daemon on the flash drive, stage them and start a play session. ' +
           'This takes up to a minute; the session ends by itself after the configured length.' });
     });
     on('[data-do="play-stop"]', function () {

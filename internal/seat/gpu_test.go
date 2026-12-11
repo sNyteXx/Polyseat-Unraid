@@ -86,6 +86,37 @@ func nvidiaCard(pci, card, render string) fakeCard {
 		nodes: []string{card, render}}
 }
 
+func TestPinnedIntelAndNVIDIASelectOneCard(t *testing.T) {
+	intel := fakeCard{pci: "0000:00:02.0", vendor: pciIntel, driver: "i915", nodes: []string{"card0", "renderD128"}}
+	nvidia := nvidiaCard("0000:01:00.0", "card1", "renderD129")
+	for _, cards := range [][]fakeCard{{intel}, {intel, nvidia}} {
+		root := fakeSysfs(t, cards)
+		gpu, err := gpuAtPCI(root, intel.pci)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack := stackFor(gpu)
+		if gpuDevice(root, gpu, true)["pci"] != intel.pci || stack.encoder != "vaapi" ||
+			stack.adapter != "/dev/dri/renderD128" || stack.config["nvidia.runtime"] != "false" ||
+			stack.devices[profilesDevice] != nil || !strings.Contains(string(stack.dropIn()), "LIBVA_DRIVER_NAME=iHD") {
+			t.Fatalf("Intel selection did not isolate rendering and encoding: %+v, %+v", gpu, stack)
+		}
+		if len(cards) == 2 {
+			gpu, err = gpuAtPCI(root, nvidia.pci)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stack = stackFor(gpu)
+			if gpuDevice(root, gpu, false)["pci"] != nvidia.pci || stack.encoder != "nvenc" ||
+				stack.config["nvidia.runtime"] != "true" || stack.devices[profilesDevice] == nil {
+				t.Fatalf("regular start would not restore NVIDIA: %+v", stack)
+			}
+		} else if _, err := gpuAtPCI(root, nvidia.pci); err == nil {
+			t.Fatal("missing selected GPU fell back to the other card")
+		}
+	}
+}
+
 func TestDetectGPUFindsAnAMDCard(t *testing.T) {
 	root := fakeSysfs(t, []fakeCard{amdCard("0000:03:00.0", "card0", "renderD128")})
 

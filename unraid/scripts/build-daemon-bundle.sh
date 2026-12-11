@@ -5,6 +5,7 @@
 # Layout: bin/ (polyseatd, polyseat-console, bpftrace stand-in), lib/polyseat/ (helpers), py/ (Python), rules/, etc/.
 # usage: build-daemon-bundle.sh VERSION OUTDIR
 set -euo pipefail
+umask 022
 [[ ! -e /etc/unraid-version ]] || { echo 'never build on Unraid' >&2; exit 2; }
 [[ $# -eq 2 && $1 =~ ^[0-9A-Za-z.+-]+$ && -d $2 ]] || { echo 'usage: build-daemon-bundle.sh VERSION OUTDIR' >&2; exit 2; }
 version=$1 out=$(cd "$2" && pwd -P)
@@ -36,7 +37,7 @@ cat > "$b/etc/polyseatd.json.in" <<'JSON'
 {"listen": "@LISTEN@", "state_dir": "@STATE@", "library_dir": "@LIBRARY@", "uplink": "@UPLINK@",
  "helper_dir": "@BUNDLE@/lib/polyseat", "python": "@BUNDLE@/py/bin/python3",
  "update_check": false, "web_update": false, "web_uninstall": false, "web_lan_bridge": false,
- "idle_stop_minutes": @IDLE@}
+ "idle_stop_minutes": @IDLE@, "gpu_pci": ""}
 JSON
 curl -fsSL --retry 3 -o "$work/python.tar.gz" "$PYTHON_STANDALONE_URL"
 printf '%s  %s\n' "$PYTHON_STANDALONE_SHA256" "$work/python.tar.gz" | sha256sum --check --strict --quiet

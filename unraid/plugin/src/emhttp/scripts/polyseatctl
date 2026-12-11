@@ -75,6 +75,8 @@ DESKTOP_EVIDENCE_MAX_BYTES=$((8 * 1024 * 1024))
 # M2 GPU canary: the same desktop container plus ONE host-owned NVIDIA GPU by device access (never rebinding).
 # The address was verified read-only on Tower (2026-10-31); gpu-preflight must pass right before the test.
 GPU_CANARY_PCI="0000:01:00.0"
+INTEL_GPU_PCI="0000:00:02.0"
+PLAY_GPU_MODE=nvidia
 GPU_INSTANCE="polyseat-desktop-gpu"
 GPU_CAPABILITIES="compute,utility,video,graphics"
 # Steam test (owner decision 2026-10-31): the GPU seat plus Steam's 32 bit driver userspace (compat32) and a LAN NIC,
@@ -377,9 +379,10 @@ owner_approval_for() { # command args... (root only, owner-mode builds only)
   host_sha=$(canary_host_sha256) || die $EX_BLOCKED "cannot fingerprint canary host"
   jq -e --argjson now "$now" --arg host "$host_sha" --arg action "$action" --argjson window "$(play_max_window)" \
     --argjson actions "$OWNER_ACTIONS" '
-    (keys == ["actions", "archive_sha256", "daemon_sha256", "expires_at", "host_sha256", "issued_at", "mode", "schema",
+    ((keys - ["play_gpu"]) == ["actions", "archive_sha256", "daemon_sha256", "expires_at", "host_sha256", "issued_at", "mode", "schema",
               "seat_image_sha256"]) and
     .schema == 1 and .mode == "owner" and .host_sha256 == $host and
+    ((has("play_gpu") | not) or .play_gpu == "nvidia" or .play_gpu == "intel") and
     all(.archive_sha256, .daemon_sha256, .seat_image_sha256; type == "string" and test("^[0-9a-f]{64}$")) and
     (.issued_at | type == "number" and . == floor) and
     (.expires_at | type == "number" and . == floor) and
@@ -1559,7 +1562,8 @@ canary_budget_select() { # cpu|desktop|gpu|steam|persist|play
     play)
       play_limits || return 1
       CANARY_CPUSET=$CANARY_HOST_CPUSET CANARY_CPU_MAX=$PLAY_CPU_MAX CANARY_MEMORY_MAX=$PLAY_MEMORY_MAX
-      CANARY_PIDS_MAX=$PLAY_PIDS_MAX CANARY_GPU_PCI=$GPU_CANARY_PCI CANARY_INSTANCE="" ;;
+      CANARY_PIDS_MAX=$PLAY_PIDS_MAX CANARY_GPU_PCI=$GPU_CANARY_PCI CANARY_INSTANCE=""
+      if [[ $PLAY_GPU_MODE == intel ]]; then CANARY_GPU_PCI=$INTEL_GPU_PCI; fi ;;
     steam)
       CANARY_CPU_MAX=$STEAM_CPU_MAX CANARY_MEMORY_MAX=$STEAM_MEMORY_MAX
       CANARY_PIDS_MAX=$STEAM_PIDS_MAX CANARY_DATA_MAX_KB=$STEAM_DATA_MAX_KB
@@ -1782,7 +1786,7 @@ canary_watchdog_loop() { # epoch deadline, monotonic deadline
         aborted=1
       fi
     fi
-    if [[ $aborted -eq 0 && -n ${CANARY_GPU_PCI:-} ]]; then canary_gpu_admission_write allow
+    if [[ $aborted -eq 0 && -n ${CANARY_GPU_PCI:-} && $CANARY_GPU_PCI != "${INTEL_GPU_PCI:-}" ]]; then canary_gpu_admission_write allow
     else canary_gpu_admission_write deny; fi
     if [[ $aborted -eq 1 ]]; then
       # Keep reaping until explicit cleanup removes the tree. This also
@@ -1815,7 +1819,7 @@ canary_watchdog_start() {
     CANARY_HOST_MIN_AVAILABLE_KB="$CANARY_HOST_MIN_AVAILABLE_KB" CANARY_HOST_MAX_LOAD="$CANARY_HOST_MAX_LOAD" \
     CANARY_HOST_HARD_AVAILABLE_KB="$CANARY_HOST_HARD_AVAILABLE_KB" CANARY_FLOOR_GRACE_SECONDS="$CANARY_FLOOR_GRACE_SECONDS" \
     RUN_DIR="$RUN_DIR" \
-    CANARY_OPERATION="$CANARY_OPERATION" DESKTOP_MEMORY_MAX="$DESKTOP_MEMORY_MAX" CANARY_GPU_PCI="$CANARY_GPU_PCI" \
+    INTEL_GPU_PCI="$INTEL_GPU_PCI" CANARY_OPERATION="$CANARY_OPERATION" DESKTOP_MEMORY_MAX="$DESKTOP_MEMORY_MAX" CANARY_GPU_PCI="$CANARY_GPU_PCI" \
     STEAM_MEMORY_MAX="$STEAM_MEMORY_MAX" PERSIST_MIN_FREE_KB="$PERSIST_MIN_FREE_KB" \
     GPU_ADMISSION="$(lxc_mount_real "$LXC_STATE_PARENT")/gpu-admission" \
     GPU_TRANSITION_LOCKS="$GPU_TRANSITION_LOCKS" GPU_TRANSITION_MARKERS="$GPU_TRANSITION_MARKERS" \
@@ -2193,7 +2197,7 @@ svc_start() {
     if lxc_hook_prepare "$(bundle_manifest "$active_sha")" "$slot_real"; then LXC_HOOK_READY=1
     else log warn "LXC nvidia hook unavailable: GPU seats cannot start"; fi
   fi
-  [[ ($CANARY_OPERATION -ne 3 && $CANARY_OPERATION -ne 4 && $CANARY_OPERATION -ne 5 && $CANARY_OPERATION -ne 8) ||
+  [[ ($CANARY_OPERATION -ne 3 && $CANARY_OPERATION -ne 4 && $CANARY_OPERATION -ne 5 && ($CANARY_OPERATION -ne 8 || $PLAY_GPU_MODE == intel)) ||
      $LXC_HOOK_READY -eq 1 ]] ||
     { log error "gpu: LXC nvidia hook not ready"; return 1; }
   validate_data_dir || return 1
@@ -3375,14 +3379,18 @@ PLAY_NAME_RE='^[a-z0-9][a-z0-9-]{0,62}$'
 OWNER_STOP_WAIT=300
 
 polyseatd_config() { # ip out : the bundle's own template with this host's values; host actions must stay off
-  local tpl=$POLYSEATD_DIR/etc/polyseatd.json.in idle
+  local tpl=$POLYSEATD_DIR/etc/polyseatd.json.in idle pci=$GPU_CANARY_PCI
+  [[ $PLAY_GPU_MODE != intel ]] || pci=$INTEL_GPU_PCI
   [[ -f $tpl && ! -L $tpl ]] || { log error "polyseatd: the bundle has no config template"; return 1; }
   idle=$(cfg_get PLAY_IDLE_STOP_MINUTES 0)
   schema_validate PLAY_IDLE_STOP_MINUTES "$idle" || { log error "polyseatd: PLAY_IDLE_STOP_MINUTES '$idle' is not usable"; return 1; }
   idle=$((10#$idle)) # a leading zero is no octal and no invalid JSON number
   (umask 077; sed -e "s|@BUNDLE@|$POLYSEATD_DIR|g" -e "s|@LISTEN@|$1:$POLYSEATD_PORT|g" \
     -e "s|@STATE@|$ROOT$POLYSEATD_STATE|g" -e "s|@LIBRARY@|$ROOT$POLYSEATD_LIBRARY|g" \
-    -e "s|@UPLINK@|$STEAM_NIC_PARENT|g" -e "s|@IDLE@|$idle|g" "$tpl" > "$2") || return 1
+    -e "s|@UPLINK@|$STEAM_NIC_PARENT|g" -e "s|@IDLE@|$idle|g" "$tpl" |
+    jq --arg pci "$pci" --arg mode "$PLAY_GPU_MODE" --arg approval "$POLYSEAT_APPROVAL_MODE" '
+      if has("gpu_pci") and $approval == "owner" then .gpu_pci = $pci
+      elif $mode == "intel" then error("daemon bundle lacks Intel GPU selection") else . end' > "$2") || return 1
   jq -e --arg listen "$1:$POLYSEATD_PORT" --argjson idle "$idle" '.listen == $listen and .update_check == false and
     .web_update == false and .web_uninstall == false and .web_lan_bridge == false and (.idle_stop_minutes // 0) == $idle and
     (tostring | test("@[A-Z]+@") | not)' "$2" >/dev/null ||
@@ -3400,14 +3408,14 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
   out=$(jq -rn --argjson server "$server" --argjson projects "$projects" --argjson profiles "$profiles" \
     --argjson instances "$instances" --argjson pools "$pools" --argjson networks "$networks" \
     --arg source "$INCUS_DIR/storage-pools/default" --arg gpupci "$GPU_CANARY_PCI" --arg nic "$STEAM_NIC_PARENT" \
-    --arg mode "$POLYSEAT_APPROVAL_MODE" --arg library "$ROOT$POLYSEATD_LIBRARY/" --arg namere "$PLAY_NAME_RE" '
+    --arg intel "$INTEL_GPU_PCI" --arg playgpu "$PLAY_GPU_MODE" --arg mode "$POLYSEAT_APPROVAL_MODE" --arg library "$ROOT$POLYSEATD_LIBRARY/" --arg namere "$PLAY_NAME_RE" '
     def meta: if type == "object" and has("metadata") and has("type") then .metadata else . end;
     def nic: .type == "nic" and .nictype == "bridged" and .parent == $nic and (.name == "eth0" or .name == "eth1") and
       ((keys - ["type", "nictype", "parent", "name", "hwaddr"]) | length == 0);
     def root: . == {type: "disk", path: "/", pool: "default"};
     def device: root or nic or
       (.type == "gpu" and .mode == "0666" and ((keys - ["type", "mode", "pci"]) | length == 0) and
-        ((has("pci") | not) or .pci == $gpupci)) or
+        ((has("pci") | not) or .pci == $gpupci or ($mode == "owner" and .pci == $intel))) or
       (.type == "unix-char" and .mode == "0666" and .required == "false" and .source == .path and
         (.source | test("^/dev/(uinput|uhid|ntsync|input/(event|js)[0-9]+|hidraw[0-9]+)$")) and
         ((keys - ["type", "mode", "required", "source", "path"]) | length == 0)) or
@@ -3438,6 +3446,11 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
       ($instances | meta | .[] | . as $i |
         (if $i.type == "container" and ($i.name | test($namere)) and $i.profiles == ["default"] then empty
          else "instance " + $i.name end),
+        (if $mode == "owner" and $i.status != "Stopped" then
+          if $playgpu == "intel" and (($i.expanded_config["nvidia.runtime"] == "true") or
+             any($i.expanded_devices[]?; .type == "gpu" and .pci != $intel)) then "instance " + $i.name + ": not Intel-only"
+          elif $playgpu != "intel" and any($i.expanded_devices[]?; .type == "gpu" and .pci == $intel) then "instance " + $i.name + ": unexpected Intel device"
+          else empty end else empty end),
         ((($i.config // {}) | config_ok) + (($i.expanded_config // {}) | config_ok) +
          (($i.devices // {}) | devices_ok($i.name)) + (($i.expanded_devices // {}) | devices_ok($i.name)) | unique | .[] | "instance " + $i.name + ": " + .))
     ] | .[]') || { log error "play: the Incus policy could not be evaluated"; return 1; }
@@ -3715,18 +3728,47 @@ play_last_end_write() { # reason clean(true|false) [recovered(true|false)] : wha
     --argjson now "$(date -u +%s)" '{schema: 1, reason: $reason, clean: $clean, recovered: $recovered, ended_at: $now}')"
 }
 
+play_gpu_prepare() {
+  local a
+  if [[ $PLAY_GPU_MODE == intel ]]; then
+    grep -q '"gpu_pci"' "$POLYSEATD_DIR/etc/polyseatd.json.in" ||
+      die $EX_BLOCKED "The staged daemon does not support Intel iGPU sessions"
+    gpu_guard_quick "$INTEL_GPU_PCI" || die $EX_BLOCKED "Intel iGPU $INTEL_GPU_PCI is unavailable or assigned to an active VM"
+    local node nodes=( "$(sys_root)/bus/pci/devices/$INTEL_GPU_PCI/drm"/renderD* )
+    node=${nodes[0]##*/}
+    [[ ${#nodes[@]} == 1 && $node =~ ^renderD[0-9]+$ ]] && gpu_is_char "$(host_path "/dev/dri/$node")" ||
+      die $EX_BLOCKED "Intel iGPU $INTEL_GPU_PCI has no usable DRM render node"
+    GPU_RES=("PASS"$'\t'"intel"$'\t'"$INTEL_GPU_PCI /dev/dri/$node")
+    return 0
+  fi
+  gpu_hold_take polyseat-play || die $EX_BLOCKED "the GPU could not be taken over from the containers that share it; nothing was started"
+  if ! gpu_preflight_run "$GPU_CANARY_PCI"; then
+    for a in "${GPU_RES[@]}"; do [[ ${a%%$'\t'*} == FAIL ]] && log error "gpu-preflight: ${a#*$'\t'}"; done
+    die $EX_BLOCKED "GPU is not available for seats now; nothing was started"
+  fi
+}
+
+play_gpu_release() {
+  [[ $PLAY_GPU_MODE == intel ]] || gpu_hold_release polyseat-play
+}
+
 cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, on the LAN, until the operator stops it
   local dir="$RUN_DIR/play-evidence" ip pid="" cfg remaining expires deadline last guard=0 out i a ended
   # play-start took the GPU hold for this session; every end gives it back (the full trap below takes this over).
-  trap 'gpu_hold_release polyseat-play' EXIT
   [[ $POLYSEAT_RELEASE_GATE == canary && $# -eq 0 ]] || die $EX_BLOCKED "polyseatd-play needs a canary build and takes no arguments"
   require_approval polyseatd-play
+  if [[ $POLYSEAT_APPROVAL_MODE == owner ]]; then
+    PLAY_GPU_MODE=$(jq -er '.play_gpu // "nvidia"' "$OWNER_APPROVAL") || die $EX_BLOCKED "missing session GPU selection"
+  fi
+  trap 'play_gpu_release' EXIT
   require_no_journal
   read_pointer
   [[ -n $PTR_CURRENT && $(current_sha_from_link) == "$PTR_CURRENT" ]] || die $EX_BLOCKED "no active canary bundle"
   { verify_bundle_files "$PTR_CURRENT" && verify_slot "$PTR_CURRENT"; } || die $EX_VERIFY "runtime bundle failed verification"
-  jq -e '.files | any(.[]; .path == "payload/share/lxc/hooks/nvidia" and .mode == 493)' \
-    "$(bundle_manifest "$PTR_CURRENT")" >/dev/null || die $EX_VERIFY "runtime bundle has no LXC nvidia hook"
+  if [[ $PLAY_GPU_MODE != intel ]]; then
+    jq -e '.files | any(.[]; .path == "payload/share/lxc/hooks/nvidia" and .mode == 493)' \
+      "$(bundle_manifest "$PTR_CURRENT")" >/dev/null || die $EX_VERIFY "runtime bundle has no LXC nvidia hook"
+  fi
   ! svc_pid >/dev/null 2>&1 || die $EX_BLOCKED "a daemon is already running; polyseatd-play starts its own"
   polyseatd_precheck || die $EX_BLOCKED "polyseatd prechecks failed; nothing was started"
   play_limits || die $EX_BLOCKED "PLAY_CPU_PERCENT or PLAY_MEMORY_MB is not usable; nothing was started"
@@ -3736,11 +3778,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   remaining=$(( expires - $(date -u +%s) ))
   (( remaining >= POLYSEATD_MIN_SECONDS + POLYSEATD_TEARDOWN_SECONDS )) ||
     die $EX_BLOCKED "polyseatd-play needs $((POLYSEATD_MIN_SECONDS + POLYSEATD_TEARDOWN_SECONDS)) s left on the token, it has $remaining s"
-  gpu_hold_take polyseat-play || die $EX_BLOCKED "the GPU could not be taken over from the containers that share it; nothing was started"
-  if ! gpu_preflight_run "$GPU_CANARY_PCI"; then
-    for a in "${GPU_RES[@]}"; do [[ ${a%%$'\t'*} == FAIL ]] && log error "gpu-preflight: ${a#*$'\t'}"; done
-    die $EX_BLOCKED "GPU is not available for seats now; nothing was started"
-  fi
+  play_gpu_prepare
   rm -f -- "$RUN_DIR/polyseatd-stop" "$RUN_DIR/polyseatd-status.json"
   [[ ! -e $dir && ! -L $dir ]] || die $EX_BLOCKED "play evidence from an earlier run exists; collect it first"
   (umask 077; mkdir -- "$dir") || die $EX_BLOCKED "cannot create evidence directory"
@@ -3750,7 +3788,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   # shellcheck disable=SC2154  # rc is assigned inside the trap itself
   trap 'rc=$?; if [[ -n $pid ]]; then polyseatd_stop "$pid" || true; fi
     if [[ $CANARY_RUN_OWNED -eq 1 ]]; then play_stop_seats || true; svc_stop full || rc=4; play_lxc_state_remove; fi
-    play_host_off || rc=4; polyseatd_run_state_remove || true; rm -f -- "$RUN_DIR/polyseatd-status.json"; gpu_hold_release polyseat-play
+    play_host_off || rc=4; polyseatd_run_state_remove || true; rm -f -- "$RUN_DIR/polyseatd-status.json"; play_gpu_release
     exit "$rc"' EXIT
   svc_start || exit $EX_HEALTH
   if ! INCUS_CMD_TIMEOUT=10 run_incus query /1.0/storage-pools/default >/dev/null 2>&1; then
@@ -3779,7 +3817,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   jq -e --arg l "$(polyseatd_hex_ip "$ip")" '.alive and .listeners == [$l] and .session.setup == false' <<< "$out" >/dev/null ||
     { log error "polyseatd: not serving exactly https://$ip:$POLYSEATD_PORT with a set password: $out"; exit $EX_HEALTH; }
   # The WebUI reads this file: the token's end lets it show the time left.
-  (umask 077; jq -c --argjson expires "$expires" '. + {expires_at: $expires}' <<< "$out" > "$RUN_DIR/polyseatd-status.json")
+  (umask 077; jq -c --arg gpu "$PLAY_GPU_MODE" --argjson expires "$expires" '. + {gpu_mode: $gpu, expires_at: $expires}' <<< "$out" > "$RUN_DIR/polyseatd-status.json")
   log info "polyseatd: up at https://$ip:$POLYSEATD_PORT"
   deadline=$(( expires - POLYSEATD_TEARDOWN_SECONDS )) last=$(date -u +%s)
   while (( $(date -u +%s) < deadline )) && [[ ! -e $RUN_DIR/polyseatd-stop ]]; do
@@ -3793,7 +3831,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
     if (( $(date -u +%s) - last >= 30 )); then
       last=$(date -u +%s)
       out=$(polyseatd_status "$ip" "$pid" | jq -c --argjson seats "$(play_instances 2>/dev/null || echo null)" \
-        --argjson expires "$expires" '. + {seats: $seats, expires_at: $expires}')
+        --arg gpu "$PLAY_GPU_MODE" --argjson expires "$expires" '. + {gpu_mode: $gpu, seats: $seats, expires_at: $expires}')
       (umask 077; printf '%s\n' "$out" > "$RUN_DIR/polyseatd-status.json.new") &&
         mv -f -- "$RUN_DIR/polyseatd-status.json.new" "$RUN_DIR/polyseatd-status.json"
     fi
@@ -3818,7 +3856,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   polyseatd_run_state_remove || exit $EX_HEALTH
   rm -f -- "$RUN_DIR/polyseatd-stop" "$RUN_DIR/polyseatd-status.json" "$RUN_DIR/play-end-reason"
   play_last_end_write "$ended" true || log warn "play: cannot record how the session ended"
-  gpu_hold_release polyseat-play
+  play_gpu_release
   trap - EXIT
   printf 'PASS: play session ended (polyseatd on https://%s:%s, seats stopped, Incus clean stop recorded, host restored).\n' \
     "$ip" "$POLYSEATD_PORT"
@@ -3873,8 +3911,12 @@ play_launch_detached() { # the session in its own session, with the controller l
 
 cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve it for this host, launch the session, return
   local sha seat_sha daemon_sha hours now expires f pid launched=0 a
-  [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner && $# -eq 0 ]] ||
-    die $EX_BLOCKED "play-start needs an owner-mode build and takes no arguments"
+  [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-start needs an owner-mode build"
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--intel) PLAY_GPU_MODE=intel ;;
+    *) die $EX_USAGE "usage: play-start [--intel]" ;;
+  esac
   require_no_journal
   # Nothing runs, and nothing of an earlier session is left that only an inspection may clear.
   ! svc_pid >/dev/null 2>&1 || die $EX_BLOCKED "Incus is already running; stop the session first (play-stop)"
@@ -3923,14 +3965,14 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   now=$(date -u +%s) expires=$(( now + 10#$hours * 3600 ))
   # The approval: this host, these bytes, these actions, this long. Removed again unless the session was launched.
   # shellcheck disable=SC2154  # rc is assigned inside the trap itself
-  trap 'rc=$?; [[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; gpu_hold_release polyseat-play; }; exit "$rc"' EXIT
+  trap 'rc=$?; [[ $launched -eq 1 ]] || { rm -f -- "$OWNER_APPROVAL"; play_gpu_release; }; exit "$rc"' EXIT
   share_roots_reclaim
   write_json_atomic "$OWNER_APPROVAL" "$(jq -n --arg host "$(canary_host_sha256)" --arg bundle "$sha" --arg seat "$seat_sha" \
-    --arg daemon "$daemon_sha" --argjson now "$now" --argjson expires "$expires" --argjson actions "$OWNER_ACTIONS" \
-    '{schema: 1, mode: "owner", host_sha256: $host, archive_sha256: $bundle, seat_image_sha256: $seat, daemon_sha256: $daemon,
+    --arg daemon "$daemon_sha" --arg gpu "$PLAY_GPU_MODE" --argjson now "$now" --argjson expires "$expires" --argjson actions "$OWNER_ACTIONS" \
+    '{schema: 1, mode: "owner", play_gpu: $gpu, host_sha256: $host, archive_sha256: $bundle, seat_image_sha256: $seat, daemon_sha256: $daemon,
       issued_at: $now, expires_at: $expires, actions: $actions}')" || die $EX_BLOCKED "cannot write the owner approval (no host fingerprint?)"
   APPROVED=1
-  log info "play-start: bundle $sha, seat image $seat_sha, daemon $daemon_sha, approved for $hours h"
+  log info "play-start: $PLAY_GPU_MODE GPU, bundle $sha, seat image $seat_sha, daemon $daemon_sha, approved for $hours h"
   # stage: the files are already on the flash, so staging is the verification above plus this binding.
   owner_approval_for stage "$(bundle_archive "$sha")"
   read_pointer
@@ -3962,11 +4004,7 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   play_pin_precheck || die $EX_BLOCKED "PLAY_SEAT_CPUS is not usable on this host; nothing was started"
   # The containers that share the GPU give it up here already, so that the preflight below sees it free; the session keeps
   # the hold and gives it back when it ends.
-  gpu_hold_take polyseat-play || die $EX_BLOCKED "the GPU could not be taken over from the containers that share it; nothing was started"
-  if ! gpu_preflight_run "$GPU_CANARY_PCI"; then
-    for a in "${GPU_RES[@]}"; do [[ ${a%%$'\t'*} == FAIL ]] && log error "gpu-preflight: ${a#*$'\t'}"; done
-    die $EX_BLOCKED "GPU is not available for seats now; nothing was started"
-  fi
+  play_gpu_prepare
   owner_approval_for polyseatd-play
   play_launch_detached || die $EX_BLOCKED "cannot launch the play session"
   launched=1
@@ -5303,7 +5341,7 @@ cmd_incus_overview() {
     {ok: true,
      play: ({state: ($play.state // "unavailable")} +
             (if ($play.reason | type) == "string" then {reason: $play.reason} else {} end) +
-            {url: ($play.url // null), alive: ($play.alive // null), expires_at: ($play.expires_at // null), last_end: ($play.last_end // null),
+            {gpu_mode: ($play.gpu_mode // null), url: ($play.url // null), alive: ($play.alive // null), expires_at: ($play.expires_at // null), last_end: ($play.last_end // null),
              seats: [(($play.seats // []) | if type == "array" then .[] else empty end) | select(valid) |
                      {name, status, ips: ips} + stat("seat")]}),
      workloads: {state: ($wl.state // "stopped"), memory_max_mb: $mb, cpus: $cpus,
@@ -5952,7 +5990,14 @@ gpu_holders() { # device paths... : "pid comm cgroup devices" for every process 
 gpu_guard_quick() { # pci : 0 while the GPU stays host-owned and no owning VM is starting/running
   local pci=$1 sys dev member name xml f group=()
   sys=$(sys_root) dev="$sys/bus/pci/devices/$pci"
-  [[ -L $dev/driver && $(basename -- "$(readlink -- "$dev/driver")") == nvidia ]] || return 1
+  local driver
+  [[ -L $dev/driver ]] || return 1
+  driver=$(basename -- "$(readlink -- "$dev/driver")")
+  if [[ $pci == "${INTEL_GPU_PCI:-}" ]]; then
+    [[ -r $dev/vendor && $(< "$dev/vendor") == 0x8086 && ( $driver == i915 || $driver == xe ) && -d $dev/iommu_group/devices ]] || return 1
+  else
+    [[ $driver == nvidia ]] || return 1
+  fi
   for member in "$(readlink -f -- "$dev/iommu_group")"/devices/*; do
     group+=("$(basename -- "$member")")
     [[ -L $member/driver && $(basename -- "$(readlink -- "$member/driver")") == vfio-pci ]] && return 1
@@ -5961,6 +6006,7 @@ gpu_guard_quick() { # pci : 0 while the GPU stays host-owned and no owning VM is
     [[ -n $name ]] || continue
     gpu_domain_active "$name" && return 1
   done < <(gpu_libvirt_owners "${group[@]}")
+  [[ $pci != "${INTEL_GPU_PCI:-}" ]] || return 0 # These transition locks belong to the RTX VMs.
   for f in $GPU_TRANSITION_LOCKS; do gpu_lock_held "$(host_path "$f")" && return 1; done
   for f in $GPU_TRANSITION_MARKERS; do [[ -e $(host_path "$f") ]] && return 1; done
   return 0
@@ -6114,7 +6160,7 @@ usage: polyseatctl COMMAND [args]
              daemon-stage FILE --approve | polyseatd-session --approve (step 3: polyseatd on the LAN, no seats)
              polyseatd-status | polyseatd-stop
              polyseatd-play --approve (polyseatd builds and runs seats with keyboard, mouse and gamepads; up to 6 h)
- owner mode: play-start (verify, stage, approve and launch a session from the files on the flash; no token)
+ owner mode: play-start [--intel] (default RTX, or Intel iGPU with the RTX available to local AI)
              play-stop [--wait SECONDS] | play-status (aliases of polyseatd-stop/-status, no token)
              play-recover (after a session ended without a clean stop: prove nothing runs, restore the host, record it)
              workloads-start | workloads-stop [--wait SECONDS] | workloads-status (the permanent Incus; docs/workloads.md)

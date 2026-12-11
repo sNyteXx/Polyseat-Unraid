@@ -317,6 +317,11 @@ func (p *Provisioner) stepContainer(ctx context.Context) error {
 	// daemon that decides when a container runs, so this does not go through
 	// the manager's start path.
 	if status != "Running" {
+		if p.GPU.pinned {
+			if err := ensureCard(ctx, p.Client, p.name(), p.GPU, false, p.Log); err != nil {
+				return err
+			}
+		}
 		p.Log("starting the container")
 
 		if err := startContainer(ctx, p.Client, p.name(), p.Log); err != nil {
@@ -2790,8 +2795,8 @@ func (p *Provisioner) stepGPU(ctx context.Context) error {
 		}
 	}
 
-	if p.GPU.Vendor == VendorAMD {
-		return p.verifyAMD(ctx)
+	if p.GPU.Vendor == VendorAMD || p.GPU.Vendor == VendorIntel {
+		return p.verifyVAAPI(ctx)
 	}
 
 	out, err := p.run(ctx, "nvidia-smi", "-L")
@@ -2811,7 +2816,7 @@ func (p *Provisioner) stepGPU(ctx context.Context) error {
 	return nil
 }
 
-// verifyAMD is the AMD half of the check nvidia-smi does for the other vendor.
+// verifyVAAPI is the AMD half of the check nvidia-smi does for the other vendor.
 //
 // Two questions, and only the first is fatal. Whether the render node arrived
 // in the seat is unambiguous and nothing works without it. Whether the card
@@ -2821,7 +2826,7 @@ func (p *Provisioner) stepGPU(ctx context.Context) error {
 // the machine over a card that is perfectly fine. So it warns loudly instead,
 // and the authoritative answer stays where it already is, in the encoder line
 // the interface shows once the session runs.
-func (p *Provisioner) verifyAMD(ctx context.Context) error {
+func (p *Provisioner) verifyVAAPI(ctx context.Context) error {
 	node := p.GPU.RenderNode
 	if node == "" {
 		node = "/dev/dri/renderD128"
@@ -2882,7 +2887,7 @@ func (p *Provisioner) verifyAMD(ctx context.Context) error {
 // own manifests, their own GBM backend and their own Vulkan ICD with them, and
 // anything written here would be a second copy competing with the real one.
 func (p *Provisioner) stepGraphicsUserspace(ctx context.Context) error {
-	if p.GPU.Vendor == VendorAMD {
+	if p.GPU.Vendor == VendorAMD || p.GPU.Vendor == VendorIntel {
 		p.Log("Mesa came from packages, nothing to repair")
 
 		return nil
@@ -3584,7 +3589,6 @@ func (p *Provisioner) sessionHome(ctx context.Context) error {
 	// depends on the card in the host, so they cannot live in a unit file that
 	// is the same everywhere. Both units get them, because sway has to render
 	// on the card and Sunshine has to encode from it.
-	gpuDropin := p.stack().dropIn()
 
 	for _, unit := range []string{"polyseat-sunshine.service.d", "polyseat-sway.service.d"} {
 		err = p.writeHome(ctx, home+"/.config/systemd/user/"+unit+"/10-seat.conf", []byte(dropin))
@@ -3592,12 +3596,37 @@ func (p *Provisioner) sessionHome(ctx context.Context) error {
 			return err
 		}
 
-		err = p.writeHome(ctx, home+"/.config/systemd/user/"+unit+"/20-gpu.conf", gpuDropin)
+	}
+	return p.writeGPUEnvironment(ctx)
+}
+
+// A provisioned NVIDIA seat keeps its apps and pairing when started on Intel.
+// Install missing guest drivers only, using the seat's own package databases.
+func (p *Provisioner) prepareSessionGPU(ctx context.Context) error {
+	if p.GPU.Vendor == VendorIntel {
+		packages := p.stack().packages
+		_, code, err := p.Client.Try(ctx, p.name(), append([]string{"pacman", "-Q"}, packages...)...)
 		if err != nil {
 			return err
 		}
+		if code != 0 {
+			p.Log("installing Intel graphics drivers in the seat")
+			if _, err := p.runPackages(ctx, append([]string{"pacman", "-S", "--needed", "--noconfirm"}, packages...)...); err != nil {
+				return fmt.Errorf("install Intel seat drivers: %w", err)
+			}
+		}
 	}
+	return p.writeGPUEnvironment(ctx)
+}
 
+func (p *Provisioner) writeGPUEnvironment(ctx context.Context) error {
+	body := p.stack().dropIn()
+	for _, unit := range []string{"polyseat-sway", "polyseat-sunshine"} {
+		path := "/home/" + Player + "/.config/systemd/user/" + unit + ".service.d/20-gpu.conf"
+		if err := p.writeHome(ctx, path, body); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

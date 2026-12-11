@@ -152,6 +152,9 @@ type Config struct {
 	// failure this project keeps having to explain.
 	GPURenderNode string `json:"gpu_render_node"`
 
+	// GPUPCI pins a session to a physical card and refuses a missing card.
+	GPUPCI string `json:"gpu_pci,omitempty"`
+
 	// GPUAllCards hands every card in the machine to every seat, which is what
 	// happened everywhere before 0.20.0 and what a machine with one card gets
 	// regardless.

@@ -271,7 +271,7 @@ type runtime struct {
 }
 
 // NewManager prepares the manager. Nothing is started yet; see Run.
-func NewManager(cfg config.Config, client *incusx.Client, store *Store, logger *slog.Logger) *Manager {
+func NewManager(cfg config.Config, client *incusx.Client, store *Store, logger *slog.Logger) (*Manager, error) {
 	m := &Manager{
 		cfg:      cfg,
 		client:   client,
@@ -282,9 +282,17 @@ func NewManager(cfg config.Config, client *incusx.Client, store *Store, logger *
 		sunshine: &sunshineCache{},
 	}
 
-	m.gpu = m.detectGPU()
-
-	return m
+	if cfg.GPUPCI != "" {
+		gpu, err := gpuAtPCI("/sys", cfg.GPUPCI)
+		if err != nil {
+			return nil, err
+		}
+		m.gpu = gpu
+		logger.Info("session graphics", "gpu", gpu.String())
+	} else {
+		m.gpu = m.detectGPU()
+	}
+	return m, nil
 }
 
 // detectGPU reads the machine's card once.
@@ -2522,6 +2530,9 @@ func (m *Manager) Start(name string) error {
 			// seat built while this machine had a different set of cards keeps
 			// the device it was built with until something writes another one.
 			if err := ensureCard(ctx, m.client, name, m.gpu, m.cfg.GPUAllCards, func(f string, a ...any) { m.logf(name, f, a...) }); err != nil {
+				if m.gpu.pinned {
+					return err
+				}
 				m.logf(name, "! %v", err)
 			}
 
@@ -2576,6 +2587,12 @@ func (m *Manager) startSession(ctx context.Context, name string) error {
 
 	if err := p.readUID(ctx); err != nil {
 		return err
+	}
+
+	if m.gpu.pinned {
+		if err := p.prepareSessionGPU(ctx); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
