@@ -229,10 +229,10 @@ func TestAMDStackCarriesNothingOfNVIDIA(t *testing.T) {
 	}
 }
 
-func TestNVIDIAStackIsWhatItAlwaysWas(t *testing.T) {
+func TestNVIDIAStackUsesNVENCAndKnownRenderNode(t *testing.T) {
 	// The zero value too, because that is what a caller who forgets the field
 	// gets, and it has to be the old behaviour rather than something new.
-	for _, gpu := range []GPU{{}, {Vendor: VendorNVIDIA, RenderNode: "/dev/dri/renderD128"}} {
+	for _, gpu := range []GPU{{}, {Vendor: VendorNVIDIA, RenderNode: "/dev/dri/renderD129"}} {
 		s := stackFor(gpu)
 
 		if s.encoder != "nvenc" {
@@ -251,10 +251,8 @@ func TestNVIDIAStackIsWhatItAlwaysWas(t *testing.T) {
 			t.Errorf("%v lost GBM_BACKEND, which is what sends EGL to the vendor", gpu)
 		}
 
-		// Naming a card is right where it can be wrong and noise where it
-		// cannot: NVIDIA does not select by DRM node.
-		if s.adapter != "" {
-			t.Errorf("%v sets adapter_name to %q", gpu, s.adapter)
+		if s.adapter != gpu.RenderNode {
+			t.Errorf("%v sets adapter_name to %q, want %q", gpu, s.adapter, gpu.RenderNode)
 		}
 	}
 }
@@ -319,6 +317,11 @@ func TestSunshineConfigSaysWhichEncoder(t *testing.T) {
 		adapter string
 	}{
 		{GPU{Vendor: VendorNVIDIA}, "encoder = nvenc", ""},
+		{
+			GPU{Vendor: VendorNVIDIA, RenderNode: "/dev/dri/renderD129"},
+			"encoder = nvenc",
+			"adapter_name = /dev/dri/renderD129",
+		},
 		{
 			GPU{Vendor: VendorAMD, RenderNode: "/dev/dri/renderD129"},
 			"encoder = vaapi",
