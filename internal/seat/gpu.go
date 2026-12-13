@@ -327,7 +327,10 @@ func stackFor(gpu GPU) stack {
 				"__GLX_VENDOR_LIBRARY_NAME=nvidia",
 			},
 			encoder: "nvenc",
-			adapter: "",
+			// Wayland capture also uses this path to allocate DMA-BUFs.
+			// Without it, Sunshine can fall back to renderD128 on a headless
+			// seat even when only a different render node is passed through.
+			adapter: gpu.RenderNode,
 		}
 	}
 }
