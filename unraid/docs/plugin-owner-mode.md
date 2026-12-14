@@ -294,6 +294,17 @@ run side by side (own `INCUS_DIR`, cgroup, lock, LXC state); `activate`, `rollba
 workloads daemon runs, because the runtime slot is its binary. Which play-side checks that scoped, and how, is the section *Next to
 the workloads daemon* above.
 
+## Updating the installed owner build on Tower
+
+The installed `.plg` is the template: build the package (`POLYSEAT_APPROVAL_MODE=owner build-plugin-package.sh VERSION OUT
+canary`), copy it to `/boot/config/plugins/polyseat-unraid/pkg/`, and give the installed plugin file a new `version`,
+`pkg` entity, package `FILE` name and SHA256; every other `FILE` stays byte-identical. Install it while play is `idle`
+(the pre-flight refuses otherwise) **under the file name `polyseat-unraid.plg`**: Unraid's `plugin install` registers a
+plugin by its file name, so a file called `polyseat-unraid-2026.12.14.1.plg` becomes a second plugin next to
+`polyseat-unraid.plg`, and the next boot installs both in name order, the old one last (Tower 2026-12-14: fixed by hand,
+never with `plugin remove`, whose remove method uninstalls the runtime). Check afterwards that `/boot/config/plugins/` and
+`/var/log/plugins/` hold exactly one `polyseat-unraid.plg` and that `plugin version` prints the new version.
+
 ## Still needs an owner GO
 
 - The `.plg` itself: its install script must drop the `activate --approve` line; flash placement of the seat image and
