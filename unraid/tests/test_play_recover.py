@@ -87,7 +87,7 @@ class Fixture(unittest.TestCase):
         (flash / "state/pointer.json").write_text(json.dumps({"current": SHA, "previous": None}))
         (flash / "state/pointer.json").chmod(0o600)
         self.cfg = flash / "polyseat-unraid.cfg"
-        self.cfg.write_text('PLAY_CPU_PERFORMANCE="yes"\n')
+        self.cfg.write_text('PLAY_CPU_PERFORMANCE="yes"\nPLAY_CPU_POWER_LIMIT_WATTS="253"\n')
         mount = r / "mnt/cache/polyseat"
         self.data = mount / "incus"
         self.pool = self.data / "incus/storage-pools/default/containers"
@@ -107,6 +107,11 @@ class Fixture(unittest.TestCase):
         for n, v in EPP.items():
             (cpu / f"cpu{n}/cpufreq").mkdir(parents=True)
             (cpu / f"cpu{n}/cpufreq/energy_performance_preference").write_text(v + "\n")
+        zone = r / "sys/class/powercap/intel-rapl:0"  # the package's power limits: PL1 125 W, PL2 253 W
+        zone.mkdir(parents=True)
+        for name, value in (("name", "package-0"), ("constraint_0_name", "long_term"), ("constraint_1_name", "short_term"),
+                            ("constraint_0_power_limit_uw", "125000000"), ("constraint_1_power_limit_uw", "253000000")):
+            (zone / name).write_text(value + "\n")
         daemon = r / "var/lib/polyseat-unraid-daemon"
         (daemon / "bin").mkdir(parents=True)
         (daemon / "rules").mkdir()
@@ -183,6 +188,9 @@ class Fixture(unittest.TestCase):
         cpu = self.root / "sys/devices/system/cpu"
         return {n: (cpu / f"cpu{n}/cpufreq/energy_performance_preference").read_text().strip() for n in EPP}
 
+    def pl1(self):
+        return (self.root / "sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw").read_text().strip()
+
     def log_text(self):
         return self.log.read_text()
 
@@ -209,7 +217,7 @@ class Fixture(unittest.TestCase):
 class RecoveryHappyPathTests(Fixture):
     def test_the_verified_steps_in_order_and_nothing_else(self):
         self.abnormal_end("memory-floor-hard")
-        self.assertEqual((self.sysrq(), set(self.epp().values())), ("0", {"performance"}))
+        self.assertEqual((self.sysrq(), set(self.epp().values()), self.pl1()), ("0", {"performance"}, "253000000"))
         self.assertTrue((self.root / "etc/udev/rules.d/72-polyseat-hide.rules").exists())
         self.assertTrue((self.root / "usr/local/lib/polyseat").exists())
         self.assertTrue((self.run_dir / "play-console.json").exists())
@@ -220,7 +228,7 @@ class RecoveryHappyPathTests(Fixture):
         self.assertIn("rc=0", res.stdout)
         self.assertIn("recovered after memory-floor-hard: host restored, clean-stop record written", res.stdout)
         # the host is exactly as the record says
-        self.assertEqual((self.sysrq(), self.epp()), ("1", EPP))
+        self.assertEqual((self.sysrq(), self.epp(), self.pl1()), ("1", EPP, "125000000"))
         self.assertFalse((self.root / "etc/udev/rules.d/72-polyseat-hide.rules").exists())
         self.assertFalse((self.root / "usr/local/lib/polyseat").exists())
         for name in ("play-host.json", "play-console.json"):
@@ -527,7 +535,12 @@ class HostRecordTests(Fixture):
             "epp path": {**good, "epp": {"../../x": "power"}},
             "epp value": {**good, "epp": {"0": "a b"}},
             "epp list": {**good, "epp": ["power"]},
+            "pl1 path": {**good, "pl1": {"uw": "../../x"}},
+            "pl1 number": {**good, "pl1": {"uw": 125000000}},
+            "pl1 extra key": {**good, "pl1": {"uw": "125000000", "zone": "intel-rapl:1"}},
+            "pl1 list": {**good, "pl1": ["125000000"]},
         }
+        self.assertEqual(good["pl1"], {"uw": "125000000"})
         for label, record in bad.items():
             with self.subTest(label):
                 path.write_text(json.dumps(record))
@@ -536,13 +549,15 @@ class HostRecordTests(Fixture):
         self.refused_untouched(needle="is not a record that play_host_on wrote")
         path.write_text(json.dumps(good))
         self.assertEqual(self.recover().returncode, 0)
-        # an older record without the energy profile is fine
+        # an older record without the energy profile or the power limit is fine (it changed neither)
         self.abnormal_end(reason=None, session_files=False)
         old = json.loads(path.read_text())
         old.pop("epp")
+        old.pop("pl1")
         path.write_text(json.dumps(old))
         self.clean_stop()
         self.assertEqual(self.recover().returncode, 0)
+        self.assertEqual(self.pl1(), "253000000", "a record without pl1 does not write PL1")
 
 
 class DataAndGateTests(Fixture):

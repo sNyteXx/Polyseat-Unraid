@@ -121,6 +121,16 @@
     "locked_while_running": true,
     "title": "CPU performance profile"
   },
+  "PLAY_CPU_POWER_LIMIT_WATTS": {
+    "type": "int",
+    "min": 0,
+    "max": 1000,
+    "default": "0",
+    "tab": "play",
+    "label": "Raise the CPU package's long-term power limit (Intel RAPL PL1) to this many watts while a play session runs, and put the previous value back exactly when it ends (0 = leave it alone). Never above the package's short-term limit (PL2), e.g. 253 on an i7-14700K. Applies to the next play session.",
+    "locked_while_running": true,
+    "title": "CPU power limit PL1 (W)"
+  },
   "PLAY_SEAT_CPUS": {
     "type": "string",
     "pattern": "^(?=.{0,300}$)(?:[0-9]{1,4}(?:-[0-9]{1,4})?(?:,[0-9]{1,4}(?:-[0-9]{1,4})?)*|[a-z0-9][a-z0-9-]{0,62}=[0-9]{1,4}(?:-[0-9]{1,4})?(?:,[0-9]{1,4}(?:-[0-9]{1,4})?)*(?:;[a-z0-9][a-z0-9-]{0,62}=[0-9]{1,4}(?:-[0-9]{1,4})?(?:,[0-9]{1,4}(?:-[0-9]{1,4})?)*)*)$",

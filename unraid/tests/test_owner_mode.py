@@ -279,7 +279,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_new_play_settings_are_locked_while_a_session_runs(self):
         schema = json.loads((CTL.parent.parent / "schema.json").read_text())
-        for key in ("PLAY_SESSION_HOURS", "PLAY_CPU_PERFORMANCE", "PLAY_SEAT_CPUS"):
+        for key in ("PLAY_SESSION_HOURS", "PLAY_CPU_PERFORMANCE", "PLAY_CPU_POWER_LIMIT_WATTS", "PLAY_SEAT_CPUS"):
             self.assertTrue(schema[key]["locked_while_running"], key)
             self.assertEqual(schema[key]["tab"], "play")
 
@@ -663,7 +663,7 @@ class CpuSettingsTests(unittest.TestCase):
     pinned to CPUs (i7-14700K: P-cores 0-15, E-cores 16-27)."""
     EPP = {0: "balance_performance", 1: "balance_performance", 2: "power", 3: "default"}
 
-    def host(self, perf="yes", epp=None, sysrq="1"):
+    def host(self, perf="yes", epp=None, sysrq="1", pl1_watts=None, rapl=(125000000, 253000000)):
         d = Path(tempfile.mkdtemp(prefix="polyseat-ctl-epp"))
         self.addCleanup(shutil.rmtree, d)
         (d / "proc/sys/kernel").mkdir(parents=True)
@@ -685,7 +685,15 @@ class CpuSettingsTests(unittest.TestCase):
         (bundle / "rules/72-polyseat-hide.rules").write_text("# rule\n")
         (bundle / "lib/polyseat/device_owner.udev").write_text("#!@BUNDLE@/x\n")
         (d / "run").mkdir()
-        (d / "cfg").write_text(f'PLAY_CPU_PERFORMANCE="{perf}"\n')
+        (d / "cfg").write_text(f'PLAY_CPU_PERFORMANCE="{perf}"\n' +
+                               (f'PLAY_CPU_POWER_LIMIT_WATTS="{pl1_watts}"\n' if pl1_watts is not None else ""))
+        if rapl is not None:  # the RAPL package zone, as an i7-14700K's firmware leaves it (PL1 125 W, PL2 253 W)
+            zone = d / "sys/class/powercap/intel-rapl:0"
+            zone.mkdir(parents=True)
+            for name, value in (("name", "package-0"), ("constraint_0_name", "long_term"), ("constraint_1_name", "short_term"),
+                                ("constraint_0_power_limit_uw", rapl[0]), ("constraint_1_power_limit_uw", rapl[1]),
+                                ("constraint_0_time_window_us", 55967744)):
+                (zone / name).write_text(f"{value}\n")
         return d
 
     def run_host(self, d, body):
@@ -775,6 +783,101 @@ class CpuSettingsTests(unittest.TestCase):
         self.assertNotIn("RESTORED", res.stdout)
         self.assertIn("3=power", res.stdout)  # the one well-formed entry was honoured, the others were not
         self.assertFalse(list(d.glob("**/outside*")))
+
+    # -- package power limit (owner GO 2026-12-14) -----------------------------------------------------------------
+    PL1_ROUND = r"""
+      play_host_on || exit 7
+      cat "$1/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"; jq -c .pl1 "$RUN_DIR/play-host.json"
+      play_host_off || exit 9
+      cat "$1/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"; [[ -e $RUN_DIR/play-host.json ]] && echo STATE-LEFT
+      exit 0
+    """
+
+    def test_pl1_is_recorded_raised_and_put_back_exactly(self):
+        d = self.host(pl1_watts="253")
+        res = self.run_host(d, self.PL1_ROUND)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.split(), ["253000000", '{"uw":"125000000"}', "125000000"])
+        self.assertIn("PL1 125 W -> 253 W (recorded for the restore)", res.stderr)
+        self.assertIn("PL1 back to 125 W", res.stderr)
+        zone = d / "sys/class/powercap/intel-rapl:0"
+        self.assertEqual((zone / "constraint_1_power_limit_uw").read_text(), "253000000\n")  # PL2 is never written
+        self.assertEqual((zone / "constraint_0_time_window_us").read_text(), "55967744\n")
+
+    def test_pl1_off_by_default_already_high_enough_or_no_zone_touches_nothing(self):
+        for label, kw in (("unset", {}), ("zero", {"pl1_watts": "0"}), ("not a raise", {"pl1_watts": "100"}),
+                          ("equal", {"pl1_watts": "125"}), ("no RAPL zone", {"pl1_watts": "253", "rapl": None})):
+            with self.subTest(label):
+                d = self.host(**kw)
+                res = self.run_host(d, self.PL1_ROUND)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                lines = res.stdout.split()
+                self.assertEqual(lines[-1] if kw.get("rapl", 1) is None else lines[1], "{}")
+                if kw.get("rapl", 1) is not None:
+                    self.assertEqual((lines[0], lines[2]), ("125000000", "125000000"))
+                self.assertNotIn("STATE-LEFT", res.stdout)
+
+    def test_pl1_above_pl2_or_an_odd_zone_refuses_before_anything_is_changed(self):
+        cases = {
+            "above PL2": ({"pl1_watts": "300"}, None, "above the package's short-term limit PL2 (253 W)"),
+            "not the package": ({"pl1_watts": "253"}, lambda z: (z / "name").write_text("core\n"), "power limit (RAPL PL1)"),
+            "constraints swapped": ({"pl1_watts": "253"}, lambda z: (z / "constraint_0_name").write_text("short_term\n"),
+                                    "power limit (RAPL PL1)"),
+            "not a number": ({"pl1_watts": "253"}, lambda z: (z / "constraint_0_power_limit_uw").write_text("125 W\n"),
+                             "power limit (RAPL PL1)"),
+            "a link": ({"pl1_watts": "253"}, lambda z: ((z / "constraint_0_power_limit_uw").unlink(),
+                                                       (z / "constraint_0_power_limit_uw").symlink_to("/etc/hostname")),
+                       "power limit (RAPL PL1)"),
+            "PL2 missing": ({"pl1_watts": "253"}, lambda z: (z / "constraint_1_power_limit_uw").unlink(), "power limit (RAPL PL1)"),
+        }
+        for label, (kw, change, needle) in cases.items():
+            with self.subTest(label):
+                d = self.host(**kw)
+                zone = d / "sys/class/powercap/intel-rapl:0"
+                if change:
+                    change(zone)
+                res = self.run_host(d, 'play_host_on && echo STARTED; cat "$1/proc/sys/kernel/sysrq"; [[ -e $RUN_DIR/play-host.json ]] && echo STATE')
+                self.assertNotIn("STARTED", res.stdout)
+                self.assertNotIn("STATE", res.stdout)
+                self.assertEqual(res.stdout.strip().splitlines()[-1], "1")  # sysrq untouched
+                self.assertIn(needle, res.stderr)
+                if not (zone / "constraint_0_power_limit_uw").is_symlink():
+                    self.assertIn((zone / "constraint_0_power_limit_uw").read_text(), ("125000000\n", "125 W\n"))
+                self.assertEqual(self.host_files_changed(d), [])
+        d = self.host(pl1_watts="1001")
+        res = self.run_host(d, "play_host_on")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("PLAY_CPU_POWER_LIMIT_WATTS '1001' is not usable", res.stderr)
+
+    @staticmethod
+    def host_files_changed(d):
+        return [p.name for p in (d / "etc/udev/rules.d").iterdir()] + [p.name for p in (d / "usr/local/lib").iterdir()]
+
+    def test_a_pl1_restore_that_fails_keeps_the_record_and_a_tampered_one_writes_nothing(self):
+        d = self.host(pl1_watts="253")
+        res = self.run_host(d, r"""
+          play_host_on || exit 7
+          rm "$1/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"   # the zone went away
+          play_host_off && echo RESTORED
+          [[ -e $RUN_DIR/play-host.json ]] && echo STATE-KEPT; cat "$1/proc/sys/kernel/sysrq"
+        """)
+        self.assertNotIn("RESTORED", res.stdout)
+        self.assertIn("STATE-KEPT", res.stdout)
+        self.assertEqual(res.stdout.split()[-1], "1")  # everything else went back anyway
+        self.assertIn("PL1 was not restored", res.stderr)
+        for label, value in (("path", '"../../../outside"'), ("number", "125000000"), ("list", '["125000000"]'),
+                             ("too long", '"1234567890123"')):
+            with self.subTest(label):
+                d = self.host(pl1_watts="253")
+                res = self.run_host(d, f"""
+                  play_host_on || exit 7
+                  jq -c '.pl1 = {{"uw": {value}}}' "$RUN_DIR/play-host.json" > "$RUN_DIR/t" && mv "$RUN_DIR/t" "$RUN_DIR/play-host.json"
+                  play_host_off && echo RESTORED
+                  cat "$1/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"
+                """)
+                self.assertNotIn("RESTORED", res.stdout)
+                self.assertEqual(res.stdout.split()[-1], "253000000")  # left as the session set it, nothing written
+                self.assertFalse(list(d.glob("**/outside*")))
 
     # -- pinning ------------------------------------------------------------------------------------------------
     def parse(self, value, cpuset="0-27"):

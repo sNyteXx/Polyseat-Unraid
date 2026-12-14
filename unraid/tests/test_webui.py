@@ -129,6 +129,7 @@ class SchemaConsistencyTests(unittest.TestCase):
                                        ["/etc", "/mnt/", "/mnt/a/../b", "/mnt/a/", "/mnt//a", "/mnt/a b"]),
                       "PLAY_SESSION_HOURS": (["1", "6", "24", "06"], ["0", "25", "", "1.5", "6h", " 6"]),
                       "PLAY_CPU_PERFORMANCE": (["yes", "no"], ["true", "YES", "", "1"]),
+                      "PLAY_CPU_POWER_LIMIT_WATTS": (["0", "253", "1000", "0125"], ["1001", "-1", "", "253W", "1e2", " 5", "2.5"]),
                       # shape only here; the host's CPU count is the controller's own check (test_owner_mode)
                       "PLAY_SEAT_CPUS": (["", "0-15", "0,2,4-7", "seat1=0-7;seat2=8-15"],
                                          ["0-", "-3", "seat1=", "Seat1=0-7", "seat1=0-7;", "0-7;seat1=1", "12345", "$(id)"]),
@@ -140,7 +141,7 @@ class SchemaConsistencyTests(unittest.TestCase):
                       "WORKLOADS_CPUS": (["", "0-15", "0-7,16-19"], ["0-", "0-7;1", "seat1=0-7", "12345", "$(id)"])})
         for key, (good, bad) in cases.items():
             if key not in ("PLAY_CPU_PERCENT", "PLAY_MEMORY_MB", "PLAY_IDLE_STOP_MINUTES", "LIBRARY_PATH", "PLAY_SESSION_HOURS",
-                           "PLAY_CPU_PERFORMANCE", "PLAY_SEAT_CPUS", "WORKLOADS_ENABLED", "WORKLOADS_INSTANCES",
+                           "PLAY_CPU_PERFORMANCE", "PLAY_CPU_POWER_LIMIT_WATTS", "PLAY_SEAT_CPUS", "WORKLOADS_ENABLED", "WORKLOADS_INSTANCES",
                            "WORKLOADS_MEMORY_MB", "WORKLOADS_CPUS"):
                 continue
             for value in good:
@@ -223,11 +224,14 @@ class JsTests(unittest.TestCase):
             t('PLAY_SEAT_CPUS',''), t('PLAY_SEAT_CPUS','seat1=0-7;seat2=8-15'), t('PLAY_SEAT_CPUS','seat1='), t('PLAY_SEAT_CPUS','0-15\\n'),
             t('WORKLOADS_ENABLED','yes'), t('WORKLOADS_ENABLED','true'), t('WORKLOADS_INSTANCES','ubuntudev ubuntudev-test'),
             t('WORKLOADS_INSTANCES','Bad'), t('WORKLOADS_INSTANCES',''), t('WORKLOADS_MEMORY_MB','28672'), t('WORKLOADS_MEMORY_MB','4194305'),
-            t('WORKLOADS_CPUS','0-7,16-19'), t('WORKLOADS_CPUS','0-')]));""")
+            t('WORKLOADS_CPUS','0-7,16-19'), t('WORKLOADS_CPUS','0-'),
+            t('PLAY_CPU_POWER_LIMIT_WATTS','253'), t('PLAY_CPU_POWER_LIMIT_WATTS','0'), t('PLAY_CPU_POWER_LIMIT_WATTS','1001'),
+            t('PLAY_CPU_POWER_LIMIT_WATTS','253W')]));""")
         self.assertEqual(out, [True, False, True, False, True, False, True, False,
                                True, True, False, False, True, False, False, True, True, False, False, True, False, True,
                                True, False, True, False, True, True, False, False,
-                               True, False, True, False, True, True, False, True, False])
+                               True, False, True, False, True, True, False, True, False,
+                               True, True, False, False])
 
     def test_play_card_helpers(self):
         out = self.run_node(f"""

@@ -350,7 +350,7 @@ canary_config_set_allowed() { # KEY=VALUE... : the settings a canary build may c
       SERVICE=disabled | "DATA_DIR=$CANARY_DATA_DIR" | ACCEPT_NO_LSM=yes | ACCEPT_NO_LSM=no) ;;
       # The owner's play session settings; values are the schema's, nothing else widens.
       PLAY_CPU_PERCENT=* | PLAY_MEMORY_MB=* | PLAY_IDLE_STOP_MINUTES=* | LIBRARY_PATH=* | PLAY_SESSION_HOURS=* | \
-      PLAY_CPU_PERFORMANCE=* | PLAY_SEAT_CPUS=*)
+      PLAY_CPU_PERFORMANCE=* | PLAY_CPU_POWER_LIMIT_WATTS=* | PLAY_SEAT_CPUS=*)
         schema_validate "${arg%%=*}" "${arg#*=}" || die $EX_BLOCKED "canary refuses an invalid play setting" ;;
       # The permanent workloads daemon's settings (owner builds); again the schema's values and nothing else.
       WORKLOADS_ENABLED=* | WORKLOADS_INSTANCES=* | WORKLOADS_MEMORY_MB=* | WORKLOADS_CPUS=*)
@@ -3609,6 +3609,51 @@ play_epp_write() { # json {"<cpu>": "<value>"} | performance : every recorded CP
   return "$rc"
 }
 
+# Owner GO 2026-12-14: during a play session the CPU package's long-term power limit (Intel RAPL PL1) may be raised to
+# PLAY_CPU_POWER_LIMIT_WATTS, never above its short-term limit PL2. Tower (i7-14700K, firmware 125/253 W): under a game the
+# P-cores held 3.9 GHz at 125 W and 5.3-5.5 GHz at 253 W. The value is recorded in play-host.json before it is written
+# and put back exactly; only a raise is made, a host without the package zone is skipped, and a reboot restores the
+# firmware's value anyway.
+PLAY_RAPL_ZONE=/sys/class/powercap/intel-rapl:0
+PLAY_RAPL_UW_RE='^[0-9]{1,12}$'
+
+play_pl1_record() { # watts : prints {} (nothing to change) or {"uw": "<PL1 now, in microwatts>"}; fails on anything odd
+  local watts=$1 zone f pl1 pl2 target
+  [[ $watts =~ ^[0-9]{1,10}$ ]] || return 1
+  (( 10#$watts > 0 )) || { printf '{}\n'; return 0; }
+  zone=$(lxc_mount_real "$PLAY_RAPL_ZONE")
+  if [[ ! -e $zone && ! -L $zone ]]; then
+    log info "play: the CPU has no RAPL package zone ($PLAY_RAPL_ZONE); its power limit is left alone"
+    printf '{}\n'
+    return 0
+  fi
+  for f in name constraint_0_name constraint_0_power_limit_uw constraint_1_name constraint_1_power_limit_uw; do
+    [[ -f $zone/$f && ! -L $zone/$f ]] || return 1
+  done
+  [[ $(< "$zone/name") == package-0 && $(< "$zone/constraint_0_name") == long_term &&
+     $(< "$zone/constraint_1_name") == short_term ]] || return 1
+  pl1=$(< "$zone/constraint_0_power_limit_uw") && pl2=$(< "$zone/constraint_1_power_limit_uw") || return 1
+  [[ $pl1 =~ $PLAY_RAPL_UW_RE && $pl2 =~ $PLAY_RAPL_UW_RE ]] || return 1
+  target=$(( 10#$watts * 1000000 ))
+  if (( target > 10#$pl2 )); then
+    log error "play: PLAY_CPU_POWER_LIMIT_WATTS ($watts W) is above the package's short-term limit PL2 ($(( 10#$pl2 / 1000000 )) W)"
+    return 1
+  fi
+  if (( target <= 10#$pl1 )); then
+    log info "play: the CPU package power limit PL1 is already $(( 10#$pl1 / 1000000 )) W; left alone"
+    printf '{}\n'
+    return 0
+  fi
+  jq -nc --arg uw "$pl1" '{uw: $uw}'
+}
+
+play_pl1_write() { # microwatts : the package's long-term power limit
+  local file
+  file=$(lxc_mount_real "$PLAY_RAPL_ZONE")/constraint_0_power_limit_uw
+  [[ $1 =~ $PLAY_RAPL_UW_RE && -f $file && ! -L $file ]] || return 1
+  printf '%s\n' "$1" > "$file" 2>/dev/null
+}
+
 play_pin_precheck() { # the PLAY_SEAT_CPUS setting is usable here (valid, inside the host's CPUs, taskset present); sets the pin maps
   play_seat_cpus_parse "$(cfg_get PLAY_SEAT_CPUS "")" || { log error "play: PLAY_SEAT_CPUS names CPUs this host does not have, or is malformed"; return 1; }
   [[ -z $PLAY_PIN_ALL && ${#PLAY_PIN_SEAT[@]} -eq 0 ]] || command -v taskset >/dev/null || { log error "play: taskset is missing"; return 1; }
@@ -3616,6 +3661,7 @@ play_pin_precheck() { # the PLAY_SEAT_CPUS setting is usable here (valid, inside
 
 play_host_on() { # console guard, uhid, udev rule, device-owner helper; every change recorded for play_host_off
   local state=$RUN_DIR/play-host.json sysrq uhid=preloaded rule=present helper=present tty sysrq_file rule_file helper_dir epp='{}' perf
+  local pl1='{}' watts
   [[ ! -e $state ]] || { log error "play: an earlier session left its host changes unrestored ($state)"; return 1; }
   tty=$(lxc_mount_real "$PLAY_TTY") sysrq_file=$(lxc_mount_real /proc/sys/kernel/sysrq)
   rule_file=$(lxc_mount_real "$PLAY_UDEV_RULE") helper_dir=$(lxc_mount_real "$PLAY_HELPER_DIR")
@@ -3627,11 +3673,15 @@ play_host_on() { # console guard, uhid, udev rule, device-owner helper; every ch
     epp=$(play_epp_record) || { log error "play: cannot read the CPUs' energy profile; nothing was changed"; return 1; }
     [[ $epp != '{}' ]] || log info "play: no CPU exposes energy_performance_preference; the profile is left alone"
   fi
+  watts=$(cfg_get PLAY_CPU_POWER_LIMIT_WATTS 0)
+  schema_validate PLAY_CPU_POWER_LIMIT_WATTS "$watts" || { log error "play: PLAY_CPU_POWER_LIMIT_WATTS '$watts' is not usable"; return 1; }
+  pl1=$(play_pl1_record "$watts") || { log error "play: cannot use the CPU package's power limit (RAPL PL1); nothing was changed"; return 1; }
   grep -q '^uhid ' /proc/modules || uhid=loaded
   [[ -e $rule_file || -L $rule_file ]] || rule=added
   [[ -e $helper_dir || -L $helper_dir ]] || helper=added
   (umask 077; jq -n --arg sysrq "$sysrq" --arg uhid "$uhid" --arg rule "$rule" --arg helper "$helper" --argjson epp "$epp" \
-    '{schema: 1, sysrq: $sysrq, uhid: $uhid, rule: $rule, helper: $helper, epp: $epp}' > "$state") || return 1
+    --argjson pl1 "$pl1" '{schema: 1, sysrq: $sysrq, uhid: $uhid, rule: $rule, helper: $helper, epp: $epp, pl1: $pl1}' > "$state") ||
+    return 1
   # The console guard (owner GO 2026-11-01): no SysRq, and the text console's keyboard off, so that keys from a seat
   # can neither reboot Unraid (Ctrl+Alt+Del, SysRq) nor type into its login prompt.
   printf '0\n' > "$sysrq_file" || return 1
@@ -3652,10 +3702,14 @@ play_host_on() { # console guard, uhid, udev rule, device-owner helper; every ch
     play_epp_write "$epp" performance || { log error "play: cannot set the CPUs' energy profile to performance"; return 1; }
     log info "play: energy profile of $(jq length <<< "$epp") CPUs set to performance (recorded for the restore)"
   fi
+  if [[ $pl1 != '{}' ]]; then
+    play_pl1_write "$(( 10#$watts * 1000000 ))" || { log error "play: cannot raise the CPU package power limit PL1"; return 1; }
+    log info "play: CPU package power limit PL1 $(( 10#$(jq -r .uw <<< "$pl1") / 1000000 )) W -> $(( 10#$watts )) W (recorded for the restore)"
+  fi
 }
 
 play_host_off() { # exactly what play_host_on recorded, nothing else
-  local state=$RUN_DIR/play-host.json sysrq uhid rule helper rc=0 rule_file helper_dir epp
+  local state=$RUN_DIR/play-host.json sysrq uhid rule helper rc=0 rule_file helper_dir epp pl1 uw
   [[ -f $state && ! -L $state ]] || return 0
   rule_file=$(lxc_mount_real "$PLAY_UDEV_RULE") helper_dir=$(lxc_mount_real "$PLAY_HELPER_DIR")
   sysrq=$(jq -r .sysrq "$state") uhid=$(jq -r .uhid "$state") rule=$(jq -r .rule "$state") helper=$(jq -r .helper "$state")
@@ -3664,6 +3718,19 @@ play_host_off() { # exactly what play_host_on recorded, nothing else
   elif [[ $epp != '{}' ]]; then
     log info "play: restoring the energy profile of $(jq length <<< "$epp" 2>/dev/null || echo '?') CPUs"
     play_epp_write "$epp" || { log error "play: the CPUs' energy profile was not restored exactly"; rc=1; }
+  fi
+  # An older record has no PL1: nothing was changed then.
+  pl1=$(jq -c '.pl1 // {}' "$state") || pl1=''
+  if [[ -z $pl1 ]]; then rc=1
+  elif [[ $pl1 != '{}' ]]; then
+    uw=$(jq -r 'if type == "object" and (.uw | type) == "string" then .uw else "" end' <<< "$pl1" 2>/dev/null) || uw=''
+    if [[ $uw =~ $PLAY_RAPL_UW_RE ]]; then
+      log info "play: putting the CPU package power limit PL1 back to $(( 10#$uw / 1000000 )) W"
+      play_pl1_write "$uw" || { log error "play: the CPU package power limit PL1 was not restored"; rc=1; }
+    else
+      log error "play: the recorded CPU package power limit is not a value; PL1 is left as it is"
+      rc=1
+    fi
   fi
   if [[ $helper == added ]]; then
     log info "play: removing the device-owner helper"
@@ -3685,7 +3752,10 @@ play_host_off() { # exactly what play_host_on recorded, nothing else
     log info "play: sysrq back to $sysrq"
     printf '%s\n' "$sysrq" > "$(lxc_mount_real /proc/sys/kernel/sysrq)" || rc=1
   else rc=1; fi
-  if [[ $rc -eq 0 ]]; then rm -f -- "$state"; log info "play: host restored (sysrq $sysrq, console keyboard, udev rule, helper, CPU energy profile)"; fi
+  if [[ $rc -eq 0 ]]; then
+    rm -f -- "$state"
+    log info "play: host restored (sysrq $sysrq, console keyboard, udev rule, helper, CPU energy profile, CPU power limit)"
+  fi
   return "$rc"
 }
 
@@ -4131,15 +4201,18 @@ play_state() {
   fi
 }
 
-# play-host.json is exactly what play_host_on wrote (an older record without the energy profile is fine): restoring from it is
-# then exact, and nothing in it can point anywhere else. play_host_off stays as tolerant as it was; this is the recovery's gate.
+# play-host.json is exactly what play_host_on wrote (an older record without the energy profile or the power limit is fine):
+# restoring from it is then exact, and nothing in it can point anywhere else. play_host_off stays as tolerant as it was; this
+# is the recovery's gate.
 play_host_record_check() { # file
-  jq -e --arg epp "$PLAY_EPP_VALUE_RE" '
-    type == "object" and ((keys - ["epp"]) == ["helper", "rule", "schema", "sysrq", "uhid"]) and .schema == 1 and
+  jq -e --arg epp "$PLAY_EPP_VALUE_RE" --arg uw "$PLAY_RAPL_UW_RE" '
+    type == "object" and ((keys - ["epp", "pl1"]) == ["helper", "rule", "schema", "sysrq", "uhid"]) and .schema == 1 and
     (.sysrq | type == "string" and test("^[0-9]+$")) and (.uhid == "preloaded" or .uhid == "loaded") and
     (.rule == "present" or .rule == "added") and (.helper == "present" or .helper == "added") and
     ((.epp // {}) | type == "object" and all(to_entries[]; (.key | test("^[0-9]{1,4}$")) and
-      (.value | type == "string" and test($epp))))' "$1" >/dev/null 2>&1
+      (.value | type == "string" and test($epp)))) and
+    ((.pl1 // {}) | type == "object" and (. == {} or (keys == ["uw"] and (.uw | type == "string" and test($uw)))))' \
+    "$1" >/dev/null 2>&1
 }
 
 PLAY_RECOVER_FAILS=()
@@ -4307,7 +4380,7 @@ play_recover_check_instances() { # the names in clean-stop.used.json plus every 
 
 play_recover_host_restore() { # play_host_off, from the records, and proof that no record is left
   if [[ -e $RUN_DIR/play-host.json ]]; then
-    log info "play-recover: restoring the host from play-host.json (CPU energy profile, device-owner helper, udev rule, uhid, console keyboard, sysrq)"
+    log info "play-recover: restoring the host from play-host.json (CPU energy profile, CPU power limit, device-owner helper, udev rule, uhid, console keyboard, sysrq)"
     play_host_off || { log error "play-recover: the host was not restored exactly; play-host.json is kept"; return 1; }
   else
     log info "play-recover: no play-host.json: the host was not changed, or was restored before"

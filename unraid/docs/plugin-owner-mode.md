@@ -99,7 +99,7 @@ next section recovers from it.
 A session can end without its clean stop: the process hosting it is killed, the supervisor hard-stops it (memory,
 `expired`, GPU taken by a VM, `resource-policy-or-budget`), or its graceful stop fails. polyseatd, incusd and the seats are
 gone, but no Incus clean-stop record exists (Incus' own gate then refuses the next start, by design), and the console
-guard, the CPU energy profile and the watchdog's `.reason` may be left behind.
+guard, the CPU energy profile, a raised CPU power limit and the watchdog's `.reason` may be left behind.
 
 `polyseatctl play-status` (and `polyseatd-status`) print one JSON line with a `state`: `idle`, `busy` (the controller lock is
 held and no session status exists yet: starting, or another operation), `running` (the status file plus `state`) or
@@ -118,7 +118,8 @@ this order, and nothing else:
    cgroup or in the plugin's own cgroups; no process still executing a binary of the runtime; neither polyseat cgroup exists;
    no mount at or below the persistent data directory.
 2. **Prove the host can be restored exactly:** the persistent workspace is the validated one (`persist.json`); `play-host.json`
-   is a record `play_host_on` wrote (a console record without it is refused); if there is a console record, the staged
+   is a record `play_host_on` wrote (its `pl1`, if any, is exactly `{"uw": "<digits>"}`; a console record without it is
+   refused); if there is a console record, the staged
    `polyseat-console` exists and its bundle verifies, otherwise the recovery refuses and the console is not touched.
 3. **Prove that no instance can autostart:** the names in `clean-stop.used.json` plus every directory under
    `storage-pools/default/containers` (all must be seat names; every one needs a plain `backup.yaml` whose own `container`
@@ -126,7 +127,7 @@ this order, and nothing else:
    `expanded_config`). An instance of the last clean stop whose directory is gone is *not proven* and refuses.
 
 All of that runs before anything changes, and every failure is logged; the card shows the first one and how many more the
-log has. Only when everything passed: **restore the host** from `play-host.json` (`play_host_off`: CPU energy profile,
+log has. Only when everything passed: **restore the host** from `play-host.json` (`play_host_off`: CPU energy profile, CPU power limit PL1,
 device-owner helper, udev rule and reload, `uhid` if the record says it was loaded, the console keyboard, sysrq), **look once
 more** that nothing runs, **write `clean-stop.json`** (root 0600, the schema the controller writes, every instance
 `Stopped`/`autostart "false"`, plus a `recovery` note saying what was verified; a valid record that is already there is kept),
@@ -272,6 +273,14 @@ device-owner helper and the uhid module, the Incus clean-stop record and the cgr
 `energy_performance_preference` of every CPU if `PLAY_CPU_PERFORMANCE=yes` (recorded, set to `performance` for the
 session and written back value by value; an unreadable file or an odd value refuses the start before anything is
 changed; a host without the files is skipped; a failed restore keeps `play-host.json`, so the next start refuses).
+Also new there: the CPU package's long-term power limit if `PLAY_CPU_POWER_LIMIT_WATTS` is above 0 (owner GO 2026-12-14). The
+controller reads Intel RAPL `intel-rapl:0` (`package-0`, constraint 0 `long_term` = PL1, constraint 1 `short_term` = PL2),
+records PL1 as `pl1: {"uw": "..."}` and raises it to the setting for the session; on the stop, the failure path and
+**Wiederherstellen** the recorded value is written back. Only a raise is made: a setting at or below the current PL1, or a
+host without the zone, records `{}` and changes nothing. A setting above PL2, an odd zone (other name or constraint, a
+link, a value that is not a number) refuses the start before anything is changed. PL2 and the time windows are never
+written, and a reboot restores the firmware's PL1 anyway. Tower: `PLAY_CPU_POWER_LIMIT_WATTS="253"` (i7-14700K, firmware
+125/253 W): under GTA VI the P-cores held 3.9 GHz at 125 W and 5.3-5.5 GHz at 253 W, at 73-84 °C package.
 `PLAY_SEAT_CPUS` (`0-15` for all seats, or `seat1=0-7;seat2=8-15`; a seat not named is not pinned) is checked against
 the CPUs the play cgroup may use (`0-27` on Tower) when saved and when a session starts; every ten seconds the loop gives
 every thread of every process in a seat's `lxc.payload.<seat>` cgroup that list with `taskset` (idempotent; nothing
