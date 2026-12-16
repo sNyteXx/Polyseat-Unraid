@@ -22,6 +22,7 @@ if ($path === '/') {
     header('Content-Type: text/css');
     echo 'body{color:red}';
 } elseif ($path === '/api/events') {
+    while (ob_get_level() > 0) { ob_end_clean(); } // a php.ini with output_buffering would hold the events back here, not in the proxy
     header('Content-Type: text/event-stream');
     header('Cache-Control: no-cache');
     echo "event: hello\ndata: {}\n\n";

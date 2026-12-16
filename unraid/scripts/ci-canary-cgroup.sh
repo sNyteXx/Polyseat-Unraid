@@ -29,6 +29,9 @@ CANARY_CPUSET=${CANARY_CPUSET%%-*}
 cfg_get() { printf '%s\n' "$CANARY_DATA_DIR"; }
 
 cleanup() {
+  # The controller runs without -e. With it, bash 5.2 leaves the shell silently when $(< file) finds no file, even inside
+  # "||": here when a process of the runner ends while the leak check reads its /proc entry.
+  set +e
   canary_cgroup_stop || fail 'cannot reclaim disposable-runner test cgroup'
 }
 trap cleanup EXIT
