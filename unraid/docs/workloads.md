@@ -97,7 +97,8 @@ instance `incus stop --timeout 120` (forced after that, which makes the stop unc
 use of `cgroup.kill`). Only if all of it was clean is `clean-stop.json` written (root 0600; instances stopped, `autostart` kept,
 because a permanent container starts again next time). Everything is logged to the controller log. The array stop waits for it.
 
-**Clean-stop record and recovery**: a workspace is reopened only with the record of a clean stop of the same Incus version. The
+**Clean-stop record and recovery**: a workspace is reopened only with the record of a clean stop of the same Incus version (another
+version: `runtime-upgrade`, see [plugin-owner-mode.md](plugin-owner-mode.md), *Another Incus version*). The
 record is consumed *before* the daemon starts, so a crash or failed start from there on means the next start refuses ("recorded
 no clean stop"). `workloads-recover --approve` (which ignores a running play session: its group, its processes and its `INCUS_DIR` are not this daemon's) writes a record `{recovered: true}` after checking, as play's rules do, that nothing
 of the last run is left: no daemon, no cgroup, no process in the group or with `INCUS_DIR` set to the workspace, nothing mounted
@@ -120,6 +121,9 @@ validates come from its own `schema.json`. The new release is what the next star
 supervisor through the files named in the files table above (stop request, status, lock), so those names and meanings must stay
 stable across releases; a release that changes them must say "stop the workloads daemon first" in its notes. Containers are
 Incus's and are not restarted by an upgrade.
+
+A new **runtime bundle** is another matter: daemon and containers run from the slot it replaces, so `runtime-upgrade` and
+`runtime-revert` need this daemon stopped and refuse while it runs, starts or stops.
 
 ## cgroup layout
 

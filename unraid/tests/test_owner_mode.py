@@ -407,6 +407,26 @@ class PlayStartTests(unittest.TestCase):
         self.assertEqual((self.sb.root / "var/lib/polyseat-unraid-daemon/.bundle-sha256").read_text().strip(), self.daemon_sha)
         self.assertEqual(self.sb.status().get("state"), "ACTIVE")  # nothing was started by the controller itself
 
+    def test_a_bundle_of_another_incus_version_than_the_saved_data_is_refused_before_it_replaces_the_runtime(self):
+        self.assertEqual(self.start().returncode, 0)
+        before = self.sb.pointer()
+        (self.sb.run_dir / "owner-approval.json").unlink()
+        self.launches.unlink()
+        self.put_bundle("1.1.0")
+        for folder, record, kind in (("workloads", "workloads.json", "workloads"), ("incus", "persist.json", "persistent")):
+            with self.subTest(folder):
+                data = self.sb.root / "mnt/cache/polyseat" / folder
+                data.mkdir(parents=True)
+                (data / record).write_text(json.dumps({"schema": 1, "kind": kind, "incus_version": "1.0.0"}))
+                (data / "clean-stop.json").write_text('{"schema": 1, "archive_sha256": "", "stopped_at": 1, "instances": []}')
+                (data / "clean-stop.json").chmod(0o600)
+                self.assert_refused(self.start(), "runtime-upgrade --approve")
+                self.assertEqual(self.sb.pointer(), before)
+                (data / record).write_text("{}")
+                self.assert_refused(self.start(), "another Incus version")
+                shutil.rmtree(data)
+        self.assertEqual(self.start().returncode, 0, "without saved data there is nothing to leave behind")
+
     def test_the_default_is_six_hours_and_the_setting_is_capped_at_the_schema_maximum(self):
         self.assertEqual(self.start().returncode, 0)
         self.assertEqual(self.approval()["expires_at"] - self.approval()["issued_at"], 6 * 3600)

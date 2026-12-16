@@ -55,7 +55,7 @@ CANARY_HOST_HARD_AVAILABLE_KB=2097152
 CANARY_FLOOR_GRACE_SECONDS=90
 CANARY_HOST_MAX_LOAD=14
 CANARY_HEALTH_TIMEOUT=60  # fixed: identical in the CI rehearsal and on Tower, never read from user settings
-# Incus 7.5.1 cmd/incusd/main_daemon.go `neededPrograms`: the daemon exits unless each one resolves on PATH.
+# Incus 7.7.0 cmd/incusd/main_daemon.go `neededPrograms`: the daemon exits unless each one resolves on PATH.
 # The build fails if this list and the pinned source drift apart (unraid/scripts/lib/build-core.sh).
 INCUSD_REQUIRED_PROGRAMS="ip rsync setfattr tar unsquashfs xz"
 # M1 desktop canary: one signed seat image, one NIC-less unprivileged container, a fixed in-image self-test.
@@ -116,6 +116,11 @@ STEAM_SELFTEST_TIMEOUT=1080  # Steam waits up to 900 s for its update and window
 PERSIST_DATASET="cache/polyseat"
 PERSIST_MOUNT="/mnt/cache/polyseat"
 PERSIST_DATA_DIR="$PERSIST_MOUNT/incus"
+# A workspace is opened only by the Incus version in its record. These are the reviewed ways to another one (FROM:TO, as the
+# binaries name themselves: 7.7 is the release v7.7.0), taken only by runtime-upgrade. 7.5.1:7.7 reviewed 2026-12-16: the
+# cluster and node schemas are identical, the two new patches act on clustered servers and running VMs only.
+INCUS_UPGRADES="7.5.1:7.7"
+RUNTIME_UPGRADE_HINT="polyseatctl runtime-upgrade --approve takes the workspaces to a new bundle's version"
 PERSIST_INSTANCE="polyseat-persist-cpu"
 PERSIST_MIN_FREE_KB=$((8 * 1024 * 1024))
 PERSIST_FRESH=0
@@ -537,6 +542,8 @@ require_mutation_allowed() {
         # Recovery after an abnormal end writes the Incus clean-stop record and puts the host back: the admin's click is its
         # approval, and a signed build leaves it to the operator on the console.
         play-recover) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-recover exists only in an owner-mode build" ;;
+        # Both stop at their own --approve, and work only while nothing runs.
+        runtime-upgrade | runtime-revert) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "${1:-} exists only in an owner-mode build" ;;
         # The permanent workloads daemon is an owner-mode feature too; its own settings and guards replace the token.
         workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
         workloads-instance-start | workloads-instance-stop | incus-overview)
@@ -1921,7 +1928,7 @@ canary_deny_tools_prepare() {
       'printf "%s\n" "canary: host module, storage and VM tools are disabled" >&2' 'exit 126' > "$dir/$tool" || return 1
     chmod 0700 -- "$dir/$tool" || return 1
   done
-  # Incus 7.5.1 only knows nftables, and Tower has no nft. A bridged NIC's stop first parses
+  # Incus 7.7.0 only knows nftables, and Tower has no nft. A bridged NIC's stop first parses
   # `nft --terse --json -nn list ruleset` (InstanceClearNetPrio); when that fails, Incus never reaches the step that
   # removes its own veth from the bridge (local Steam rehearsal 2026-10-31). This answers exactly that read with an
   # empty ruleset, which is the truth there (nf_tables is not even loaded), and refuses every write, so Incus can
@@ -2930,7 +2937,7 @@ persist_state_prepare() { # active sha : creates the workspace once; afterwards 
   fi
   jq -e --arg v "$version" '.schema == 1 and .kind == "persistent" and .incus_version == $v' \
     "$DATA_REAL/persist.json" >/dev/null 2>&1 ||
-    { log error "persist: workspace record missing or written by another Incus version; no up- or downgrade here"; return 1; }
+    { log error "persist: workspace record missing or written by another Incus version; no up- or downgrade here ($RUNTIME_UPGRADE_HINT)"; return 1; }
   stop=$DATA_REAL/clean-stop.json
   persist_clean_stop_valid "$stop" ||
     { log error "persist: the previous run recorded no clean stop; inspection required, nothing was started"; return 1; }
@@ -4025,6 +4032,10 @@ cmd_play_start() ( # owner mode: verify and stage what is on the flash, approve 
   done
   { verify_bundle_files "$sha" && check_host_compat "$(bundle_manifest "$sha")"; } ||
     die $EX_VERIFY "runtime bundle $sha failed verification; nothing was started"
+  # Activating another Incus version here would leave both workspaces, the permanent one included, with a runtime that refuses
+  # to open them: that step is runtime-upgrade's, which changes the runtime and the records together.
+  workspaces_version_check "$(jq -r '.incus_version // empty' "$(bundle_manifest "$sha")")" ||
+    die $EX_BLOCKED "the runtime bundle on the flash ($sha) is another Incus version than the saved data; stop the workloads daemon and run 'polyseatctl runtime-upgrade --approve' as root first. Nothing was started"
   # The workloads daemon (always up when the owner uses it) executes from the active runtime slot: a different bundle would
   # replace that slot under it. Said here, where the admin reads it, instead of as a failed activation further down.
   read_pointer
@@ -4823,18 +4834,22 @@ wl_modules_load() { # exactly WL_MODULES, only what is not loaded yet; never unl
 # The workspace on the cache dataset. A persisted database starts again only after the controller recorded a clean stop of
 # the previous run: every instance stopped, the daemon gone by itself. Unlike play's, the instances keep boot.autostart
 # (that is what a permanent container is), and the record is consumed before the daemon starts.
+wl_clean_stop_valid() { # file : root-private, every instance stopped; unlike play's, the instances keep boot.autostart
+  local stop=$1
+  [[ -f $stop && ! -L $stop && $(stat -c '%u %a' -- "$stop") == '0 600' ]] &&
+    jq -e --arg re "$PLAY_NAME_RE" '.schema == 1 and ((keys - ["archive_sha256", "instances", "recovered", "schema", "stopped_at"]) | length == 0) and
+      (.instances | type == "array" and (map(.name) | unique | length) == length and
+      all(.[]; (.name | test($re)) and .status == "Stopped" and (.autostart == "true" or .autostart == "false" or .autostart == "")))' "$stop" >/dev/null 2>&1
+}
+
 wl_record_check() { # read-only: a fresh workspace, or one with the record of a clean stop by the same Incus version
-  local version stop
+  local version
   version=$(jq -er '.incus_version | select(type == "string" and length > 0)' "$(bundle_manifest "$PTR_CURRENT")") ||
     { log error "workloads: the bundle names no Incus version"; return 1; }
   [[ ! -e $DATA_REAL && ! -L $DATA_REAL ]] && return 0
   jq -e --arg v "$version" '.schema == 1 and .kind == "workloads" and .incus_version == $v' "$DATA_REAL/workloads.json" >/dev/null 2>&1 ||
-    { log error "workloads: workspace record missing or written by another Incus version; no up- or downgrade here"; return 1; }
-  stop=$DATA_REAL/clean-stop.json
-  { [[ -f $stop && ! -L $stop && $(stat -c '%u %a' -- "$stop") == '0 600' ]] &&
-    jq -e --arg re "$PLAY_NAME_RE" '.schema == 1 and ((keys - ["archive_sha256", "instances", "recovered", "schema", "stopped_at"]) | length == 0) and
-      (.instances | type == "array" and (map(.name) | unique | length) == length and
-      all(.[]; (.name | test($re)) and .status == "Stopped" and (.autostart == "true" or .autostart == "false" or .autostart == "")))' "$stop" >/dev/null 2>&1; } ||
+    { log error "workloads: workspace record missing or written by another Incus version; no up- or downgrade here ($RUNTIME_UPGRADE_HINT)"; return 1; }
+  wl_clean_stop_valid "$DATA_REAL/clean-stop.json" ||
     { log error "workloads: the previous run recorded no clean stop; inspection required (workloads-recover), nothing was started"; return 1; }
   [[ -d $INCUS_DIR && ! -L $INCUS_DIR ]] || { log error "workloads: the Incus directory is missing"; return 1; }
 }
@@ -5594,6 +5609,186 @@ cmd_rollback() {
   log info "rolled back to $previous"
 }
 
+# ---- another Incus version under the existing workspaces (owner builds)
+# Incus migrates its database forward by itself and never back, so no start does it as a side effect: a workspace is opened only
+# by the version in its record. runtime-upgrade is the one way up and runtime-revert the one way back. Both need everything
+# stopped, change the runtime and the records in one step, and keep a copy of what they replace; an interrupted run is repeated.
+WS_KIND="" WS_DIR="" WS_RECORD=""
+
+workspace_enter() { # play|workloads : this subshell works on that workspace (DATA_REAL, INCUS_DIR are its real paths)
+  case $1 in
+    play) WS_KIND=persistent WS_DIR=$PERSIST_DATA_DIR WS_RECORD=persist.json ;;
+    workloads) wl_enter; WS_KIND=workloads WS_DIR=$WL_DATA_DIR WS_RECORD=workloads.json ;;
+    *) return 1 ;;
+  esac
+  DATA_REAL="$ROOT$WS_DIR" INCUS_DIR="$ROOT$WS_DIR/incus"
+}
+
+workspace_record_get() { # jq filter : a field of the entered workspace's record, which must be this kind of workspace
+  [[ -f $DATA_REAL/$WS_RECORD && ! -L $DATA_REAL/$WS_RECORD ]] &&
+    jq -er --arg k "$WS_KIND" 'select(.schema == 1 and .kind == $k) | '"$1"' | select(type == "string" and length > 0)' \
+      "$DATA_REAL/$WS_RECORD" 2>/dev/null
+}
+
+workspaces_version_check() ( # VERSION : every workspace that exists was written by it (read-only)
+  local ws
+  for ws in play workloads; do
+    workspace_enter "$ws"
+    [[ -e $DATA_REAL || -L $DATA_REAL ]] || continue
+    [[ -n $1 && $(workspace_record_get .incus_version) == "$1" ]] || { log error "$ws: the workspace was written by another Incus version than $1"; return 1; }
+  done
+)
+
+workspace_quiet() { # the entered workspace: no daemon, no cgroup, no process, no mount of it is left
+  if [[ $WS_KIND == workloads ]]; then wl_nothing_runs; else PLAY_RECOVER_FAILS=(); play_recover_quiet; fi
+}
+
+workspace_clean_stop() {
+  if [[ $WS_KIND == workloads ]]; then wl_clean_stop_valid "$DATA_REAL/clean-stop.json"; else persist_clean_stop_valid "$DATA_REAL/clean-stop.json"; fi
+}
+
+tree_digest() { # dir : one hash over the names and contents of its files
+  local sums
+  sums=$(cd -- "$1" && find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum --) || return 1
+  sha256sum <<< "$sums" | awk '{print $1}'
+}
+
+workspace_contents() { # the instances and custom volumes in the entered workspace's pools, one per line
+  [[ -d $INCUS_DIR/storage-pools && ! -L $INCUS_DIR/storage-pools ]] || return 1
+  find "$INCUS_DIR/storage-pools" -mindepth 3 -maxdepth 3 -printf '%P\n' |
+    awk -F/ '$2 == "containers" || $2 == "containers-snapshots" || $2 == "custom"' | LC_ALL=C sort
+}
+
+workspace_upgrade_plan() ( # play|workloads VERSION : prints absent | current | upgrade FROM; refuses what it cannot vouch for
+  local from
+  workspace_enter "$1" || return 1
+  persist_validate_dir "$WS_DIR" || return 1
+  [[ -e $DATA_REAL ]] || { echo absent; return 0; }
+  from=$(workspace_record_get .incus_version) || { log error "$1: the workspace record is missing or unreadable"; return 1; }
+  [[ $from != "$2" ]] || { echo current; return 0; }
+  [[ " $INCUS_UPGRADES " == *" $from:$2 "* ]] || { log error "$1: Incus $from to $2 is not a reviewed upgrade of this controller"; return 1; }
+  [[ -d $INCUS_DIR/database && ! -L $INCUS_DIR && ! -L $INCUS_DIR/database ]] || { log error "$1: the Incus database is missing"; return 1; }
+  workspace_clean_stop || { log error "$1: the last run recorded no clean stop; recover it with the old version first"; return 1; }
+  workspace_quiet || { log error "$1: something of the last run is still there"; return 1; }
+  printf 'upgrade %s\n' "$from"
+)
+
+workspace_backup() ( # play|workloads VERSION : copies the database and the records next to it, proves the copy, prints its name
+  local dir name
+  workspace_enter "$1" || return 1
+  name="before-incus-$2.$(date -u +%s).$$" dir=$DATA_REAL/$name
+  (umask 077; mkdir -- "$dir") || return 1
+  cp -a -- "$INCUS_DIR/database" "$dir/database" && cp -p -- "$DATA_REAL/$WS_RECORD" "$DATA_REAL/clean-stop.json" "$dir/" &&
+    workspace_contents > "$dir/contents" && sync -f -- "$dir" &&
+    [[ $(tree_digest "$INCUS_DIR/database") == "$(tree_digest "$dir/database")" ]] ||
+    { log error "$1: the copy of the Incus database in $dir is not usable"; return 1; }
+  printf '%s\n' "$name"
+)
+
+workspace_adopt() ( # play|workloads VERSION FROM BACKUP : the record names the new version, and the way back
+  local doc
+  workspace_enter "$1" || return 1
+  doc=$(jq --arg v "$2" --arg f "$3" --arg b "$4" --argjson now "$(date -u +%s)" \
+    '. + {incus_version: $v, upgraded_from: $f, upgraded_at: $now, upgrade_backup: $b}' "$DATA_REAL/$WS_RECORD") || return 1
+  write_json_atomic "$DATA_REAL/$WS_RECORD" "$doc"
+)
+
+workspace_revert_plan() ( # play|workloads VERSION : prints absent | current | revert BACKUP
+  local name dir
+  workspace_enter "$1" || return 1
+  persist_validate_dir "$WS_DIR" || return 1
+  [[ -e $DATA_REAL ]] || { echo absent; return 0; }
+  [[ $(workspace_record_get .incus_version) != "$2" ]] || { echo current; return 0; }
+  [[ $(workspace_record_get .upgraded_from) == "$2" ]] || { log error "$1: the workspace was not upgraded from Incus $2"; return 1; }
+  name=$(workspace_record_get .upgrade_backup) && [[ $name =~ ^before-incus-[0-9.]+$ ]] || { log error "$1: the record names no backup"; return 1; }
+  dir=$DATA_REAL/$name
+  [[ -d $dir && ! -L $dir && -d $dir/database && ! -L $dir/database && -f $dir/$WS_RECORD && -f $dir/clean-stop.json && -f $dir/contents ]] &&
+    [[ $(jq -r '.incus_version // empty' "$dir/$WS_RECORD" 2>/dev/null) == "$2" ]] || { log error "$1: the backup $name is incomplete"; return 1; }
+  # The old database knows nothing of an instance made since, and would still list one that is gone.
+  [[ $(workspace_contents) == "$(< "$dir/contents")" ]] ||
+    { log error "$1: instances or volumes were added or removed since the upgrade; the old database does not match them"; return 1; }
+  workspace_quiet || { log error "$1: something of the last run is still there"; return 1; }
+  printf 'revert %s\n' "$name"
+)
+
+workspace_revert() ( # play|workloads BACKUP : the old database and record again; the newer database is kept beside them
+  local dir stamp
+  workspace_enter "$1" || return 1
+  dir=$DATA_REAL/$2 stamp=$(date -u +%s).$$
+  cp -a -- "$dir/database" "$DATA_REAL/database.restore.$stamp" &&
+    [[ $(tree_digest "$dir/database") == "$(tree_digest "$DATA_REAL/database.restore.$stamp")" ]] || return 1
+  # A run interrupted between the two renames left no database; the copy above is complete either way.
+  if [[ -e $INCUS_DIR/database ]]; then mv -T -- "$INCUS_DIR/database" "$DATA_REAL/reverted-database.$stamp" || return 1; fi
+  # The clean stop was this database's: without it, a newer Incus that never came up would leave the old one locked out too.
+  mv -T -- "$DATA_REAL/database.restore.$stamp" "$INCUS_DIR/database" && sync_path "$INCUS_DIR" &&
+    write_json_atomic "$DATA_REAL/clean-stop.json" "$(< "$dir/clean-stop.json")" &&
+    write_json_atomic "$DATA_REAL/$WS_RECORD" "$(< "$dir/$WS_RECORD")"
+)
+
+runtime_change_precheck() { # verb : owner build, nothing of either daemon runs, and none can start until this is over
+  [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "$1 needs an owner-mode build"
+  require_approval "$1"
+  require_no_journal
+  ! svc_pid >/dev/null 2>&1 || die $EX_BLOCKED "Incus is running; stop the play session first (play-stop)"
+  [[ ! -e $CANARY_CGROUP && ! -e $CANARY_WATCHDOG_CGROUP ]] || die $EX_BLOCKED "a play session's cgroup still exists; $PLAY_RECOVER_HINT"
+  wl_runtime_change_guard
+  read_pointer
+  [[ -n $PTR_CURRENT ]] || die $EX_BLOCKED "no runtime bundle is active yet"
+}
+
+cmd_runtime_upgrade() ( # the newest bundle on the flash, and both workspaces taken to its Incus version
+  local sha version ws plan name
+  local -A from=() backup=()
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: runtime-upgrade --approve"
+  runtime_change_precheck runtime-upgrade
+  ! play_recovery_reason >/dev/null || die $EX_BLOCKED "the last play session needs a recovery first; $PLAY_RECOVER_HINT"
+  sha=$(owner_bundle_select) || exit $EX_BLOCKED
+  { verify_bundle_files "$sha" && check_host_compat "$(bundle_manifest "$sha")"; } ||
+    die $EX_VERIFY "runtime bundle $sha failed verification; nothing was changed"
+  version=$(jq -er '.incus_version | select(type == "string" and length > 0)' "$(bundle_manifest "$sha")") || die $EX_BLOCKED "the bundle names no Incus version"
+  for ws in play workloads; do
+    plan=$(workspace_upgrade_plan "$ws" "$version") || die $EX_BLOCKED "the $ws workspace cannot be taken to Incus $version (see the log); nothing was changed"
+    [[ $plan != upgrade\ * ]] || from[$ws]=${plan#upgrade }
+  done
+  if [[ $PTR_CURRENT == "$sha" && ${#from[@]} -eq 0 ]]; then
+    log info "runtime-upgrade: Incus $version is active and both workspaces are its own; nothing to do"
+    return 0
+  fi
+  for ws in "${!from[@]}"; do
+    name=$(workspace_backup "$ws" "$version") || die $EX_CORRUPT "cannot back up the $ws workspace; nothing was changed"
+    backup[$ws]=$name
+    log info "runtime-upgrade: $ws: the Incus ${from[$ws]} database is kept in $name"
+  done
+  # Verifies the bundle again, runs its binaries once on this host and keeps the old one as the way back.
+  [[ $PTR_CURRENT == "$sha" ]] || cmd_activate "$sha"
+  for ws in "${!from[@]}"; do
+    workspace_adopt "$ws" "$version" "${from[$ws]}" "${backup[$ws]}" ||
+      die $EX_CORRUPT "the runtime is Incus $version, but the record of the $ws workspace could not be written; run runtime-upgrade again"
+  done
+  log info "runtime-upgrade: Incus $version is active; upgraded workspaces: ${!from[*]}"
+  printf 'runtime upgraded to Incus %s; nothing was started (way back: runtime-revert --approve)\n' "$version"
+)
+
+cmd_runtime_revert() ( # the bundle from before runtime-upgrade, and the databases it wrote
+  local version ws plan
+  local -A backup=()
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: runtime-revert --approve"
+  runtime_change_precheck runtime-revert
+  [[ -n $PTR_PREVIOUS ]] || die $EX_BLOCKED "no previous runtime bundle is recorded"
+  verify_bundle_files "$PTR_PREVIOUS" || die $EX_VERIFY "the previous runtime bundle failed verification; nothing was changed"
+  version=$(jq -er '.incus_version | select(type == "string" and length > 0)' "$(bundle_manifest "$PTR_PREVIOUS")") || die $EX_BLOCKED "the previous bundle names no Incus version"
+  for ws in play workloads; do
+    plan=$(workspace_revert_plan "$ws" "$version") || die $EX_BLOCKED "the $ws workspace cannot go back to Incus $version (see the log); nothing was changed"
+    [[ $plan != revert\ * ]] || backup[$ws]=${plan#revert }
+  done
+  for ws in "${!backup[@]}"; do
+    workspace_revert "$ws" "${backup[$ws]}" || die $EX_CORRUPT "the $ws workspace could not be put back; run runtime-revert again"
+    log warn "runtime-revert: $ws: the database from ${backup[$ws]} is in place again"
+  done
+  cmd_rollback
+  printf 'runtime back on Incus %s; nothing was started. The newer bundle is gone from the flash, so a play session uses this one\n' "$version"
+)
+
 sweep_stale_incoming() {
   local stale name sha
   for stale in "$SLOTS"/.incoming-*; do
@@ -6242,6 +6437,8 @@ usage: polyseatctl COMMAND [args]
              workloads-instance-start NAME | workloads-instance-stop NAME (one listed container; the daemon must be running)
              incus-overview (read-only: play seats and workload containers with state, addresses, CPU and memory, as JSON)
              workloads-recover --approve (reopen a workspace without a clean-stop record, once nothing of it runs)
+             runtime-upgrade --approve (the newest bundle on the flash, with both workspaces taken to its Incus version;
+                                        everything must be stopped) | runtime-revert --approve (the way back)
  installs (need --approve): stage ARCHIVE MANIFEST SIG | activate SHA | update ARCHIVE MANIFEST SIG
                             rollback | recover | uninstall
 EOF
@@ -6273,7 +6470,7 @@ main() {
     config-get) cmd_config_get; return ;;
     stage | config-set | config-reset | activate | update | rollback | recover | uninstall | start | stop | restart | boot | canary-smoke | seat-image-stage | desktop-smoke | gpu-smoke | steam-smoke | steam-session | steam-session-pin | \
     steam-session-status | steam-session-stop | persist-smoke | daemon-stage | polyseatd-session | polyseatd-play | \
-    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | \
+    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | runtime-upgrade | runtime-revert | \
     workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
     workloads-instance-start | workloads-instance-stop | incus-overview) ;;
     *) usage ;;
@@ -6320,6 +6517,7 @@ main() {
       # A second click must be refused at once, not queued behind the running session for two minutes.
       play-start) play_lock_free || die $EX_PENDING "a play session or another controller operation is already running" ;;
       # Nothing is recovered under a live session: the lock is the first proof that none runs (the checks are the rest).
+      runtime-upgrade | runtime-revert) play_lock_free || die $EX_PENDING "a play session or another controller operation is running; stop it first" ;;
       play-recover) play_lock_free || die $EX_PENDING "a play session or another controller operation is running; nothing is recovered while the lock is held" ;;
     esac
   fi
@@ -6347,6 +6545,8 @@ main() {
     polyseatd-play) cmd_polyseatd_play "${args[@]}"; owner_session_end $? ;;
     play-start) cmd_play_start "${args[@]}" ;;
     play-recover) cmd_play_recover "${args[@]}" ;;
+    runtime-upgrade) cmd_runtime_upgrade "${args[@]}" ;;
+    runtime-revert) cmd_runtime_revert "${args[@]}" ;;
     workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
     workloads-instance-start | workloads-instance-stop | incus-overview)
       die $EX_BLOCKED "the workloads daemon needs an owner-mode canary build" ;;

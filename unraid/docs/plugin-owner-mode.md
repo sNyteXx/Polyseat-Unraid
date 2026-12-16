@@ -137,6 +137,43 @@ card; the evidence directory stays for the next start to rotate. The command is 
 before the host step, and a later one finds the same checks. `play-start` points at this button in every refusal that comes
 from an abnormal end.
 
+## Another Incus version: `runtime-upgrade` and `runtime-revert`
+
+A workspace (play's `/mnt/cache/polyseat/incus`, workloads' `/mnt/cache/polyseat/workloads`) is opened only by the Incus version
+in its record (`persist.json`, `workloads.json`), because Incus migrates its database forward by itself and never back. Both
+workspaces share one runtime slot, so a bundle with another version concerns both at once. Until 2026-12 a newer bundle on the
+flash would have been activated by the next `play-start`, and both workspaces would then have refused to open. Now:
+
+- `play-start` refuses a bundle of another Incus version than the saved data **before** it changes anything, and names the command below.
+- `polyseatctl runtime-upgrade --approve` (root, owner builds) changes the runtime and both records together.
+- `polyseatctl runtime-revert --approve` is the way back.
+
+Versions are what the binaries call themselves: the release `v7.7.0` is `7.7`. Only pairs listed in the controller's
+`INCUS_UPGRADES` are taken (now `7.5.1:7.7`); a pair is added after its database patches have been read.
+
+**Upgrade on Tower**, in this order:
+
+1. Install the plugin package with this controller and the daemon bundle that supports the new Incus (Incus 7.7 needs Polyseat 0.53.2
+   or later, otherwise NVIDIA seats come up without a GPU). A running workloads daemon does not block this.
+2. Copy the new runtime triple (`<sha>.tar.gz`, `.manifest.json`, `.manifest.json.sig`) to `bundles/` on the flash.
+3. Stop everything: `play-stop`, then `workloads-stop`. **This takes every container of the workloads Incus down**, so the next
+   steps must not be typed in one of them.
+4. `polyseatctl runtime-upgrade --approve`
+5. `polyseatctl workloads-start`, then look at the containers. Only then start a play session.
+
+| Step of `runtime-upgrade` | If it fails |
+|---|---|
+| Nothing runs, both workspaces have a valid clean-stop record, the version pair is reviewed, the bundle verifies | refused, nothing changed |
+| Copy of `incus/database`, the record and the clean-stop record to `before-incus-<version>.<time>.<pid>/` in each workspace, compared by content | refused, nothing changed |
+| `activate` (its binaries must run here; the old bundle stays as the previous one) | the old runtime stays |
+| The records get the new version, the old one and the name of the backup | run the command again, it finishes |
+
+`runtime-revert` puts the copied databases, records and clean-stop records back and rolls the runtime back. It refuses when an
+instance or a custom volume was added or removed since the upgrade, because the old database does not know about that. The newer
+database is kept as `reverted-database.<time>.<pid>`, and the newer bundle is removed from the flash. Settings changed in Incus since
+the upgrade are lost; what is inside the containers is not touched by either command. The backups are never deleted by the
+controller: remove them by hand once the new version has proved itself.
+
 ## Next to the workloads daemon
 
 The workloads daemon ([workloads.md](workloads.md)) runs for as long as the array does, so every check that used to read "nothing of
