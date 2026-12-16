@@ -40,7 +40,10 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
         If a session ended abnormally (process killed, host out of memory) and left no clean stop, Start stays refused and
         <strong>Wiederherstellen</strong> appears: it proves that nothing runs any more, restores the host and records the clean
         stop, or refuses and says why without changing anything. The workloads daemon keeps running meanwhile.</p></details></header>
-     <p class="psu-lead">Seats you stream to with Moonlight.</p>
+     <div class="psu-phase" data-bind="phase" hidden>
+      <span role="status" aria-live="polite"></span>
+      <progress max="5" aria-label="Play und Seat-Start"></progress>
+     </div>
      <dl class="psu-kv">
       <dt>Address</dt><dd><a data-bind="play-url" target="_blank" rel="noopener noreferrer">-</a></dd>
       <dt>Seats</dt><dd><span class="psu-chips" data-bind="play-seats">-</span></dd>
@@ -115,6 +118,10 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
     <button type="button" class="psu-btn danger" data-do="play-recover" hidden disabled>Wiederherstellen</button>
     <button type="button" class="psu-btn" data-action="seats-reload" hidden>Reload</button>
    </div>
+   <div class="psu-phase" data-bind="phase" hidden>
+      <span role="status" aria-live="polite"></span>
+      <progress max="5" aria-label="Play und Seat-Start"></progress>
+     </div>
    <div class="psu-empty" data-bind="seats-empty">
     <h3>No play session running</h3>
     <p class="psu-muted">Start a play session to manage seats, pairing and streaming here. It ends by itself after the configured length.</p>

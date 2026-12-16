@@ -158,6 +158,27 @@
 
   /* Which Polyseat-card buttons may be pressed. Mirrors what the controller and lib.php enforce (they are the guards):
      a session starts only where the build lets an admin's click approve it, never while one runs or Incus is up. */
+  PSU.playPhase = function (resp, action, log) {
+    var state = PSU.playState(resp), d = (resp && resp.data) || {};
+    var recent = (log || '').split('play-start: ').filter(function (x) { return x; }).pop() || '';
+    if (action === 'stop') { return [-1, 'Seats werden beendet und der Host wird wiederhergestellt']; }
+    if (state === 'needs-recovery') {
+      return [0, /outside the seat policy/.test(recent) ? 'Geräteprüfung fehlgeschlagen. Logs prüfen und Wiederherstellen wählen.' :
+        'Play wurde unterbrochen. Logs prüfen und Wiederherstellen wählen.'];
+    }
+    if (state === 'running' && d.alive) {
+      var seats = Array.isArray(d.seats) ? d.seats : [];
+      var up = seats.filter(function (x) { return /^(running|ready)$/i.test(x.status); });
+      if (up.length) { return [5, up.map(function (x) { return x.name; }).join(', ') + ' · läuft']; }
+      return [4, 'Play bereit · ' + (seats.length ? seats.map(function (x) { return x.name + ' (' + x.status + ')'; }).join(', ') : 'Seat im Tab Seats starten')];
+    }
+    if (state === 'running' && d.alive === false) { return [0, 'Polyseat antwortet nicht · Logs prüfen']; }
+    if (!action && state !== 'busy') { return null; }
+    if (/session launched|service started and healthy|start polyseatd/.test(recent)) { return [3, 'Incus und Polyseat starten']; }
+    if (/staged in RAM|stopping the containers/.test(recent)) { return [2, 'GPU für Play vorbereiten']; }
+    return [1, 'Runtime, Seat-Image und Dienst prüfen'];
+  };
+
   PSU.playButtons = function (status, playResp) {
     var off = { start: false, stop: false, recover: false };
     if (!status || status.release_gate === 'closed' || !playResp || !playResp.ok) { return off; }
@@ -687,7 +708,7 @@
       if (opts.pending) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: true } })); }
       if (opts.onSend) { opts.onSend(); }
       return PSU.post(action, f).then(function (resp) {
-        notify(scope, resp.ok ? 'ok' : 'crit', resp.ok ? label + ' completed.' : PSU.errorText(resp));
+        notify(scope, resp.ok ? 'ok' : 'crit', resp.ok ? (action === 'play_start' ? 'Start angefordert · Fortschritt siehe Play' : label + ' completed.') : PSU.errorText(resp));
         /* a refused or failed request changes no state: nothing to wait for, the button is free again */
         if (opts.pending && !resp.ok) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: false } })); }
         if (opts.onFail && !resp.ok) { opts.onFail(); }
@@ -734,6 +755,45 @@
     var pending = {};
     var rowPending = {};
 
+    var phaseLog = '', phaseBusy = false;
+    function showPhase() {
+      var action = pending.start ? 'start' : pending.stop ? 'stop' : '';
+      var phase = PSU.playPhase(lastPlay, action, phaseLog);
+      each('[data-bind="phase"]', function (box) {
+        box.hidden = !phase;
+        if (!phase) { return; }
+        var bar = box.querySelector('progress'), label = box.querySelector('span');
+        var msg = (phase[0] > 0 ? phase[0] + '/5 · ' : '') + phase[1];
+        if (label.textContent !== msg) { label.textContent = msg; }
+        box.classList.toggle('is-error', phase[0] === 0);
+        bar.hidden = phase[0] === 0;
+        if (phase[0] > 0) { bar.value = phase[0]; } else { bar.removeAttribute('value'); }
+      });
+    }
+    function checkPhase() {
+      var state = PSU.playState(lastPlay);
+      if (document.hidden || phaseBusy || (!pending.start && !pending.stop && state !== 'busy' && state !== 'running' && state !== 'needs-recovery')) { return; }
+      phaseBusy = true;
+      var logs = state === 'running' ? Promise.resolve(null) : PSU.api('logs', {which: 'controller', lines: 60});
+      Promise.all([PSU.api('play'), logs]).then(function (r) {
+        if (r[1] && r[1].ok) {
+          var lines = String(r[1].data).split('\n');
+          phaseLog = lines.filter(function (line) {
+            return !pending.start || Date.parse(line.split(' ')[0]) >= pending.start - 2000;
+          }).join('\n');
+        }
+        if (r[0].ok) {
+          lastPlay = r[0];
+          pending = PSU.settlePending(pending, lastPlay, Date.now());
+          paintPlay(scope, lastPlay);
+          applyLocks();
+          syncSeats();
+        }
+        showPhase();
+      }).finally(function () { phaseBusy = false; });
+    }
+    setInterval(checkPhase, 4000);
+
     function refreshAll() {
       Promise.all([PSU.api('status'), PSU.api('metrics'), PSU.api('list'), PSU.api('play'), PSU.api('workloads'), PSU.api('incus'), PSU.api('gpu')]).then(function (r) {
         if (r[0].ok) { lastStatus = r[0].data; paintStatus(scope, lastStatus); cfg.gate = lastStatus.release_gate; applyLocks(); }
@@ -744,6 +804,7 @@
         pending = PSU.settlePending(pending, lastPlay, Date.now());
         renderBundles(scope, r[2], lastStatus);
         paintPlay(scope, r[3]);
+        showPhase();
         paintWorkloads(scope, r[4]);
         lastIncus = r[5];
         paintGpu(scope, r[6]);
@@ -858,6 +919,8 @@
       var next = Object.assign({}, pending);
       if (d.on) { next[d.key] = Date.now(); } else { delete next[d.key]; }
       pending = next;
+      phaseLog = "";
+      showPhase();
       applyLocks();
     });
     initTabs(scope, function (id) { currentTab = id; if (id === 'logs') { loadLogs(); } syncSeats(); });

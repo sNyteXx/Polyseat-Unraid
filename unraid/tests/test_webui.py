@@ -406,6 +406,17 @@ class JsTests(unittest.TestCase):
         for path in ("/mnt/cache/polyseat", "LIBRARY_PATH", "/mnt/cache/polyseat/workloads"):
             self.assertIn(path, owner["data"])
 
+    def test_play_phase_tracks_the_controller_and_the_seat(self):
+        phases = self.run_node("""
+          const p = require(%s);
+          const phase = (state, log, seats) => p.playPhase({ok:true,state,data:{alive:true,seats}}, '', log)[0];
+          console.log(JSON.stringify([
+            phase('busy',''), phase('busy','staged in RAM'), phase('busy','play-start: session launched'),
+            phase('running','',[]), phase('running','',[{name:'seat1',status:'Running'}]),
+            phase('needs-recovery','outside the seat policy')
+          ]));""" % json.dumps(str(JS)))
+        self.assertEqual(phases, [1, 2, 3, 4, 5, 0])
+
     def test_start_and_stop_are_off_and_say_so_until_the_state_changes(self):
         out = self.run_node(f"""
           const PSU = require({json.dumps(str(JS))});

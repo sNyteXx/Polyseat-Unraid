@@ -3440,7 +3440,10 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
       (.key == "limits.memory" and (.value | test("^[0-9]+(MiB|GiB)$"))) or
       (.key == "nvidia.runtime" and (.value == "true" or .value == "false")) or
       (.key == "nvidia.driver.capabilities" and (.value | test("^[a-z0-9,]+$")))) | not)) | map("config " + .key);
-    def devices_ok($seat): to_entries | map(select(((.value | device) or
+    def devices_ok($seat; $stopped): to_entries | map(select(((.value | device) or
+      ($mode == "owner" and ($playgpu == "nvidia" or $stopped) and ($seat | test("^seat[0-9]+$")) and
+       (.key == "nvidiactl" or .key == "nvidia-uvm" or .key == "nvidia-uvm-tools" or .key == "nvidia-modeset") and
+       .value == {type:"unix-char", source:("/dev/" + .key), path:("/dev/" + .key), mode:"0666", required:"false"}) or
       ($mode == "owner" and $seat == "seat1" and .key == "tower-downloads" and
        .value == {type:"disk", source:"/mnt/user/Downloads", path:"/home/player/TOWER", readonly:"true"})) | not) | "device " + .key + " " + (.value | tostring));
     [ (if ($server | meta | .config) == {} then empty else "server config" end),
@@ -3460,7 +3463,7 @@ play_seat_guard() { # read-only: everything in Incus is either ours or exactly t
           elif $playgpu != "intel" and any($i.expanded_devices[]?; .type == "gpu" and .pci == $intel) then "instance " + $i.name + ": unexpected Intel device"
           else empty end else empty end),
         ((($i.config // {}) | config_ok) + (($i.expanded_config // {}) | config_ok) +
-         (($i.devices // {}) | devices_ok($i.name)) + (($i.expanded_devices // {}) | devices_ok($i.name)) | unique | .[] | "instance " + $i.name + ": " + .))
+         (($i.devices // {}) | devices_ok($i.name; $i.status == "Stopped")) + (($i.expanded_devices // {}) | devices_ok($i.name; $i.status == "Stopped")) | unique | .[] | "instance " + $i.name + ": " + .))
     ] | .[]') || { log error "play: the Incus policy could not be evaluated"; return 1; }
   [[ -z $out ]] && return 0
   log error "play: outside the seat policy: $(head -n 5 <<< "$out" | tr '\n' ';' | head -c 900)"

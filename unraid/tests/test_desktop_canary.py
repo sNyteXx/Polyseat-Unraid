@@ -1413,6 +1413,18 @@ class PlayTests(unittest.TestCase):
                 result = self.guard([seat], mode="owner", gpu=mode)
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
 
+    def test_nvidia_control_nodes_are_exact_and_scoped(self):
+        for name in ("nvidiactl", "nvidia-uvm", "nvidia-uvm-tools", "nvidia-modeset"):
+            node = {"type": "unix-char", "source": "/dev/" + name, "path": "/dev/" + name,
+                    "mode": "0666", "required": "false"}
+            seat = dict(self.SEAT, status="Running", devices={name: node}, expanded_devices={name: node})
+            result = self.guard([seat], mode="owner")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(self.guard([seat]).returncode, 0)
+            self.assertNotEqual(self.guard([seat], mode="owner", gpu="intel").returncode, 0)
+            for bad in (dict(node, source="/dev/mem"), dict(node, required="true"), dict(node, major="1")):
+                self.assertNotEqual(self.guard([dict(seat, devices={name: bad})], mode="owner").returncode, 0)
+
     def test_owner_downloads_is_read_only_and_scoped_to_seat1(self):
         device = {"type": "disk", "path": "/home/player/TOWER", "source": "/mnt/user/Downloads", "readonly": "true"}
         seat = dict(self.SEAT, devices={"tower-downloads": device})
