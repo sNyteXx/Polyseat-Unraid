@@ -103,7 +103,7 @@ class Pins(unittest.TestCase):
     def test_committed_pins_load_and_are_exported(self):
         result = guard(f"dev_load_pins '{PINS}' && env | grep -E '^(INCUS_COMMIT|BUILDER_BASE_IMAGE)='")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("INCUS_COMMIT=b20ec6c3", result.stdout)
+        self.assertIn("INCUS_COMMIT=93a69455", result.stdout)
 
     def test_pins_match_the_ci_workflow_exactly(self):
         pins = dict(line.split("=", 1) for line in PINS.read_text().splitlines() if line and not line.startswith("#"))
@@ -117,7 +117,7 @@ class Pins(unittest.TestCase):
 
     def test_malformed_and_unsafe_pin_files_are_rejected_without_executing_anything(self):
         good = PINS.read_text()
-        sha = "b20ec6c3cb17eaff28fc1145238b8769e44ce39d"
+        sha = "93a694552f246e9d950d97a77a918206ba411db3"
         mutations = [
             good.replace(sha, sha[:39]),                      # short
             good.replace(sha, sha.upper()),                   # upper case

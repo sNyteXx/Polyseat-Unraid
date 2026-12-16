@@ -28,12 +28,10 @@ class DependencyPlan(unittest.TestCase):
         self.modules = deps.validate_plan(self.plan, self.pins)
 
     def test_committed_plan_is_exact_and_has_authenticated_sums(self):
-        self.assertEqual(len(self.modules), 10)
         versions = {entry["path"]: entry["version"] for entry in self.modules}
-        self.assertEqual(versions["golang.org/x/net"], "v0.62.0")
-        self.assertEqual(versions["github.com/go-jose/go-jose/v4"], "v4.1.6")
-        self.assertEqual(versions["github.com/go-chi/chi/v5"], "v5.4.0")
-        self.assertFalse(next(m for m in self.modules if m["path"] == "golang.org/x/telemetry")["direct"])
+        self.assertEqual(versions, {"golang.org/x/net": "v0.64.0", "golang.org/x/crypto": "v0.60.0"})
+        replaced = {entry["path"]: (entry["by"], entry["version"]) for entry in self.plan["upstream_replacements"]}
+        self.assertEqual(replaced, {"github.com/vishvananda/netlink": ("github.com/bensmrs/netlink", "v1.3.1-incus7.6")})
 
     def test_rejects_wrong_release_mutable_versions_missing_sums_and_duplicate_modules(self):
         bad_plans = []
@@ -41,7 +39,7 @@ class DependencyPlan(unittest.TestCase):
             bad = copy.deepcopy(self.plan)
             bad[key] = "wrong"
             bad_plans.append(bad)
-        for key, value in (("version", "latest"), ("version", "v0.62.0;echo"), ("sum", ""),
+        for key, value in (("version", "latest"), ("version", "v0.64.0;echo"), ("sum", ""),
                            ("go_mod_sum", "h1:wrong"), ("path", "../../local"), ("reason", ""),
                            ("direct", "false")):
             bad = copy.deepcopy(self.plan)
@@ -49,6 +47,14 @@ class DependencyPlan(unittest.TestCase):
             bad_plans.append(bad)
         bad = copy.deepcopy(self.plan)
         bad["modules"].append(bad["modules"][0])
+        bad_plans.append(bad)
+        for key, value in (("path", "../../local"), ("by", "../fork"), ("by", "golang.org/x/net"), ("from", "main"),
+                           ("version", "latest"), ("sum", ""), ("go_mod_sum", "h1:wrong"), ("reason", "")):
+            bad = copy.deepcopy(self.plan)
+            bad["upstream_replacements"][0][key] = value
+            bad_plans.append(bad)
+        bad = copy.deepcopy(self.plan)
+        bad["upstream_replacements"] *= 2
         bad_plans.append(bad)
         for bad in bad_plans:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -58,7 +64,7 @@ class DependencyPlan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             pinfile = Path(directory) / "pins.env"
             for text in (PINS.read_text().replace("INCUS_TAG_OBJECT=", "OTHER="),
-                         PINS.read_text() + "INCUS_RELEASE=v7.5.1\n"):
+                         PINS.read_text() + "INCUS_RELEASE=v7.7.0\n"):
                 pinfile.write_text(text)
                 with self.assertRaises(ValueError):
                     deps.load_pins(pinfile)
@@ -68,11 +74,11 @@ class DependencyPlan(unittest.TestCase):
         before["unchanged.example/dependency"] = "v1.0.0"
         after = {m["path"]: m["version"] for m in self.modules}
         after["unchanged.example/dependency"] = "v1.0.0"
-        self.assertEqual(len(deps.check_graph(before, after, self.modules)), 10)
+        self.assertEqual(len(deps.check_graph(before, after, self.modules)), len(self.modules))
         for mutate in (lambda x: x.update({"unchanged.example/dependency": "v2.0.0"}),
                        lambda x: x.pop("unchanged.example/dependency"),
                        lambda x: x.update({"added.example/unreviewed": "v1.0.0"}),
-                       lambda x: x.update({"golang.org/x/net": "v0.63.0"})):
+                       lambda x: x.update({"golang.org/x/net": "v0.65.0"})):
             changed = dict(after)
             mutate(changed)
             with self.assertRaises(ValueError):
@@ -109,13 +115,13 @@ class DependencyPlan(unittest.TestCase):
         upstream = "unchanged.example/a v1.0.0 h1:unchanged\n"
         merged = deps.materialize_verified_sums(upstream, self.modules)
         self.assertIn(upstream.strip(), merged.splitlines())
-        self.assertEqual(len(merged.splitlines()), 21)
+        self.assertEqual(len(merged.splitlines()), 1 + 2 * len(self.modules))
         for entry in self.modules:
             self.assertIn(f"{entry['path']} {entry['version']} {entry['sum']}", merged.splitlines())
             self.assertIn(f"{entry['path']} {entry['version']}/go.mod {entry['go_mod_sum']}", merged.splitlines())
         self.assertEqual(deps.materialize_verified_sums(merged, self.modules), merged)
         with self.assertRaisesRegex(ValueError, "conflicts"):
-            deps.materialize_verified_sums("golang.org/x/net v0.62.0 h1:wrong\n", self.modules)
+            deps.materialize_verified_sums("golang.org/x/net v0.64.0 h1:wrong\n", self.modules)
         with self.assertRaisesRegex(ValueError, "malformed"):
             deps.materialize_verified_sums("bad entry\n", self.modules)
             expected["files"][0]["path"] = "../other"
@@ -132,6 +138,26 @@ class DependencyPlan(unittest.TestCase):
                     '{"Path":"x.y/z","Version":"v1.0.0","Error":{"Err":"missing"}}', text + text):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 deps.module_graph(bad)
+
+    def test_only_the_exact_reviewed_upstream_replacement_passes(self):
+        reviewed = [{"path": "x.y/z", "from": "v1.0.0", "by": "fork.example/z", "version": "v1.0.1"}]
+
+        def graph(version="v1.0.0", replace=None, extra=""):
+            item = {"Path": "x.y/z", "Version": version, **({"Replace": replace} if replace else {})}
+            return '{"Main":true,"Path":"github.com/lxc/incus/v7"}\n' + json.dumps(item) + extra
+
+        fork = {"Path": "fork.example/z", "Version": "v1.0.1", "Dir": "/cache/fork"}
+        self.assertEqual(deps.module_graph(graph(replace=fork), reviewed), {"x.y/z": "v1.0.0"})
+        other = '\n{"Path":"a.b/c","Version":"v1.0.0","Replace":{"Path":"fork.example/c","Version":"v1.0.0"}}'
+        for name, text in (("not replaced any more", graph()), ("other version", graph(replace={**fork, "Version": "v1.0.2"})),
+                           ("other fork", graph(replace={**fork, "Path": "evil.example/z"})),
+                           ("local directory", graph(replace={"Path": "../z", "Dir": "/tmp/z"})),
+                           ("other original", graph(version="v1.1.0", replace=fork)),
+                           ("failed", graph(replace={**fork, "Error": {"Err": "missing"}})),
+                           ("a second one", graph(replace=fork, extra=other)),
+                           ("gone", '{"Main":true,"Path":"github.com/lxc/incus/v7"}')):
+            with self.subTest(name), self.assertRaises(ValueError):
+                deps.module_graph(text, reviewed)
 
     def test_public_checksums_and_no_auto_toolchain_cannot_be_overridden(self):
         with patch.dict(os.environ, {"GOSUMDB": "off", "GOPROXY": "https://untrusted.invalid", "GOTOOLCHAIN": "auto",

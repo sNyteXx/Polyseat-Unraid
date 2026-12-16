@@ -55,14 +55,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      # Signed Incus v7.5.1 tag (newest 7.5.x), immutable target commit.
-      INCUS_COMMIT: b20ec6c3cb17eaff28fc1145238b8769e44ce39d
-      INCUS_RELEASE: v7.5.1
-      INCUS_TAG_OBJECT: f3242b56ed7ab0127f5716d03e270224e24c0762
-      # Immutable v1.15.9 cowsql and v0.22.1 raft release commits.
-      COWSQL_COMMIT: 783815b901470e27b7dfbcce3a67c888dad19e78
+      # Signed Incus v7.7.0 tag, immutable target commit.
+      INCUS_COMMIT: 93a694552f246e9d950d97a77a918206ba411db3
+      INCUS_RELEASE: v7.7.0
+      INCUS_TAG_OBJECT: ac28007f4134a90cb4fd3ec53da21b01b73851cd
+      # Immutable v1.15.10 cowsql (SQLite 3.55 writes a WAL page before its frame header; 1.15.9 aborts) and
+      # v0.22.1 raft release commits.
+      COWSQL_COMMIT: f2230bba5ec11427bab2127aeb016ab548fac982
       RAFT_COMMIT: 9edb176a7924ce2b943cb56552366dc4b5a1a6b7
-      # Signed LXC v6.0.6 tag, immutable target commit (Incus 7.5 requires LXC >= 6.0.0).
+      # Signed LXC v6.0.6 tag, immutable target commit (Incus 7.7 requires LXC >= 6.0.0).
       LXC_COMMIT: 2597434ae2472114c70ad2bdf4ae5580c9e22717
       LXC_RELEASE: v6.0.6
       # Verbatim hooks/nvidia of that tag (bundled for nvidia.runtime); the build refuses any other bytes.
@@ -89,7 +90,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: false
 
       - name: Content-addressed key of the pinned runtime build

@@ -79,7 +79,7 @@ package=$(basename "$(ls "$out"/*.txz)")
 
 ## What this does and does not prove
 
-Proven here: signed-bundle staging, host-compat and ABI checks, real `incusd` 7.5.1 with LXC 6.0.6 started without
+Proven here: signed-bundle staging, host-compat and ABI checks, real `incusd` with LXC 6.0.6 started without
 systemd, unprivileged CPU-only container create/exec/stop/restart, service restart keeping the container, update,
 automatic rollback after a failing start, crash recovery, manual rollback, boot rebuild from flash state,
 graceful stop, uninstall that keeps settings and data, fail-closed LSM gate.

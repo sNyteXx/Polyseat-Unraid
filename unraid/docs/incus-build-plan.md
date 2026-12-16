@@ -6,16 +6,16 @@
 GitHub Actions runner. `unraid/scripts/build-incus-artifact.sh` actively
 refuses to run outside a GitHub-hosted Linux runner or on an Unraid host.
 
-The workflow now uses the signed Incus **v7.5.1** tag's immutable target commit
-(checked against the upstream GitHub tag API) and release-tagged C dependencies.
-This is the latest **7.5.x** patch, **not** the latest 7.x release or an LTS
-branch. The runner pins the security-patched Go 1.26.10 toolchain (CI proof pending):
+The workflow uses the signed Incus **v7.7.0** tag's immutable target commit
+and release-tagged C dependencies (pins of 2026-12-16; until then v7.5.1 and cowsql
+v1.15.9, which aborts with SQLite 3.55). 7.7.0 is the latest feature release, not an
+LTS branch. The toolchain is Go 1.26.12. `unraid/build-pins.env` is authoritative:
 
 | Source | Revision |
 |---|---|
-| `lxc/incus` (`v7.5.1`) | `b20ec6c3cb17eaff28fc1145238b8769e44ce39d` |
+| `lxc/incus` (`v7.7.0`) | `93a694552f246e9d950d97a77a918206ba411db3` |
 | `cowsql/raft` (`v0.22.1`) | `9edb176a7924ce2b943cb56552366dc4b5a1a6b7` |
-| `cowsql/cowsql` (`v1.15.9`) | `783815b901470e27b7dfbcce3a67c888dad19e78` |
+| `cowsql/cowsql` (`v1.15.10`) | `f2230bba5ec11427bab2127aeb016ab548fac982` |
 
 The workflow builds the C libraries in a temporary prefix and then compiles
 Incus with the matching headers and libraries. It records the three exact
@@ -33,7 +33,7 @@ start/execute/stop/restart/delete on one container, and cleans up its daemon. Th
 passed. **Neither a successful Ubuntu daemon
 nor a container boot certifies Unraid kernel/runtime support.**
 
-The [isolated 7.5.1 build + no-GPU binary smoke](https://github.com/sNyteXx/Polyseat-Unraid/actions/runs/41091221184)
+For the former 7.5.1 pin, the [isolated build + no-GPU binary smoke](https://github.com/sNyteXx/Polyseat-Unraid/actions/runs/41091221184)
 passed compilation, version-only execution, limited source SBOM, dynamic
 dependency inspection, checksums and artifact upload. The later real CPU
 container smoke passed independently. **Nothing authorizes Unraid execution.**
@@ -48,7 +48,7 @@ Checksums establish integrity of the CI output, not its trustworthiness.
 
 ## Remaining gates before any runtime use
 
-1. Keep the selected 7.5.1 source revision pinned; separately review vulnerability advisories,
+1. Keep the selected source revision pinned; separately review vulnerability advisories,
    support window, and lock system packages/toolchain and all runtime inputs.
 2. Produce a complete, relocatable runtime with SBOM, signed provenance,
    dependency inventory and verified checksums.

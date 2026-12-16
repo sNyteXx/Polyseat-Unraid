@@ -6,7 +6,7 @@ Slackware-current compatibility VM was considered and deferred; its groundwork i
 
 ## What the Ubuntu end-to-end proves — and what it does not
 
-The job `WIP Incus pinned build proof` builds Incus 7.5.1 with LXC 6.0.6 (AppArmor-less), checks the ELF closure against
+The job `WIP Incus pinned build proof` builds the pinned Incus with LXC 6.0.6 (AppArmor-less), checks the ELF closure against
 the recorded Unraid 7.3.3 baseline, builds a reproducible runtime bundle and then drives the real `polyseatctl` with a real
 `incusd` (no systemd, CPU-only, no GPU, no NIC, no bridge): install, LSM gate, start, container create/exec/stop/restart,
 service restart with a running container, update, failing update with automatic rollback, crash recovery, manual rollback,

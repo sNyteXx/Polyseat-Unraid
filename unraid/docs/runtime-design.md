@@ -31,7 +31,7 @@ restore checks. `unraid/lab/lifecycle.py` tests **pure state transitions**.
 switches, fsynced journal recovery and rollback** strictly within a disposable,
 private `/tmp` lab root. It is explicitly blocked on Unraid, does not control
 processes, and does not touch existing host paths. The Ubuntu Actions smoke
-also starts and stops its own Incus 7.5.1 daemon without systemd, but it is
+also starts and stops its own Incus daemon without systemd, but it is
 not a persistent Unraid supervisor. A complete real-host runtime lifecycle
 remains unimplemented.
 The current disabled `.plg` is not an installer.

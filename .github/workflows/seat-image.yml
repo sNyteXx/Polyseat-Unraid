@@ -53,7 +53,7 @@ jobs:
           name: polyseat-seat-image-NOT-FOR-UNRAID
           path: seat-image-in
 
-      - name: Install a disposable Incus (apt, iteration only; the pinned 7.5.1 bundle replaces it later)
+      - name: Install a disposable Incus (apt, iteration only; the pinned bundle replaces it later)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends incus uidmap jq xz-utils squashfs-tools

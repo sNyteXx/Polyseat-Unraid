@@ -42,7 +42,7 @@ write_cfg() { # service-setting accept-no-lsm
 }
 write_cfg disabled
 cur="$root/usr/local/polyseat-unraid/current"
-incus_version=$(sed -n 's/^INCUS_RELEASE=v//p' "$proof/build-info.txt")
+incus_version=$(cat "$proof/incus-cli-version.txt")  # what the binaries call themselves: 7.7 for the tag v7.7.0
 min_glibc=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["glibc_max"])' "$proof/abi-report.json")
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"

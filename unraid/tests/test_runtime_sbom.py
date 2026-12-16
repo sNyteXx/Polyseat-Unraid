@@ -73,10 +73,10 @@ class RuntimeSbom(unittest.TestCase):
         self.assertIn("golang:github.com/example/fork@v1.0.1", refs)       # replacement resolved
         self.assertNotIn("golang:github.com/example/old@v1.0.0", refs)     # not both versions
         self.assertIn("host:libcap.so.2", refs)
-        self.assertTrue(any(r.startswith("git:lxc/incus@b20ec6c3") for r in refs))
+        self.assertTrue(any(r.startswith("git:lxc/incus@93a69455") for r in refs))
         self.assertTrue(any(r.startswith("git:lxc/lxc@2597434a") for r in refs))
         incus = next(c for c in doc["components"] if c["bom-ref"].startswith("git:lxc/incus@"))
-        self.assertIn({"name": "polyseat:official-tag-object", "value": "f3242b56ed7ab0127f5716d03e270224e24c0762"},
+        self.assertIn({"name": "polyseat:official-tag-object", "value": "ac28007f4134a90cb4fd3ec53da21b01b73851cd"},
                       incus["properties"])
         for component in doc["components"]:
             if component["type"] == "file":
@@ -190,9 +190,9 @@ class OsvHelpers(unittest.TestCase):
             osv.parse_modules("d.e/f v0.1.0 => ../local\n")
 
     def test_truthful_tagged_main_module_is_included_in_osv_and_runtime_inventory(self):
-        text = BUILDINFO.replace("(devel)", "v7.5.1+dirty")
+        text = BUILDINFO.replace("(devel)", "v7.7.0+dirty")
         for parser in (load("osv-check").parse_buildinfo, load("make-runtime-sbom").linked_modules):
-            self.assertIn(("github.com/lxc/incus/v7", "v7.5.1+dirty"), parser(text))
+            self.assertIn(("github.com/lxc/incus/v7", "v7.7.0+dirty"), parser(text))
 
     def test_osv_helper_refuses_to_run_on_unraid_by_source(self):
         text = (SCRIPTS / "osv-check.py").read_text()

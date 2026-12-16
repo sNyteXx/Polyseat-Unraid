@@ -66,7 +66,7 @@ No network, no package manager. `nvidia` runs the same flow after `nvidia-smi -L
 (`boot.autostart=false security.privileged=false security.nesting=false limits.cpu=2 limits.memory=2GiB limits.processes=1024`,
 root disk only, no NIC), then twice `start` → `exec polyseat-selftest desktop` → `file pull` (screenshot, Sunshine log) →
 `stop --timeout 60`, then `delete` and `image delete`. CI-only extra: `selftest nvidia` must fail cleanly. `INCUS_BIN`, `INCUSD_BIN`
-and `INCUS_DIR` parametrise the daemon; the iteration runs use Ubuntu's apt `incus`, the pinned 7.5.1 bundle replaces it later.
+and `INCUS_DIR` parametrise the daemon; the iteration runs use Ubuntu's apt `incus`, the pinned bundle replaces it later.
 
 RESULTS_PLACEHOLDER
 

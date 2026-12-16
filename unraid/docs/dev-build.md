@@ -1,6 +1,6 @@
 # 🚧 WIP — DO NOT USE — Local-dev build (NOT FOR UNRAID)
 
-`unraid/scripts/dev-build.sh` compiles the pinned Incus 7.5.1 + LXC 6.0.6 runtime bundle on a developer machine for a
+`unraid/scripts/dev-build.sh` compiles the pinned Incus 7.7.0 + LXC 6.0.6 runtime bundle on a developer machine for a
 fast edit–build–check loop. It is **not** a release path and not a source of test artifacts: those come from the GitHub
 workflow only. The CI gate in `build-incus-artifact.sh` is untouched, and the dev script never sets or fakes a CI
 variable (inside CI it refuses to run).

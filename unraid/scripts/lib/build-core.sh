@@ -132,7 +132,7 @@ build_lxc() { # lxc_commit src prefix [mirror]
   lxc_lib="$lxc_prefix/lib/liblxc.so.1"
   [ -e "$lxc_lib" ] || die 'liblxc.so.1 was not installed'
 
-  # Incus 7.5.1 refuses `nvidia.runtime=true` unless "$INCUS_LXC_HOOK/nvidia" exists
+  # Incus 7.7.0 refuses `nvidia.runtime=true` unless "$INCUS_LXC_HOOK/nvidia" exists
   # (internal/server/instance/drivers/driver_lxc.go). The hook is a plain LGPL-2.1+ script
   # from the same pinned checkout; in an unprivileged container it never loads kernel
   # modules (--user --no-cgroups). Copied verbatim, never generated or patched.
@@ -177,7 +177,7 @@ build_lxc() { # lxc_commit src prefix [mirror]
     "$(printf '%s' "$lxc_needed" | tr '\n' ' ')" "$lxc_glibc_max"
 }
 
-# Incus 7.5.1 refuses to start unless `unsquashfs` is on PATH (cmd/incusd/main_daemon.go neededPrograms) and
+# Incus 7.7.0 refuses to start unless `unsquashfs` is on PATH (cmd/incusd/main_daemon.go neededPrograms) and
 # uses it to unpack squashfs images. Unraid ships no squashfs-tools, so only `unsquashfs` from the signed upstream
 # tag is built and later shipped as payload/tools/unsquashfs. It links only compression libraries that Unraid
 # itself provides (verified again by the payload ABI gate) and carries no RUNPATH, so nothing is preloaded.
@@ -243,7 +243,7 @@ core_build_deps() { # prefix work [mirror_dir]
     make install
   )
   # Pinned liblxc 6.x without AppArmor/SELinux/OpenSSL/D-Bus: Unraid ships no liblxc, and
-  # Incus 7.5 requires LXC >= 6.0.0 (Ubuntu's packaged 5.0.x would not be representative).
+  # Incus 7.7 requires LXC >= 6.0.0 (Ubuntu's packaged 5.0.x would not be representative).
   # shellcheck disable=SC2153  # LXC_COMMIT is a caller-supplied pin, not a misspelling of lxc_commit
   build_lxc "$LXC_COMMIT" "$deps_work/lxc" "$deps_prefix" ${deps_mirror:+"$deps_mirror/lxc.git"}
   build_unsquashfs "$deps_work/squashfs-tools" "$deps_prefix" ${deps_mirror:+"$deps_mirror/squashfs-tools.git"}
@@ -311,10 +311,15 @@ core_package() { # incus_src prefix output
   cp "$src.polyseat-patches.txt" "$output/incus-source-patches.txt"
   "$GOBIN/incus" --version > "$output/incus-cli-version.txt"
   "$GOBIN/incusd" --version > "$output/incusd-cli-version.txt"
+  # A feature release is tagged v7.7.0 and calls itself 7.7. The manifest carries the binaries' own word: that is what the
+  # controller compares with them, and what it writes into the workspace records.
   version_without_v=${INCUS_RELEASE#v}
-  grep -Fq "$version_without_v" "$output/incus-cli-version.txt" ||
-    die 'Incus CLI did not report the selected source version'
-  grep -Fq "$version_without_v" "$output/incusd-cli-version.txt" ||
+  incus_version=$(cat "$output/incus-cli-version.txt")
+  case "$version_without_v" in
+    "$incus_version" | "$incus_version.0") ;;
+    *) die 'Incus CLI did not report the selected source version' ;;
+  esac
+  [ "$(cat "$output/incusd-cli-version.txt")" = "$incus_version" ] ||
     die 'Incus daemon binary did not report the selected source version'
 
   # The daemon refuses to start unless every program in Incus' own startup list resolves on PATH. The
@@ -400,7 +405,7 @@ core_package() { # incus_src prefix output
   SOURCE_DATE_EPOCH=$(git -C "$src" log -1 --format=%ct) \
     python3 "$CORE_REPO/unraid/scripts/make-runtime-bundle.py" \
     --payload "$payload" --out "$output/bundle" \
-    --version "${version_without_v}-polyseat.$CORE_LABEL" --incus-version "$version_without_v" \
+    --version "${version_without_v}-polyseat.$CORE_LABEL" --incus-version "$incus_version" \
     --min-glibc "$glibc_needed" --abi-report "$output/abi-report.json" > "$output/bundle-paths.txt"
   for f in "$output"/bundle/*.tar.gz; do
     printf 'BUNDLE_SHA256=%s\n' "$(basename "$f" .tar.gz)" > "$output/bundle.env"

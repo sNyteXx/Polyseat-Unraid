@@ -2,9 +2,10 @@
 """Apply a reviewed, checksum-pinned Go dependency overlay to a FRESH Incus checkout.
 
 Build host only. No service start or host installation. This deliberately dirties
-go.mod/go.sum; Go must retain the truthful `v7.5.1+dirty` version and VCS metadata.
+go.mod/go.sum; Go must retain the truthful `v7.7.0+dirty` version and VCS metadata.
 The official release tag is restored/verified by checkout_pinned before this runs.
 No broad `go get -u`, local replacement, scanner suppression or version spoofing.
+A `replace` line of Incus itself is accepted only as listed in `upstream_replacements`.
 """
 
 from __future__ import annotations
@@ -64,7 +65,29 @@ def validate_plan(plan: dict, pins: dict[str, str]) -> list[dict]:
                 raise ValueError(f"missing checksum {field}: {path}")
         if not module.get("reason") or not isinstance(module.get("direct", True), bool):
             raise ValueError("dependency plan requires a reason and boolean direct flag")
+    validate_replacements(plan.get("upstream_replacements", []), seen)
     return modules
+
+
+def validate_replacements(entries: list, overridden: set[str]) -> None:
+    """Incus' own `replace` lines: reviewed one by one, exact on both sides and with the checksums of the fork."""
+    if not isinstance(entries, list):
+        raise ValueError("invalid upstream replacement list")
+    seen: set[str] = set()
+    for entry in entries:
+        for field in ("path", "by"):
+            if not MODULE.fullmatch(entry.get(field, "")) or ".." in entry[field]:
+                raise ValueError("invalid module path in an upstream replacement")
+        if entry["path"] in seen or entry["path"] in overridden or entry["by"] in overridden:
+            raise ValueError("upstream replacement is listed twice or also overridden")
+        seen.add(entry["path"])
+        if not VERSION.fullmatch(entry.get("from", "")) or not VERSION.fullmatch(entry.get("version", "")):
+            raise ValueError(f"unpinned upstream replacement: {entry['path']}")
+        for field in ("sum", "go_mod_sum"):
+            if not SUM.fullmatch(entry.get(field, "")):
+                raise ValueError(f"missing checksum {field}: {entry['by']}")
+        if not entry.get("reason"):
+            raise ValueError("an upstream replacement requires a reason")
 
 
 def json_stream(text: str) -> list[dict]:
@@ -82,11 +105,19 @@ def json_stream(text: str) -> list[dict]:
     return result
 
 
-def module_graph(text: str) -> dict[str, str]:
+def module_graph(text: str, replacements: list[dict] | None = None) -> dict[str, str]:
+    """Module versions of the build. A replaced module is refused unless it is exactly a reviewed upstream one."""
     result: dict[str, str] = {}
+    expected = {(r["path"], r["from"]): (r["by"], r["version"]) for r in replacements or []}
     for item in json_stream(text):
-        if item.get("Error") or item.get("Replace"):
-            raise ValueError("failed or replaced module in build graph")
+        if item.get("Error"):
+            raise ValueError("failed module in build graph")
+        wanted = expected.pop((item.get("Path", ""), item.get("Version", "")), None)
+        replace = item.get("Replace")
+        if replace or wanted:
+            found = (replace.get("Path"), replace.get("Version")) if isinstance(replace, dict) else None
+            if item.get("Main") or found != wanted or replace.get("Error"):
+                raise ValueError(f"unreviewed module replacement in build graph: {item.get('Path')}")
         if item.get("Main"):
             if item.get("Path") != "github.com/lxc/incus/v7":
                 raise ValueError("unexpected main module")
@@ -95,6 +126,9 @@ def module_graph(text: str) -> dict[str, str]:
         if path in result or not MODULE.fullmatch(path) or not version.startswith("v"):
             raise ValueError("invalid module graph record")
         result[path] = version
+    if expected:
+        raise ValueError("a reviewed upstream replacement is not in the build graph: "
+                         + ", ".join(sorted(path for path, _ in expected)))
     return result
 
 
@@ -207,7 +241,8 @@ def prepare(source: Path, pins: dict, plan_path: Path, report: Path) -> dict:
         raise ValueError("official annotated release tag was not restored faithfully")
     if run(source, "git", "status", "--porcelain").strip():
         raise ValueError("source checkout is already dirty; refusing to replace user changes")
-    before = module_graph(run(source, "go", "list", "-mod=readonly", "-m", "-json", "all"))
+    replacements = plan.get("upstream_replacements", [])
+    before = module_graph(run(source, "go", "list", "-mod=readonly", "-m", "-json", "all"), replacements)
     before_mod = sha256(source / "go.mod")
     before_sum = sha256(source / "go.sum")
     for module in modules:
@@ -217,6 +252,11 @@ def prepare(source: Path, pins: dict, plan_path: Path, report: Path) -> dict:
         if len(objects) != 1:
             raise ValueError("unexpected module download result")
         check_download(objects[0], module)
+    for entry in replacements:
+        objects = json_stream(run(source, "go", "mod", "download", "-json", f"{entry['by']}@{entry['version']}"))
+        if len(objects) != 1:
+            raise ValueError("unexpected module download result")
+        check_download(objects[0], {**entry, "path": entry["by"]})
     for evidence in plan.get("source_evidence", []):
         if before.get(evidence["path"]) != evidence["version"]:
             raise ValueError("source-fixed advisory applies to a different module version")
@@ -227,14 +267,14 @@ def prepare(source: Path, pins: dict, plan_path: Path, report: Path) -> dict:
     # Only exact reviewed requirements are changed. MVS may update the reviewed
     # indirect requirements; the complete graph diff below rejects anything else.
     run(source, "go", "mod", "edit", *(f"-require={m['path']}@{m['version']}" for m in modules if m.get("direct", True)))
-    after = module_graph(run(source, "go", "list", "-mod=mod", "-m", "-json", "all"))
+    after = module_graph(run(source, "go", "list", "-mod=mod", "-m", "-json", "all"), replacements)
     changes = check_graph(before, after, modules)
     # Every value being materialized was authenticated by check_download above;
     # no unauthenticated sum is invented and no module version changes here.
     sumfile = source / "go.sum"
     sumfile.write_text(materialize_verified_sums(sumfile.read_text(), modules), encoding="utf-8")
     run(source, "go", "mod", "download")
-    final_graph = module_graph(run(source, "go", "list", "-mod=readonly", "-m", "-json", "all"))
+    final_graph = module_graph(run(source, "go", "list", "-mod=readonly", "-m", "-json", "all"), replacements)
     check_graph(before, final_graph, modules)
     actual_sum_lines = set(sumfile.read_text().splitlines())
     for module in modules:
@@ -251,7 +291,7 @@ def prepare(source: Path, pins: dict, plan_path: Path, report: Path) -> dict:
         "incus_tag_object": pins["INCUS_TAG_OBJECT"], "plan_sha256": sha256(plan_path),
         "expected_main_module_version": pins["INCUS_RELEASE"] + "+dirty",
         "sumdb": "sum.golang.org", "modules": modules, "graph_changes": changes,
-        "source_fixed_advisories": plan.get("source_evidence", []),
+        "source_fixed_advisories": plan.get("source_evidence", []), "upstream_replacements": replacements,
         "changed_files": sorted(changed_files),
         "upstream_go_mod_sha256": before_mod, "upstream_go_sum_sha256": before_sum,
         "prepared_go_mod_sha256": sha256(source / "go.mod"), "prepared_go_sum_sha256": sha256(source / "go.sum"),

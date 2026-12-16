@@ -1,6 +1,21 @@
 # 🚧 WIP — DO NOT USE — Runtime security analysis (supply chain and exposure)
 
-**Security overlay (2026-10-30):** Go remains pinned to **1.26.10**. A reviewed
+## Runtime with Incus 7.7.0 (2026-12-16, LOCAL-development build, not released)
+
+Pins: Incus v7.7.0, cowsql v1.15.10, Go 1.26.12 (`unraid/build-pins.env`). Everything below this section describes the
+former 7.5.1 runtime and stays as its record.
+
+| Item | Result |
+|---|---|
+| Why move | [GHSA-28m6-7v43-rr8m](https://github.com/lxc/incus/security/advisories/GHSA-28m6-7v43-rr8m): with `security.syscalls.intercept.mknod`, container root could create device nodes on the host; fixed in 7.7.0. cowsql 1.15.9 aborts with SQLite 3.55 (`vfsWalWrite`); fixed in v1.15.10, before an Unraid release ships that SQLite |
+| Dependency overlay | only `x/net` v0.64.0 (GO-2026-7051, GO-2026-7052) and the `x/crypto` v0.60.0 it requires; 7.7.0 itself carries what the 7.5.1 overlay added |
+| `replace` in Incus' go.mod | `vishvananda/netlink` v1.3.1 → `bensmrs/netlink` v1.3.1-incus7.6. Read: upstream netlink main `e5368992` plus two devlink commits (4 files, +116/-9). The build accepts exactly this pair with its checksums (`upstream_replacements`) and refuses any other |
+| `govulncheck` v1.11.0, DB of 2026-12-11, both original binaries | no vulnerabilities found |
+| OSV, 162 linked modules | no advisory. 11 advisories concern modules that are only in the module graph (go-ntlmssp, aws-sdk-go v1, goldmark, otel/sdk) and not in the binaries |
+| CVE-2026-150695, squashfs-tools ≤ 4.7.5 | open, no fixed release. NULL dereference (a crash of `unsquashfs`) while following symlinks for named extract paths. Incus unpacks whole images without `-follow-symlinks`, and images here come from the admin only. To be pinned higher once a release fixes it |
+| Upgrade path | `unraid/scripts/local-upgrade-rehearsal.sh` with the installed 7.5.1 bundle and this one: both workspaces up, back and up again with real databases. Not evidence for Tower's kernel, ZFS or GPU |
+
+**Security overlay for 7.5.1 (2026-10-30):** Go remains pinned to **1.26.10**. A reviewed
 dependency overlay now upgrades `x/net` to **v0.62.0**, `go-jose/v4` to **v4.1.6**
 and `chi/v5` to **v5.4.0**, plus only their seven mandatory transitive graph
 changes. Every changed module is pinned by version, module-zip h1 and go.mod h1
