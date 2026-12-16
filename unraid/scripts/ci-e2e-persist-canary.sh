@@ -229,9 +229,9 @@ install_run() { # name [token actions as JSON] : a token for this run only, then
 
 finish_run() { # name : collect the controller's evidence, uninstall, check that nothing runs and the state stayed
   [[ ! -e $fixture/var/run/polyseat-unraid/persist-evidence ]] ||
-    cp -r -- "$fixture/var/run/polyseat-unraid/persist-evidence" "$evidence/$1-controller-evidence"
+    cp -R -- "$fixture/var/run/polyseat-unraid/persist-evidence" "$evidence/$1-controller-evidence"
   [[ ! -e $fixture/var/run/polyseat-unraid/polyseatd-evidence ]] ||
-    cp -r -- "$fixture/var/run/polyseat-unraid/polyseatd-evidence" "$evidence/$1-polyseatd-evidence"
+    cp -R -- "$fixture/var/run/polyseat-unraid/polyseatd-evidence" "$evidence/$1-polyseatd-evidence"
   ctl uninstall --approve >> "$evidence/$1-install.txt" 2>&1
   if pgrep -x incusd >/dev/null; then fail "$1: Incus daemon survived"; fi
   [[ ! -e $workload && ! -e $watchdog ]] || fail "$1: the run did not remove its groups"

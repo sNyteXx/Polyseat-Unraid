@@ -3233,7 +3233,8 @@ polyseatd_run_state_remove() { # polyseatd's own RAM directory (observer records
   # The input broker's marks (broker.py SEALED): a tree of empty directories named after device paths. Only such a
   # tree is removed, deepest first with rmdir; a file or link anywhere in it leaves all of it for inspection (run 28).
   if [[ -d $dir/sealed && ! -L $dir/sealed ]]; then
-    if find "$dir/sealed" -xdev ! -type d -print -quit | grep -q .; then
+    # Compare the output, not a pipe's exit code: under pipefail a reader that stops early can hide what was found.
+    if [[ -n $(find "$dir/sealed" -xdev ! -type d -print -quit || echo unreadable) ]]; then
       log error "polyseatd: $POLYSEATD_RUN_STATE/sealed holds more than the broker's marks"; return 1
     fi
     while IFS= read -r -d '' f; do
@@ -3806,8 +3807,9 @@ play_gpu_prepare() {
     gpu_guard_quick "$INTEL_GPU_PCI" || die $EX_BLOCKED "Intel iGPU $INTEL_GPU_PCI is unavailable or assigned to an active VM"
     local node nodes=( "$(sys_root)/bus/pci/devices/$INTEL_GPU_PCI/drm"/renderD* )
     node=${nodes[0]##*/}
-    [[ ${#nodes[@]} == 1 && $node =~ ^renderD[0-9]+$ ]] && gpu_is_char "$(host_path "/dev/dri/$node")" ||
+    if [[ ${#nodes[@]} != 1 || ! $node =~ ^renderD[0-9]+$ ]] || ! gpu_is_char "$(host_path "/dev/dri/$node")"; then
       die $EX_BLOCKED "Intel iGPU $INTEL_GPU_PCI has no usable DRM render node"
+    fi
     GPU_RES=("PASS"$'\t'"intel"$'\t'"$INTEL_GPU_PCI /dev/dri/$node")
     return 0
   fi
@@ -4803,7 +4805,7 @@ wl_cgroup_delegate() {
   done
   [[ -z $(< "$WL_CGROUP/cgroup.procs") ]] || { log error "workloads: processes remain in $WL_CGROUP"; return 1; }
   for c in $(< "$WL_CGROUP/cgroup.controllers"); do on+="+$c "; done
-  printf '%s\n' "${on% }" > "$WL_CGROUP/cgroup.subtree_control" && wl_cgroup_delegated ||
+  { printf '%s\n' "${on% }" > "$WL_CGROUP/cgroup.subtree_control" && wl_cgroup_delegated; } ||
     { log error "workloads: cannot enable the controllers ($(< "$WL_CGROUP/cgroup.controllers")) below $WL_CGROUP"; return 1; }
   log info "workloads: controllers for the containers: $(< "$WL_CGROUP/cgroup.subtree_control")"
 }

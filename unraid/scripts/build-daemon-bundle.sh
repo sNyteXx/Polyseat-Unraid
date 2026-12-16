@@ -50,7 +50,7 @@ rm -rf "$b/py/share/terminfo" "$b/py/lib/python3.12/test" "$b/py/lib/python3.12/
   "$b/py/lib/python3.12/tkinter" "$b/py/lib/python3.12/turtledemo" "$b/py/lib/python3.12/ensurepip" \
   "$b/py/lib/tcl"* "$b/py/lib/tk"* "$b/py/lib/itcl"* "$b/py/lib/thread"* \
   "$b/py/lib/python3.12/lib-dynload/_tkinter"*
-if find "$b" -type l -lname '/*' -o -type l -lname '*..*' | grep -q .; then
+if [[ -n $(find "$b" -type l -lname '/*' -o -type l -lname '*..*') ]]; then
   echo 'a symlink leaves its directory' >&2; exit 2
 fi
 "$b/py/bin/python3" -I -c 'import ctypes, json, os, re, shutil, signal, socket, stat, struct, subprocess, threading' ||

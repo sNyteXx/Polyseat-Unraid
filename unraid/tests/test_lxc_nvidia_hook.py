@@ -288,7 +288,9 @@ class GpuAdmissionTests(unittest.TestCase):
         ctl = Path(__file__).resolve().parents[1] / "plugin/src/emhttp/scripts/polyseatctl"
         body = ctl.read_text()
         loop = body[body.index("canary_watchdog_loop() {"):body.index("canary_watchdog_start() {")]
-        self.assertIn("if [[ $aborted -eq 0 && -n ${CANARY_GPU_PCI:-} ]]; then canary_gpu_admission_write allow", loop)
+        # Only for the NVIDIA card that is checked: a session on the Intel iGPU never opens the NVIDIA hook.
+        self.assertIn('if [[ $aborted -eq 0 && -n ${CANARY_GPU_PCI:-} && $CANARY_GPU_PCI != "${INTEL_GPU_PCI:-}" ]]; then '
+                      "canary_gpu_admission_write allow\n    else canary_gpu_admission_write deny; fi", loop)
         self.assertIn("trap 'canary_gpu_admission_write deny;", loop)
         self.assertLess(loop.index("gpu_guard_quick"), loop.index("canary_gpu_admission_write allow"))
         out = self.h.d / "adm"

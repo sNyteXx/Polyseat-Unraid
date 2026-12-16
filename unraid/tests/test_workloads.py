@@ -1892,6 +1892,9 @@ class CoexistenceTests(Fixture):
         # the one mention of the watchdog group points it at the daemon's own group (see the test above)
         self.assertEqual(re.findall(r"^\s*CANARY_WATCHDOG_CGROUP.*$", code, re.M), ["  CANARY_WATCHDOG_CGROUP=$WL_CGROUP"])
         code = code.replace("CANARY_WATCHDOG_CGROUP=$WL_CGROUP", "")
+        # incus-overview passes on which GPU the play session says it uses: a field of a status it only reads
+        self.assertEqual(code.count("{gpu_mode: ($play.gpu_mode // null),"), 1)
+        code = code.replace("{gpu_mode: ($play.gpu_mode // null),", "{")
         for play_only in ("CANARY_SESSION", "canary_watchdog", "canary_guardian", "play_host", "polyseatd", "owner-approval",
                           "cgroup.kill", "memory.oom.group", "memory.swap.max", "pids.max", "canary-emergency-stop", "GPU_", "gpu_"):
             self.assertNotIn(play_only, code, play_only)

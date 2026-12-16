@@ -38,6 +38,8 @@ permissions:
 
 jobs:
   build:
+    # A fork has neither the tag nor the release this packages.
+    if: github.repository == 'superuser404notfound/Polyseat'
     runs-on: ubuntu-latest
 
     # An Arch container rather than an Arch VM, because makepkg needs pacman and
@@ -199,6 +201,8 @@ jobs:
   # on a real machine before the release is announced. The release list in
   # packaging/README.md says so.
   nfpm:
+    # A fork has neither the tag nor the release this packages.
+    if: github.repository == 'superuser404notfound/Polyseat'
     runs-on: ubuntu-latest
 
     steps:

@@ -107,7 +107,7 @@ cleanup() {
     ctl uninstall --approve >> "$evidence/cleanup.txt" 2>&1
     mountpoint -q -- "$fixture/var/lib/polyseat-unraid-canary" && umount -- "$fixture/var/lib/polyseat-unraid-canary"
     if [[ -d $fixture/var/run/polyseat-unraid/desktop-evidence ]]; then
-      cp -r -- "$fixture/var/run/polyseat-unraid/desktop-evidence" "$evidence/controller-evidence"
+      cp -R -- "$fixture/var/run/polyseat-unraid/desktop-evidence" "$evidence/controller-evidence"
     fi
     mountpoint -q -- "$fixture/var/run" && umount -l -- "$fixture/var/run"
     mkdir -p "$evidence/logs"
@@ -267,7 +267,7 @@ printf 'hook_sha256=%s\n' "$(sha256sum "$hook" | awk '{print $1}')" >> "$evidenc
 step lxc-hook-reachable
 
 ctl uninstall --approve
-cp -r -- "$fixture/var/run/polyseat-unraid/desktop-evidence" "$evidence/controller-evidence"
+cp -R -- "$fixture/var/run/polyseat-unraid/desktop-evidence" "$evidence/controller-evidence"
 [[ ! -e $fixture/var/lib/polyseat-unraid-seat-image/image ]] || fail 'uninstall left the staged seat image'
 umount -- "$data"
 umount -- "$fixture/var/run"
