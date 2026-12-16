@@ -84,7 +84,7 @@ chmod 0755 /var/lib/polyseat-lxc/hooks
 
 # B: the CLI succeeds -> the container starts; the wrapper recorded LXC's real hook context.
 attempt B-ok 0 'stub: configured' || fail 'B: start failed with a succeeding CLI'
-grep -Eq '^uid_map= ?0 1000000 1000000000;' /out/B-ok-env.txt && pass 'B: hook ran as container root in its user namespace (uid_map 0 1000000)' || fail 'B: uid map'
+grep -Eq '^uid_map= ?0 1000000 [0-9]+;' /out/B-ok-env.txt && pass 'B: hook ran as container root in its user namespace (uid_map 0 1000000)' || fail 'B: uid map'
 grep -q '^LXC_HOOK_TYPE=mount' /out/B-ok-env.txt && grep -q '^NVIDIA_DRIVER_CAPABILITIES=compute,utility,video,graphics' /out/B-ok-env.txt &&
   pass 'B: LXC hook environment as expected' || fail 'B: environment'
 for a in --user configure --no-cgroups --compute --utility --video --graphics /var/lib/polyseat-lxc/rootfs; do

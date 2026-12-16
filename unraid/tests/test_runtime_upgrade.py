@@ -180,6 +180,19 @@ class UpgradeTests(Upgrade):
             res = self.run_ctl(f"POLYSEAT_RELEASE_GATE={gate} POLYSEAT_APPROVAL_MODE={mode}; require_mutation_allowed runtime-upgrade; echo passed")
             self.assertNotIn("passed", res.stdout)
 
+    def test_the_command_line_reaches_them_through_the_gate_and_the_lock(self):
+        main = CTL.read_text()[CTL.read_text().index("\nmain() {"):]
+        gate, lock = main.index("  require_mutation_allowed"), main.index("  acquire_lock")
+        for verb in ("runtime-upgrade", "runtime-revert"):
+            with self.subTest(verb):
+                self.assertIn(verb + " | ", main[:gate])
+                self.assertIn(f"    {verb}) cmd_{verb.replace('-', '_')} ", main[lock:])
+                res = self.sb.ctl(verb, "--approve")  # the committed source is no owner build
+                self.assertNotEqual(res.code, 0)
+                self.assertIn(f"{verb} needs an owner-mode build", res.err)
+        self.assertIn("runtime-upgrade | runtime-revert) play_lock_free ||", main[gate:lock])
+        self.assertEqual(self.sb.pointer()["current"], self.old["sha"])
+
     def test_nothing_is_changed_while_anything_runs(self):
         cases = {
             "Incus is running": "svc_pid() { echo 1; }",

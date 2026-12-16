@@ -6470,7 +6470,8 @@ main() {
     config-get) cmd_config_get; return ;;
     stage | config-set | config-reset | activate | update | rollback | recover | uninstall | start | stop | restart | boot | canary-smoke | seat-image-stage | desktop-smoke | gpu-smoke | steam-smoke | steam-session | steam-session-pin | \
     steam-session-status | steam-session-stop | persist-smoke | daemon-stage | polyseatd-session | polyseatd-play | \
-    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | runtime-upgrade | runtime-revert | \
+    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | \
+    runtime-upgrade | runtime-revert | \
     workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
     workloads-instance-start | workloads-instance-stop | incus-overview) ;;
     *) usage ;;
@@ -6516,8 +6517,8 @@ main() {
       workloads-run) cmd_workloads_run "${args[@]}"; return ;;
       # A second click must be refused at once, not queued behind the running session for two minutes.
       play-start) play_lock_free || die $EX_PENDING "a play session or another controller operation is already running" ;;
-      # Nothing is recovered under a live session: the lock is the first proof that none runs (the checks are the rest).
       runtime-upgrade | runtime-revert) play_lock_free || die $EX_PENDING "a play session or another controller operation is running; stop it first" ;;
+      # Nothing is recovered under a live session: the lock is the first proof that none runs (the checks are the rest).
       play-recover) play_lock_free || die $EX_PENDING "a play session or another controller operation is running; nothing is recovered while the lock is held" ;;
     esac
   fi
