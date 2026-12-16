@@ -33,7 +33,7 @@ var assets embed.FS
 // This is the mechanism that fixes the sort of drift found at the end of M4,
 // where seat1 carried security.nesting and seat2 did not simply because seat1
 // was built earlier.
-const Generation = 74
+const Generation = 76
 
 // Player is the unprivileged user inside every seat that owns the session.
 const Player = "player"
@@ -395,10 +395,17 @@ func (p *Provisioner) waitSystemd(ctx context.Context) error {
 // is what its callers want. Should a third caller ever need this, the two are
 // worth folding together then.
 func (p *Provisioner) restartContainer(ctx context.Context) error {
+	p.Log("restarting the container so the new configuration takes effect")
+
 	if err := p.stopContainer(ctx); err != nil {
 		return err
 	}
 
+	return p.startAgain(ctx)
+}
+
+// startAgain is the second half of restartContainer.
+func (p *Provisioner) startAgain(ctx context.Context) error {
 	if err := p.Client.Start(ctx, p.name()); err != nil {
 		return err
 	}
@@ -406,11 +413,10 @@ func (p *Provisioner) restartContainer(ctx context.Context) error {
 	return p.waitSystemd(ctx)
 }
 
-// stopContainer is restartContainer's first half: the session first, then the
-// container, killed when it overruns.
+// stopContainer is the first half of restartContainer: the session first, so
+// that Sway and Sunshine go down in order, then the container, forced if it
+// will not go.
 func (p *Provisioner) stopContainer(ctx context.Context) error {
-	p.Log("restarting the container so the new configuration takes effect")
-
 	if _, _, err := p.Client.Try(ctx, p.name(), append(playerPrefix(p.uid),
 		"systemctl", "--user", "stop", "polyseat-sway.service")...); err != nil {
 		p.Log("! could not stop the session cleanly: %v", err)
@@ -2777,16 +2783,18 @@ func (p *Provisioner) stepGPU(ctx context.Context) error {
 
 	changed, err := p.Client.Configure(ctx, p.name(), config, devices)
 	if err != nil {
+		if pending {
+			if serr := p.startAgain(ctx); serr != nil {
+				p.Log("! the container did not start again: %v", serr)
+			}
+		}
+
 		return err
 	}
 
 	switch {
 	case pending:
-		if err := p.Client.Start(ctx, p.name()); err != nil {
-			return err
-		}
-
-		if err := p.waitSystemd(ctx); err != nil {
+		if err := p.startAgain(ctx); err != nil {
 			return err
 		}
 	case changed:
@@ -3403,6 +3411,7 @@ func (p *Provisioner) stepSession(ctx context.Context) error {
 		{"/usr/local/bin/polyseat-keyboard", asset("assets/keyboard.sh")},
 		{"/usr/local/bin/polyseat-launcher", asset("assets/launcher.sh")},
 		{cappedPath, asset("assets/capped.sh")},
+		{gamePath, asset("assets/game.sh")},
 		{"/usr/local/bin/polyseat-boxart", asset("assets/boxart.py")},
 		{"/usr/local/bin/polyseat-icons", asset("assets/icons.py")},
 		{steamScriptPath, asset("assets/steam.sh")},

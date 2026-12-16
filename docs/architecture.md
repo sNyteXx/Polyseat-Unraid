@@ -52,7 +52,13 @@ Incus rather than Podman or systemd-nspawn, for three concrete reasons:
    libnvidia-container. On a rolling release this is essential - otherwise the
    container userspace drifts against the host kernel module after every
    `nvidia-utils` update. With nspawn you would have to rebuild
-   libnvidia-container by hand. On AMD the key is set to `false` and the `gpu`
+   libnvidia-container by hand. The driver's control nodes (`nvidiactl`,
+   `nvidia-uvm`, `nvidia-uvm-tools`, `nvidia-modeset`) are each a `unix-char`
+   device of their own. Incus leaves them to the hook while the runtime is on,
+   and since Incus 7.7 the hook mounts them without letting the seat open them,
+   which leaves a seat with no GPU at all. They cannot be added to a running
+   seat, so provisioning stops one that lacks them, and a start adds them
+   before the container comes up. On AMD the key is set to `false` and the `gpu`
    device alone is the whole arrangement: Mesa is a package inside the seat,
    nothing crosses the boundary but the render node, and there is no version to
    keep in step. See [amd.md](amd.md), which is honest about
@@ -1819,11 +1825,12 @@ own rate, and once the stream has stayed gone the daemon sets it to the seat's
 own, in the same step that puts the seat's mode back.
 
 **Two lines go into that file beside the cap, and they are about age rather than
-count.** `fps_limit_method=early` changes when the limiter waits: MangoHud's
-default renders the frame the moment the previous one was presented and sleeps
-out the rest of the interval, so what goes out is already almost an interval old
-before anything has encoded it. Sleeping first and rendering last costs the same
-heat and the same framerate. `vulkan_present_mode=mailbox` is the same idea one
+count.** `fps_limit_method=late` changes when the limiter waits: MangoHud
+sleeps after the game's present rather than before it, so a finished frame goes
+out at once and the next one is rendered at the end of the interval, with fresh
+input. Waiting before the present, which Polyseat asked for until 0.54 on a
+reversed reading of the two, left every frame sitting finished for the rest of
+the interval. Both cost the same heat and the same framerate. `vulkan_present_mode=mailbox` is the same idea one
 step further along: a FIFO swapchain queues frames and waits for them to drain,
 and nobody sees the far end of that queue over a stream, so the newest frame is
 kept and the rest dropped. Mailbox never blocks the game, so the cap is all that
@@ -1918,6 +1925,25 @@ it knows about applications on a reload, the running one included, so a list
 rebuilt while a game waits would turn the return into a launch again. The
 daemon asks `/serverinfo` on port 47989 (`currentgame`, the field Moonlight
 reads) before every reload and holds it while that is not 0.
+
+Quitting in Moonlight is the one moment an application is ended, and until
+0.55.0 it ended nothing. Sunshine forgets a detached command once it has started
+it, so the game went on running after the quit; one without a way out of its own
+menu (Schlong has none) could only be ended from a terminal. Every entry except
+Steam's own games now starts through `polyseat-game run`, which puts the command
+in a transient systemd scope of its own, and the entry's prep command has
+`polyseat-game stop` as its undo, which Sunshine runs on a quit and not on a
+disconnect. Stopping the scope sends SIGTERM to everything in it and SIGKILL to
+what is left after ten seconds.
+
+A cgroup and not a process group or a session, because those do not hold: one
+game through Faugus was measured in seven sessions (the runner, bubblewrap,
+wineserver and each `winedevice.exe` call setsid), and the scope held all of
+them. Steam games are left out because the command only hands a request to the
+Steam in gamescope; containing it would contain nothing, or the Steam it had to
+start. A flatpak moves itself into a scope of its own when it starts, so a
+launcher installed as a flatpak is not ended by a quit either. Lutris hands a
+game to a Lutris that is already open, which is then not ended either.
 
 The daemon still follows each seat's Sunshine log (`journalctl --user
 --follow`, started and stopped with the broker), for `CLIENT CONNECTED` alone:

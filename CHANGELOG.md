@@ -10,6 +10,67 @@ that changes behaviour, including changes that need seats to be built again.
 When that happens it is written here, because it is the one kind of update that
 costs a few minutes per seat rather than a restart.
 
+## 0.55.0
+
+**Seats have to be provisioned again**, generation 76. Until then a seat keeps
+its old entries, and the daemon places the new script before it writes any that
+name it.
+
+- **Quitting a game in Moonlight ends it.** Games and launchers from Faugus,
+  Lutris, Heroic and the rest were detached commands that Sunshine forgot the
+  moment it started them, so "Quit" stopped the stream and left the game
+  running. A game without a way out of its own menu, Schlong among them, could
+  only be ended from a terminal. Each one now starts in a systemd scope of its
+  own, through the new `polyseat-game`, and quitting stops that scope: SIGTERM
+  to everything in it, SIGKILL after ten seconds. A cgroup because nothing else
+  reaches all of it: one Proton game through Faugus sat in seven sessions. A
+  client that only drops keeps its game, as before. Steam's own games are left
+  to Steam. Tested in a seat with a Proton game through Faugus, every process
+  of it gone after the stop; not yet with a quit from Moonlight itself.
+- **A Sunshine that crashes no longer takes the game with it.** The game used
+  to live in Sunshine's own cgroup, and systemd stops a whole cgroup when it
+  restarts a unit.
+
+## 0.54.0
+
+**Seats have to be provisioned again**, generation 75: one changed line in the
+framerate cap.
+
+- **Capped games answer up to a frame sooner.** The framerate limiter now waits
+  after a frame is handed over rather than before, `fps_limit_method=late`,
+  which is MangoHud's own default. Polyseat asked for `early` since 0.1.0
+  (apart from 0.29.0) in the belief that it was the fresher of the two. It is
+  the other way round: MangoHud's example file says "early = wait before
+  present, late = wait after present", so with `early` every finished frame sat
+  out the rest of its interval before it reached the stream. That cost every
+  capped game up to one frame, and most where the interval is long: Schlong
+  with frame generation renders 30 real frames for a 60 fps client, and each
+  waited up to 33 ms. Switched live in a seat while it was being played, the
+  player found it more direct and, if anything, smoother, and the game's own
+  log showed the same even 30 frames, 33.3 ms apart, before and after.
+
+## 0.53.2
+
+**NVIDIA seats get their GPU again under Incus 7.7.** After the host updated
+from Incus 7.6 to 7.7, every NVIDIA seat stayed on "starting" and never became
+ready. The container ran, but nothing in it could use the card: `nvidia-smi`
+said "Failed to initialize NVML", Sway could not create a renderer and was
+restarted by systemd hundreds of times, and Sunshine, which waits for Sway,
+never came up. Incus 7.7 now passes the card's ID to NVIDIA's container hook
+where 7.6 passed `none`, and the hook then puts the driver's control nodes
+into the seat without allowing the seat to open them. `/dev/nvidia0` opened,
+`/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidia-modeset` were refused.
+Each seat on NVIDIA now gets these four nodes as devices of its own, which is
+what Incus itself writes for them when the hook is not in use. On an older
+Incus they do no harm.
+
+Seats do not have to be provisioned again. Starting a seat adds the devices
+before the container comes up, so a seat that is stopped and started once has
+its GPU back. Provisioning adds them as well, and stops a running seat for it,
+because Incus cannot put them into a running one. Checked on this machine
+under Incus 7.7: a seat without the devices had no GPU, and both the start and
+provisioning gave it back.
+
 ## 0.53.1
 
 **Games in a folder with a space in its name start from the seat's app grid
