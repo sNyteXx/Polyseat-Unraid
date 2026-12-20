@@ -24,7 +24,11 @@ fail that check.
 """
 
 import argparse
+import ctypes
+import os
+import re
 import socket
+import stat
 import struct
 import sys
 
@@ -85,6 +89,33 @@ def build_message(props: dict) -> bytes:
     return header + payload
 
 
+def notify_sdl(props):
+    """Wake SDL's /dev/input inotify watch after the pad is mounted."""
+    if (props.get("ACTION") != "add" or props.get("SUBSYSTEM") != "input"
+            or props.get("ID_INPUT_JOYSTICK") != "1"):
+        return
+    match = re.fullmatch(r"/dev/input/(event[0-9]+)", props.get("DEVNAME", ""))
+    if not match:
+        return
+    # Incus creates a placeholder before bind-mounting the device. SDL sees
+    # that creation too early. Touch the underlying entry through a detached
+    # nonrecursive clone so IN_ATTRIB reaches the directory SDL watches.
+    name = match[1]
+    try:
+        fd = ctypes.CDLL(None, use_errno=True).open_tree(
+            -100, b"/dev/input", 1 | os.O_CLOEXEC)  # AT_FDCWD, OPEN_TREE_CLONE
+        if fd < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        try:
+            if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                os.utime(name, dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError) as exc:
+        print(f"SDL notification for {name} unavailable: {exc}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=["add", "remove", "change"])
@@ -125,6 +156,7 @@ def main():
     finally:
         sock.close()
 
+    notify_sdl(props)
     print(f"{args.action}: {args.devpath} ({len(msg)} bytes)")
 
 
