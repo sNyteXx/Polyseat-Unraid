@@ -71,6 +71,17 @@ pub struct Ended {
     pub left: usize,
 }
 
+/// Who has a device open stands in `ROOT/seatio/open.json`: `{"seat1": 2, "": 1}`, the latter is anybody else. Each question
+/// is a line in `ROOT/seatio/open.log`.
+pub fn holders(seats: &[&Seat], device: (u32, u32)) -> io::Result<(Vec<usize>, usize)> {
+    let root = seats.first().ok_or(io::ErrorKind::InvalidInput)?.root();
+    let mut f = File::options().create(true).append(true).open(root.join("seatio/open.log"))?;
+    f.write_all(format!("{}\n", json!([device.0, device.1, seats.iter().map(|s| &s.name).collect::<Vec<_>>()])).as_bytes())?;
+    let v: Value = serde_json::from_slice(&fs::read(root.join("seatio/open.json"))?)?;
+    let n = |name: &str| v[name].as_u64().unwrap_or(0) as usize;
+    Ok((seats.iter().map(|s| n(&s.name)).collect(), n("")))
+}
+
 fn gone() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "the session has ended")
 }
@@ -190,6 +201,11 @@ impl Seat {
         let n = |v: &Value| v.as_u64().unwrap_or(0) as u32;
         let one = |d: &Value| Node { path: d[0].as_str().unwrap_or("").into(), major: n(&d[1]), minor: n(&d[2]) };
         Ok(v["nodes"].as_array().into_iter().flatten().map(one).collect())
+    }
+
+    /// The seats need not be running for it.
+    fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     pub fn announce(&self, path: &str) -> io::Result<()> {

@@ -3,10 +3,10 @@
 //! A seat gets a new device in two steps: Incus makes an empty file that nobody may open, and a
 //! moment later it mounts the device over it. Then Polyseat sends an event of udev's kind into the
 //! seat, and whoever listens to udev looks. But nobody does so in a sandbox, and that is where Steam
-//! and all of its games are. They watch the directory, and a mount is no event there. SDL looks a
-//! few times a second and so mostly after the moment. Wine wakes up at once: it tries the empty
-//! file, is refused, and nothing ever happens in the directory again. So a controller that was off
-//! for a while is back for everybody but the game.
+//! and all of its games are. They watch the directory, and a mount is no event there. Wine wakes up
+//! at once: it tries the empty file, is refused, and nothing ever happens in the directory again.
+//! Steam does the same while a controller is in use, because it looks for others all the time then.
+//! So a controller that was off for a while is back for everybody but the game.
 //!
 //! One more event for the name is all it takes. Both of them even wait for it: elsewhere a new
 //! device belongs to root until udev has seen it, and they try again when that changes. The file is

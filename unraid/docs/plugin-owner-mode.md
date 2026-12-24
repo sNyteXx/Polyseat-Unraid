@@ -148,7 +148,8 @@ under *Geräte*.
 
 A game that runs hears of a controller that is switched on after it, or again, only while the phone board is turned on.
 Without the board most Windows games have to be started anew then ([board.md](board.md), *What the board does in a seat
-by itself*). That goes for the controllers of Moonlight as well.
+by itself*). That goes for the controllers of Moonlight as well, and without the board some of them never get into the
+seat at all.
 
 ## Seats that nobody uses
 

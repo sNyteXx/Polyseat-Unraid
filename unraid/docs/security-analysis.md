@@ -82,8 +82,12 @@ seat's root. When a seat has a new keyboard, mouse or controller, a thread of th
 namespace for less than a millisecond and gives one file there a new time, the empty one below the device, so that games
 look at it. It follows no link, reads nothing and starts no program there. Whoever is root in the seat can have it do
 that to another file which the seat can see and which is called `event` or `hidraw` and a number, and to nothing else.
-When a game stutters, it takes a picture of the screen for the report, which shows whatever is on it at that moment.
-Those go to devices with a key only, and the owner can turn them off.
+If Polyseat cannot tell which seat has made a controller, the board finds out and adds it to Polyseat's note. That
+decides who gets an input, and it could be a keyboard. So the board writes only what cannot be otherwise: every such
+input needs an open file of its own, and nobody but this one seat has any left. A program that hides its open file is
+one more input than there are files, and then nobody gets either of them. When a game stutters, it takes a picture of
+the screen for the report, which shows whatever is on it at that moment. Those go to devices with a key only, and the
+owner can turn them off.
 
 **What goes out.**
 

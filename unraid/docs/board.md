@@ -223,8 +223,8 @@ no shell takes its command apart.
 
 ## What the board does in a seat by itself
 
-Five things, in every seat that runs. The fourth is the size and the rate of the picture when several devices watch, or
-one of them stays behind (see above), and the fifth is how a game runs, which has a chapter of its own below. Only that
+Six things, in every seat that runs. The fifth is the size and the rate of the picture when several devices watch, or
+one of them stays behind (see above), and the sixth is how a game runs, which has a chapter of its own below. Only that
 one can be turned off.
 
 **A program somebody added to Steam themselves gets an entry.** Polyseat asks Steam for the games it has installed, and
@@ -252,7 +252,8 @@ puts that beside the window in front.
 learn of a device only by what happens to its file. A seat gets a device in two steps: Incus makes an empty file that
 nobody may open, and a moment later it mounts the device over it, which nobody is told. Proton looks at the first step,
 is refused and never looks again. So a controller that was switched on after the game, or had lost its connection, was
-missing until the game was started anew. Steam itself and native games look a little later and mostly find it.
+missing until the game was started anew. Steam can miss one in the same way, and then every game does: while a
+controller is in use it looks for others so often that it nearly always comes too early.
 
 The board looks once a second which devices a seat has. The empty file below a new one gets the time of now. That is
 something programs are told, and they look once more.
@@ -260,8 +261,28 @@ something programs are told, and they look once more.
 - It does so for each device once, and only for new ones. Proton 10 and before take a controller they know for one that
   was unplugged when they hear of it again, and so does the game.
 - If the board itself starts anew beside a seat that runs, it only takes note of what is there.
-- Polyseat needs half a second to a second to hand a device to a seat, and the board up to one more.
+- A controller at the other end of a stream becomes three of them, one after the other: Sunshine makes one, Polyseat a
+  copy of that for Steam, and Steam one for the game. Polyseat needs up to a second to hand each of them to the seat,
+  and two seconds to make its copy. So the board looks four times a second for ten seconds whenever one has come.
 - `board.log` names each: `seat1: new for its programs: event257 (Microsoft X-Box 360 pad 0)`.
+
+**A controller that Polyseat has refused gets into its seat.** Before Polyseat hands Sunshine's controller to a seat, it
+has to know whose it is. The part of it that watches them being made needs bpftrace, which Unraid does not have. Without
+it Polyseat compares two looks: whoever has opened `/dev/uhid` since the last one has made what is new. When a
+controller is made just while Polyseat looks, that look finds the open file and only the next one the controller, which
+is then refused for good. On a real server that happened to 4 of 16.
+
+The board gives Polyseat a second. For a controller that is in no seat then, it looks who has `/dev/uhid` open. The
+maker has, for as long as the controller is there, once for each. So if only one seat has it open more often than it has
+such controllers, this one is from there. The board adds that to Polyseat's own note of who made which. Polyseat looks
+there first, about twice a second, and takes the controller in.
+
+- If it can be from two seats, or from any program outside of them, nothing is written, and the board looks again after
+  2, 4, 8 seconds and so on.
+- What Polyseat has written there stays as it is, and where Polyseat watches by itself the board has nothing to do.
+- A look at every open file of a server with 1800 processes takes a tenth of a second. It is only taken for a controller
+  that was left over.
+- `board.log` says so: `seat1: Polyseat has been told whose this is: event259 (Wireless Controller)`.
 
 ## How a game runs
 
@@ -391,6 +412,7 @@ the list. The server itself, the virtual machine and other seats cannot.
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
 | Which inputs a seat has, and what is new among them | the device files in its `/dev/input` and `/dev`, and what the kernel has behind each of them (`/sys/dev/char`), only while it runs |
+| Who has made a controller | `/sys/devices/virtual/misc/uhid`, while a seat runs, and the open files of all processes, but only if one is in no seat, see above |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
 | Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
@@ -439,6 +461,7 @@ that has become free is opened. While Unraid writes its files anew, what works s
 | `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
 | `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
 | `/var/run/polyseat-unraid/board-calm.json` | who is slowed down just now, and what their limit was before |
+| `/run/polyseat/uhid-owners.json` | Polyseat's note of who made which controller, there while it runs. The board adds those that Polyseat cannot tell |
 | `/var/log/polyseat-unraid/board.log` | at most 256 KB, one older copy |
 | `/var/local/emhttp/nginx.ini`, `/boot/config/ssl/certs/` | read only: Unraid's LAN address and name, its certificate and the key to it |
 
@@ -580,7 +603,8 @@ What to know about the libraries:
   waits 6 s and then KILL, to the game only, never to Steam or gamescope. `exec` hands its text to a shell, so callers
   quote what is not theirs. `announce` has programs look at a device once more: a thread of its own goes into the seat's
   mount namespace, gives the file below the device a new time and ends. It starts no program there, because that would
-  have the rights of the host's root.
+  have the rights of the host's root. `holders` says how often each seat has a device open, and how often anybody else
+  on the host.
 - **adb** makes a key with openssl where there is none in the file it is given. Give each device its own: what one asks to
   have signed can be good at another. `Error::Unconfirmed` means that the device is asking its user, `Error::Stranger`
   that nothing came of a stream and no Moonlight there seems to know the host. `cargo run -p adb --example adb` is the

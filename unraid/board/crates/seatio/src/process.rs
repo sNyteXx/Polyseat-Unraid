@@ -3,7 +3,7 @@
 //! Names and command lines are chosen by the processes themselves, so every reader here takes any
 //! bytes.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Error, ErrorKind, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -74,7 +74,11 @@ pub(crate) fn home(proc: &Path, pid: i32) -> io::Result<OwnedFd> {
     open_at(None, &path, libc::O_PATH | libc::O_DIRECTORY)
 }
 
-fn open_at(dir: Option<BorrowedFd<'_>>, name: &CString, flags: libc::c_int) -> io::Result<OwnedFd> {
+pub(crate) fn open_at(
+    dir: Option<BorrowedFd<'_>>,
+    name: &CStr,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
     let dir = dir.map_or(libc::AT_FDCWD, |d| d.as_raw_fd());
     // SAFETY: the name ends in a zero byte, and the kernel makes the descriptor for us.
     unsafe {

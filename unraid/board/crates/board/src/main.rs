@@ -33,6 +33,7 @@ mod screens;
 mod seats;
 mod serve;
 mod shortcuts;
+mod strays;
 mod util;
 mod watch;
 mod web;

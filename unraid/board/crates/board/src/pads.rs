@@ -1,23 +1,32 @@
 //! Controllers that come while a game runs, or come back.
 //!
 //! Steam and its games are in a sandbox. They hear of a device only by what happens to its file, and in a seat that is a
-//! moment too early for most games, see [`seatio::Seat::announce`]. So the board looks once a second which devices a seat
-//! has, and has its programs look again at those that are new.
+//! moment too early for them, see [`seatio::Seat::announce`]. So the board looks once a second which devices a seat has, and
+//! has its programs look again at those that are new. Those that never get into their seat are for [`strays`].
+//!
+//! [`strays`]: crate::strays
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use crate::app::App;
 use crate::host::Paths;
 use crate::seats::say;
+use crate::strays::Strays;
 use crate::util::{cut, read};
 
 /// The files of a seat's devices, and the place the kernel has for each. The numbers of a controller that went are given to
 /// the next one, a place never is.
-type Devices = BTreeMap<String, PathBuf>;
+pub type Devices = BTreeMap<String, PathBuf>;
+
+const SECOND: Duration = Duration::from_secs(1);
+/// Where one has come, more may follow: Polyseat makes another one of it for Steam, and Steam one for the game. Whoever has
+/// just switched a controller on waits for the last of them.
+const SOON: Duration = Duration::from_millis(250);
+const MORE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Known {
@@ -31,12 +40,13 @@ struct Known {
 
 pub fn watch(app: &Arc<App>) {
     let mut all: BTreeMap<String, Known> = BTreeMap::new();
+    let mut strays = Strays::default();
     let mut begun = false;
+    let mut last: Option<Instant> = None;
     loop {
         let views = app.seats.views();
-        let mut long = Duration::from_secs(10);
+        let mut seats = Vec::new();
         for v in views.iter().filter(|v| v.state == "running") {
-            long = Duration::from_secs(1);
             // Why a seat cannot be looked into is told by whoever keeps the list.
             let Ok(seat) = app.seats.open(&v.n) else {
                 continue;
@@ -50,24 +60,41 @@ pub fn watch(app: &Arc<App>) {
                 };
             }
             match known.look(&app.paths, &seat) {
-                Ok(()) => known.trouble.clear(),
+                Ok(new) => {
+                    known.trouble.clear();
+                    if new {
+                        last = Some(Instant::now());
+                    }
+                }
                 // It has just ended.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     let text = format!("its programs may miss a new controller: {e}");
                     say(&mut known.trouble, &v.n, &text);
                 }
             }
+            seats.push(seat);
         }
         begun |= !views.is_empty();
-        if !app.hub.rest(Duration::from_secs(1), long) {
+        let has = |s: &Arc<seatio::Seat>| all.get(&s.name)?.had.as_ref();
+        let full = seats.iter().filter_map(|s| Some((&**s, has(s)?)));
+        if strays.look(&app.paths, &full.collect::<Vec<_>>()) {
+            last = Some(Instant::now());
+        }
+        let long = match last {
+            _ if seats.is_empty() => Duration::from_secs(10),
+            Some(t) if t.elapsed() < MORE => SOON,
+            _ => SECOND,
+        };
+        if !app.hub.rest(long.min(SECOND), long) {
             return;
         }
     }
 }
 
 impl Known {
-    fn look(&mut self, paths: &Paths, seat: &seatio::Seat) -> io::Result<()> {
+    /// True: there was something new.
+    fn look(&mut self, paths: &Paths, seat: &seatio::Seat) -> io::Result<bool> {
         let place = |n: seatio::Node| {
             let link = paths.at(&format!("/sys/dev/char/{}:{}", n.major, n.minor));
             // Without one the device is gone, and its file soon will be.
@@ -90,7 +117,7 @@ impl Known {
             crate::log!("{}: new for its programs: {}", seat.name, told.join(", "));
         }
         self.had = Some(now);
-        done
+        done.map(|()| !told.is_empty())
     }
 }
 
@@ -103,7 +130,7 @@ fn news(had: &Devices, now: &Devices) -> Vec<String> {
 }
 
 /// A device for the log: `event257 (Microsoft X-Box 360 pad 0)`.
-fn called(paths: &Paths, path: &str) -> String {
+pub fn called(paths: &Paths, path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
     match read(
         &paths.at(&format!("/sys/class/input/{file}/device/name")),

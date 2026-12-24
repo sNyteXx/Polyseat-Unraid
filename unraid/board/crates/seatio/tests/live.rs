@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seatio::{
     Button, Camera, Drawn, Ended, Kind, Node, Output, Paths, Recorder, Remote, Seat, Timing,
-    Window, key_code,
+    Window, holders, key_code,
 };
 
 const CGROUP: &str = "/cg/polyseat";
@@ -1163,6 +1164,45 @@ fn a_seat_cannot_lead_an_announcement_elsewhere() {
     ] {
         assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
     }
+}
+
+/// Here controllers are made through a device that nobody has another use for.
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn who_has_a_device_open() {
+    let seat = seat();
+    // A program that is just changing its user cannot be looked into by this root, who may do less
+    // than that of a real host.
+    let held = || until("a look", || holders(&[&seat], (1, 7)).ok());
+    assert_eq!(held(), (vec![0], 0));
+
+    // In the seat, and in a sandbox there: twice each.
+    let hold = "exec 7</dev/full 8<&7; echo $$ >>/tmp/held; exec sleep 1000";
+    let sandbox = "unshare --user --map-current-user --mount";
+    seat.exec(&format!("exec sh -c {}", quoted(hold))).unwrap();
+    until("the first", || (held() == (vec![2], 0)).then_some(()));
+    seat.exec(&format!("exec {sandbox} sh -c {}", quoted(hold)))
+        .unwrap();
+    until("the second", || (held() == (vec![4], 0)).then_some(()));
+
+    // On the host, and in a seat that is not asked for.
+    let own = File::open("/dev/full").unwrap();
+    assert_eq!(held(), (vec![4], 1));
+    let mut other = Command::new("sleep")
+        .arg("1000")
+        .stdin(own)
+        .spawn()
+        .unwrap();
+    assert_eq!(held(), (vec![4], 1));
+    let group = format!("{CGROUP}/daemon/lxc.payload.seat2/cgroup.procs");
+    std::fs::write(group, other.id().to_string()).unwrap();
+    assert_eq!(held(), (vec![4], 1));
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(held(), (vec![4], 0));
+
+    as_root(&seat, "kill $(cat /tmp/held)");
+    until("the end", || (held() == (vec![0], 0)).then_some(()));
 }
 
 // ---- frame times
