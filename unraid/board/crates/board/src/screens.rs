@@ -752,7 +752,8 @@ fn cut(run: &Run, name: &str, ids: &[String], left: &[String]) -> Result<(), Str
         })?;
         gone?;
     }
-    run.wait(12, &still(&place), || match app.seats.watched(name) {
+    // A Moonlight that has lost its stream like this goes on calling for ten seconds before it notices.
+    run.wait(25, &still(&place), || match app.seats.watched(name) {
         Ok(Some(now)) => (now.len() + ids.len() <= before).then_some(Ok(())),
         Ok(None) => Some(Err("Alle Bilder sind weg".into())),
         Err(e) => Some(Err(e)),
