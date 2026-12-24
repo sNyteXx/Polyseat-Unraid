@@ -1,7 +1,7 @@
 # The board: a phone dashboard and remote for Polyseat on Unraid
 
-Status 2026-12-24: built, and tested on stand-ins and against a real sway. **Not installed on a real server yet**; the
-last section lists what only the real thing can show.
+Status 2026-12-24: in use on the owner's server since that day. The last section says what has been seen there and what
+has not.
 
 The phone is an **info board and a remote control**. Nobody plays on it: the picture goes to the Surface, the tablet or
 the Shield, and the board sends it there. It works **in the home network only**.
@@ -9,7 +9,8 @@ the Shield, and the board sends it there. It works **in the home network only**.
 ## What it can do
 
 - **One tap from nothing to the picture.** Choose a device and a game: the board starts the play session, the seat, the
-  game and Moonlight on that device, and shows each step while it happens.
+  game and Moonlight on that device, and shows each step while it happens. Whoever changes their mind is told if Polyseat
+  comes up all the same, and can send it off again at once.
 - **Move the picture.** While somebody plays, another device takes over; the game goes on. Another game asks first.
 - **Pair.** A device that wants to pair is announced on the phone, and the PIN is typed there.
 - **Warn before memory ends the session**, at a limit the owner chooses (7 GB at first; the controller ends a session at
@@ -17,6 +18,8 @@ the Shield, and the board sends it there. It works **in the home network only**.
 - **Sleep timer and more time** for the running session.
 - **Touchpad and keyboard** for a seat, and a live picture of it.
 - **End a game that hangs**, without ending Steam or the seat.
+- **Devices:** everything that Moonlight is paired on, once each, with its seats, and the keyboards, mice and controllers
+  that are plugged into the server for a seat.
 - Bring a window to the front, close one, start another entry, fit the picture to the device, refresh Steam.
 - Start, stop, restart and update seats; start, stop and recover the play session.
 - Hand the GPU to the owner's virtual machine and take it back.
@@ -45,8 +48,9 @@ next to the controller, and `polyseatctl` starts and stops it. The web app is em
 - **It runs a fixed set of actions** (`crates/board/src/act.rs`). Nothing a client sends becomes a path, a command or an
   address without being looked up in a list the board made itself, or checked.
 - **It is small.** The release binary has 3.7 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
-  to the 2.5 MB of the program itself, with 10 or 11 threads. Its supervisor needs 0.1 MB. A live picture of a 4K seat
-  needs a buffer of up to 33 MB, which goes away 10 s after the last look.
+  to the 2.5 MB of the program itself, with 10 or 11 threads, and its supervisor 0.1 MB. On the owner's server
+  `board-status` reports 4 to 5 MB in all. A live picture of a 4K seat needs a buffer of up to 33 MB, which goes away 10 s
+  after the last look.
 - **It has an end.** All it reads from a seat has a limit: files, answers of sway, pictures, the numbers of games,
   windows and devices. Should one of them fail, the service itself may take 512 MB at most. Then it ends, and its
   supervisor starts a clean one. What it starts, the controller above all, has no such limit.
@@ -115,9 +119,10 @@ Moonlight asks it, when something is about to be sent to a screen and at no othe
 that port for somebody who watches, and would let the seat run for longer. An entry whose game is over, because it was
 left or because it crashed, counts for nothing: its game starts anew.
 
-A seat nobody watches is switched off by polyseatd after the plugin's `PLAY_IDLE_STOP_MINUTES`. Only what reads Steam's
-library keeps it awake then, so a game from elsewhere ends with it. The board says until when it runs (`off` in the
-state), as far as it saw the time begin, and warns five minutes before if a game still runs there.
+A seat nobody watches is switched off by polyseatd if the owner set a standby, and a game from outside of Steam's
+libraries ends with it ([plugin-owner-mode.md](plugin-owner-mode.md), *Seats that nobody uses*). The board says until when
+the seat runs (`off` in the state), as far as it saw the time begin, and warns five minutes before if a game still runs
+there.
 
 A device appears by itself under the name it was paired with. Moonlight calls itself "roth" everywhere, so one that was
 paired without typing a name is *Unbenannt* and asks for one. The name of another device makes one out of the two: that
@@ -139,6 +144,7 @@ no shell takes its command apart.
 | Seats, pairing | polyseatd's own HTTPS API on the LAN address, certificate pinned |
 | The entry that is open | Polyseat's note in the seat: for whom, which size. Once that is gone Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
+| Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
 polyseatd runs only during a play session. The board does not, so it shows the machine at any time and can start one. It
@@ -176,6 +182,7 @@ that has become free is opened. While Unraid writes its files anew, what works s
 | `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
 | `/boot/config/plugins/polyseat-unraid/board/adb/<address>.pem` | the board's own ADB keys, one for each device it opens that way (0600) |
 | `/boot/config/plugins/polyseat-unraid/board/covers/` | the owner's own covers, see above |
+| `/boot/config/plugins/polyseat-unraid/assign.json` | read only: which seat has which keyboard, mouse or controller |
 | `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
 | `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
 | `/var/log/polyseat-unraid/board.log` | at most 256 KB, one older copy |
@@ -233,10 +240,12 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
 | `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
 
-What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended, and
-the next one can begin only after it. `seat_update` is one too. It is refused while somebody plays on that seat, because a
-seat gets a new session at the end of an update, and it is over only when polyseatd's own entry of the seat says so:
-polyseatd takes the order at once and may refuse it afterwards.
+What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended,
+and the next one can begin only after it. `cancel` ends the waiting and nothing else: what was asked of the controller
+or a device by then goes on. If that is the start of Polyseat, the job ends with `stays` and says so in `error`, and
+`play_stop` takes the session down again, even before it is up. `seat_update` is a job too. It is refused while somebody
+plays on that seat, because a seat gets a new session at the end of an update, and it is over only when polyseatd's own
+entry of the seat says so: polyseatd takes the order at once and may refuse it afterwards.
 
 The remote's messages are arrays: `["m",dx,dy]`, `["b","l|r|m",down]`, `["s",dx,dy]`, `["k",key,down]`, `["t",text]`,
 `["p"]`. It answers `{"ok":true}`, `{"cannot":"€"}` for what the seat's keyboard has no key for, and `{"keys":false}` once
@@ -298,13 +307,26 @@ All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` te
 
 ## What only the real thing can show
 
-Seen on a real server on 24 December 2026: the package, `board-on`, the address with Unraid's own certificate, all the
-figures, and the games, covers and paired devices of two seats. The same day on an Android phone in the home network: the
-board as an installed app, a session started from it with a game that Moonlight on a laptop was opened for by hand, the
-windows and the picture of the seat with real Steam and gamescope on the NVIDIA card, a test message and a real warning.
-A Shield took the board's key over ADB and named its Android and Moonlight, and Sunshine said which entry it had open after
-somebody had left it. Nothing below was tried yet. Each has a stand-in in the tests.
+Seen on a real server on 24 December 2026:
 
-- A Shield, the helper on a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
-- An update of a real seat, more time for a real session, and the virtual machine's script.
+- The package, `board-on`, the address with Unraid's own certificate, all the figures, the games, covers and paired
+  devices of two seats, and the devices plugged into the server.
+- On an Android phone in the home network: the board as an installed app, a session started from it with a game that
+  Moonlight on a laptop was opened for by hand, the windows and the picture of the seat with real Steam and gamescope on
+  the NVIDIA card, a session ended, a test message and a real warning.
+- A Shield took the board's key over ADB and named its Android and Moonlight. Sunshine said which entry it had open after
+  somebody had left it.
+
+What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
+refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
+Sunshine's port for a viewer; it lists every input of a keyboard; and a job that is called off does not take the session
+back. The stand-ins behave like that now.
+
+Nothing below was tried on a real server yet. Each has a stand-in in the tests.
+
+- Moonlight opened by the board: on a Shield, by the helper on a Windows PC, and by the Home Assistant app.
+- An entry that somebody left open, sent on to another device or closed for another game.
+- The end of a seat that nobody watches, with its warning.
+- An update of a real seat that goes through, more time for a real session, and the virtual machine's script.
+- A session called off while it starts, and sent off again.
 - The camera of a phone for the code, and a browser other than Chrome.

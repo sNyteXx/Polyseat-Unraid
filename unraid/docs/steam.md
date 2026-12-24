@@ -38,7 +38,7 @@ way and proves that it runs on Tower's GPU, up to its sign-in window. Nobody sig
 
 | | |
 |---|---|
-| Dataset | `cache/polyseat` on the ZFS cache pool, `quota=150G`, `recordsize=1M`, compression and atime inherited, mounted at `/mnt/cache/polyseat` |
+| Dataset | `cache/polyseat` on the ZFS cache pool, `quota=150G` (520G since 2026-12-23, see [plugin-owner-mode.md](plugin-owner-mode.md)), `recordsize=1M`, compression and atime inherited, mounted at `/mnt/cache/polyseat` |
 | Seat directory | `/mnt/cache/polyseat/steam-seat`, owner `1001000:1001000` (the seat's player, uid 1000 in the container), mode 0700 |
 | In the seat | that directory only, as `~/.local/share/Steam`: login, client and library survive a restart |
 | Unraid | outside `appdata`, so not in the owner's backup set (`backupssd/backup_unraid/cache/{appdata,cloud}`). Without a share config Unraid treats it as cache-only and does not export it, like `kernel-build` |

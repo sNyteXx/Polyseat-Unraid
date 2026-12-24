@@ -104,6 +104,61 @@ at array start (Tower 2026-11-04 after an unclean shutdown); every play and work
 `play-start` and `workloads-start` take back exactly that default (`99 100 777` on a ZFS dataset's own mount point) to
 `root:root 0755` and log it; any other owner or mode is left for the checks to refuse. Nothing below the top directory changes.
 
+## The seats' storage: quota and snapshots
+
+Both datasets need a ZFS quota, the controller refuses them without one. `cache/polyseat` also has to have 8 GiB free
+(`PERSIST_MIN_FREE_KB`). With less no play session starts, and one that runs is stopped **hard** by its supervisor
+(`resource-policy-or-budget`, then **Wiederherstellen**): whatever a game had not saved is lost. The phone board warns
+below 12 GB.
+
+**Snapshots count.** A snapshot keeps every block that has changed or gone since, and `quota` includes them. A backup that
+takes one every night and does not remove the last one fills a dataset with games in it within days. On Tower four sets
+held about 240 of 520 GB on 2026-12-24, because their removal had failed unnoticed. What to look at:
+
+    zfs list -o name,quota,used,avail,usedbysnapshots cache/polyseat
+    zfs list -t snapshot -o name,used,userrefs -r cache/polyseat
+
+A snapshot that will not go (*dataset is busy*) is usually mounted: whoever opens `<dataset>/.zfs/snapshot/<name>` on the
+host mounts it, and on Tower ZFS does not take that mount away again. `findmnt -t zfs | grep @` shows it, `umount` ends it.
+A script that only wants to look does better with `unshare --mount` and `mount -t zfs -o ro <dataset>@<name>` on an empty
+directory, which ends with the script.
+
+## Keyboards, mice and controllers at the server
+
+What is plugged into the server belongs to Unraid. A seat gets of it only what the owner names in `assign.json` next to
+the plugin's settings, one entry for each USB device:
+
+    [
+      {"vendor": "1532", "product": "0226", "seat": "seat1"},
+      {"vendor": "28de", "product": "1304", "seat": "seat1"}
+    ]
+
+- `vendor` and `product` are the ids that `lsusb` shows, four digits each and in small letters. `interfaces`, a list of
+  USB interface numbers, limits an entry to these parts of the device.
+- There is no page for it, the file is written by hand. The input broker of a running seat
+  ([broker.py](../../spike/m2-input-broker/broker.py)) reads it twice a second, so a change needs no restart. Write the
+  new file beside the old one and rename it, because half a file takes the devices away for a moment.
+- **One mistake, and nobody gets anything:** a key it does not know, a capital letter in an id, a device that is listed
+  twice. The seat's log on Polyseat's page says what is wrong.
+- **One device can have two ids.** Many wireless mice have one through their receiver and another one on their own cable.
+  Each needs an entry, or the seat loses the mouse as soon as it is plugged in to charge.
+
+Polyseat's page shows every input the kernel makes of such a device. The phone board has a list with each device once,
+under *Geräte*.
+
+## Seats that nobody uses
+
+*Seat standby (minutes)* in the settings (`PLAY_IDLE_STOP_MINUTES`; 0, the default, is never; locked while a session runs)
+is polyseatd's own. It stops a seat after that many minutes in a row in which
+
+- nobody streamed from it or had a connection open to Sunshine's port 47989 or 48010 in it, and
+- nothing in it had a file open in the shared library or in Steam's own `steamapps`: a game from there, or a download.
+
+A game from anywhere else, such as one that lies in the seat's home directory or belongs to another launcher, does not
+count and ends with the seat. Whoever leaves such games running sets the standby to 0 or high enough. Moonlight cannot wake
+a stopped seat. Polyseat's page and the phone board can, and the board also says until when a seat without a viewer runs.
+A program that asks one of the two ports again and again, a monitor for instance, keeps the seat awake for good.
+
 ## Memory floor: the session ends gracefully first
 
 A play session may load the host fully on purpose, but not to the point where Unraid itself is short of memory. The
@@ -343,6 +398,7 @@ polyseatd's interface (static `/`, `/app.js`, `/style.css`, and `/api/...` with 
 | `seat/polyseat-desktop.tar.xz`, `seat/seat.manifest.json`, `seat/seat.manifest.json.sig` | the signed seat image (namespace `polyseat-unraid-seat-image`) |
 | `daemon/polyseat-daemon.tar` (+ `daemon/polyseat-daemon.tar.sig` unless the controller pins its hash) | the polyseatd bundle |
 | `state/pointer.json`, `state/journal.json` | active bundle and transaction journal (existing) |
+| `assign.json` | the owner's list of the keyboards, mice and controllers at the server that a seat gets (never removed), see *Keyboards, mice and controllers at the server* |
 | `board/enabled` | the phone board is turned on, and its port: `{"schema":1,"port":8443}`. Its existence is the switch; `board-off` removes it |
 | `board/board.json`, `board/adb/*.pem` | the phone board's own settings and its keys for Android TV (never removed). They hold secrets, see [security-analysis.md](security-analysis.md) |
 
@@ -442,13 +498,27 @@ never with `plugin remove`, whose remove method uninstalls the runtime). Check a
    the repo's template does. That is what replaces the running board of the version before. Without the call the old one
    runs on until the next boot; the card says so and offers **Turn on again**.
 
-## Still needs an owner GO
+**How the updates with the board went in** (2026-12-24, from `2026.12.24.1` on), worth keeping to:
 
-- The `.plg` itself: its install script must drop the `activate --approve` line; flash placement of the seat image and
-  daemon; rendering and signing; the actual installation on Tower.
-- Setting `PLAY_CPU_PERFORMANCE=yes` and CPU pinning on Tower for the first time (granted in principle on 2026-11-01).
-- Lengthening `PLAY_SESSION_HOURS` beyond 6 on the real host.
-- The first `board-on` on Tower: it opens a port of the server in the LAN.
-- The first start of the workloads daemon on Tower (kernel modules, a bridged container on br0), the quota of `cache/polyseat`, and the
-  migration itself ([workloads.md](workloads.md)).
-- Anything not listed above: GPU, VM and br0 rules stay as in [gpu-path.md](gpu-path.md) and [steam.md](steam.md).
+1. Build from a committed state whose CI is green, and compare the package with the one that is installed, file by file:
+   only what the commits changed may differ. The program CI built has the same SHA-256 (`phone-board` prints it).
+2. Copy the package, the new `.plg` and their checksums into a directory of their own on a pool, not only into RAM. Nothing
+   answers at the plugin's download address, so every file the `.plg` names has to lie on the flash with the right content
+   before the plugin manager reads it.
+3. Look before touching anything: play is `idle`, the checksums are right, exactly one version is installed, and its own
+   files are complete. Then put the installed package, its `.plg` and the settings aside, in the same directory.
+4. Put the new package into `pkg/` by a rename, and run `plugin install <dir>/polyseat-unraid.plg forced`.
+5. Check the version, the program's SHA-256, `board-status` and the board's log, and that the workloads daemon still has
+   its pid. A phone that has the board open loads the new app by itself.
+
+**The way back** is the same with what was put aside: its package into `pkg/`, `plugin install` with its `.plg`. If that
+version has no board, `board-off` comes first.
+
+## What the owner has allowed on Tower
+
+All of this needed a GO of its own and is in use: the installed plugin, `PLAY_CPU_PERFORMANCE`, the raised power limit and
+CPU pinning, sessions of more than 6 hours (`PLAY_SESSION_HOURS`), the workloads daemon with the owner's container and a
+larger quota of `cache/polyseat` (all in November and December 2026), and the phone board's port in the LAN (2026-12-24).
+
+Anything else still needs one. The rules for the GPU, the VMs and br0 stay as in [gpu-path.md](gpu-path.md) and
+[steam.md](steam.md).

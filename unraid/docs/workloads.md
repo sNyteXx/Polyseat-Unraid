@@ -39,7 +39,8 @@ tmpfs `switch_root` that lets LXC pivot on Unraid's rootfs). Two daemons run sid
 
 `$RUN_DIR` is `/var/run/polyseat-unraid`. The workspace is inside `cache/polyseat`, which the Fix Common Problems "New
 Permissions" job already skips, and which `persist_mount_check` requires to be mounted with a quota and 8 GiB free. The
-quota is 150 GB today; the owner proposed 350 GB for this (not changed by this work).
+quota was raised from 150 to 350 GB for this on 2026-11-02 and is 520 GB since 2026-12-23. Snapshots count in it, see
+[plugin-owner-mode.md](plugin-owner-mode.md), *The seats' storage: quota and snapshots*.
 
 Coexistence is enforced where it could bite (the play side's own list of scoped checks is in [plugin-owner-mode.md](plugin-owner-mode.md), *Next to the workloads daemon*): the shared leak check skips the other daemon's cgroup (and an operator's `incus`
 client); the shared teardown is pointed at the workloads group only (it used to remove a watchdog group by name); `activate`,
@@ -273,4 +274,5 @@ daemon runs).
 - **uid range shared with the seats**: both daemons use the same subuid block and neither isolates its idmap; separation between a
   seat and the dev container rests on the namespaces, as between two seats.
 - **Autostart is Incus's**: instances with `boot.autostart=true` start before the first policy check (seconds); see the policy section.
-- Quota of `cache/polyseat` (150 GB) must be raised before the container's data (about 100-150 GB compressed) is copied.
+- ~~Quota of `cache/polyseat` (150 GB) must be raised before the container's data (about 100-150 GB compressed) is copied~~:
+  done on 2026-11-02.
