@@ -261,7 +261,7 @@ function jobView(j) {
   const at = j.steps.findIndex(s => s.s === 'now' || s.s === 'fail'), s = j.steps[at], next = j.steps[at + 1], spent = s ? now() - s.at : 0;
   const left = j.steps.reduce((a, x, i) => a + (x.s === 'wait' ? x.e : i === at ? Math.max(0, x.e - spent) : 0), 0);
   const bars = h`<div class="bars">${j.steps.map((x, i) => h`<i class="${x.s}" style="flex-grow:${Math.max(3, x.e)};${i === at && x.s === 'now' && `--w:${clamp(1 - Math.exp(-spent / x.e * 1.6), 0.04, 0.96).toFixed(2)}`}"></i>`)}</div>`;
-  if (j.error) return h`<div class="job">${bars}<b>${s ? s.t : j.title}</b><p class="err" role="alert">${j.error}</p><div class="btns">${j.kind === 'go' && U.sent?.job === j.id && h`<button class="pill" data-act="again">Noch mal</button>`}<button class="pill quiet" data-act="dismiss">Schließen</button></div></div>`;
+  if (j.error) return h`<div class="job">${bars}<b>${j.stays || !s ? j.title : s.t}</b><p class="err" role="alert">${j.error}</p><div class="btns">${j.stays ? h`<button class="pill" data-act="undo">Wieder ausschalten</button>` : j.kind === 'go' && U.sent?.job === j.id && h`<button class="pill" data-act="again">Noch mal</button>`}<button class="pill quiet" data-act="dismiss">Schließen</button></div></div>`;
   return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet" data-act="cancel">Doch nicht</button>`}</div>`;
 }
 function sendRow(s, g, act = 'go') {
@@ -518,7 +518,7 @@ async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Ko
 const ACTS = {
   tab: d => tab(d.v), seat: d => { keep.seat = d.v; U.view = null; save(); }, open: d => { keep.seat = d.v; U.view = null; save(); tab('seats'); }, view: d => { U.view = d.v; }, chart: d => { U.chart = d.v; },
   game: d => { keep.app[seat().n] = +d.v; save(); buzz(8); }, pick: d => open('game', { seat: seat().n, id: +d.v }), more: d => open('game', { seat: d.seat, id: +d.app }),
-  go: d => go(d.dev, d.seat, +d.app || undefined), again: async () => { const x = U.sent?.args; if (x) { await api('dismiss'); go(x.device, x.seat, x.app); } }, cancel: () => api('cancel'), dismiss: () => api('dismiss'),
+  go: d => go(d.dev, d.seat, +d.app || undefined), again: async () => { const x = U.sent?.args; if (x) { await api('dismiss'); go(x.device, x.seat, x.app); } }, cancel: () => api('cancel'), undo: async () => { await api('dismiss'); api('play_stop'); }, dismiss: () => api('dismiss'),
   launch: async d => { shut(); const g = entry(seats().find(s => s.n === d.seat), +d.v); if (await said('launch', { seat: d.seat, app: +d.v }, `${g?.n} startet`)) used(d.seat, +d.v); },
   recover: () => api('play_recover'), extend: async d => { const r = await api('play_extend', { minutes: +d.v }); if (r) { buzz(15); toast(`Verlängert bis ${clock(r.until)}${r.last ? '. Länger als 24 Stunden läuft keine Session' : ''}`); } },
   sleep: async d => { shut(); const r = await api('sleep', { minutes: +d.v }); if (r) toast(r.sleep ? `Polyseat geht um ${clock(r.sleep)} schlafen` : 'Der Sleep-Timer ist aus'); },

@@ -37,7 +37,7 @@ const live1 = () => seat(1, {
 });
 const JOB = (at, more = {}) => {
   const steps = [['Pakete prüfen', 6], ['GPU übernehmen', 34], ['Container-Dienst starten', 38], ['Polyseat starten', 3], ['Seat 1 hochfahren', 14], ['Moonlight am Shield öffnen', 5], ['Auf das Bild warten', 8]];
-  return { id: 7, kind: 'go', title: 'GTA VI am Shield', steps: steps.map(([t, e], i) => ({ t, e, s: i < at ? 'done' : i === at ? 'now' : 'wait', at: i <= at ? now() - 12 : 0 })), hint: '', error: '', done: false, since: now() - 30, dev: 'shield', seat: 'seat1', ...more };
+  return { id: 7, kind: 'go', title: 'GTA VI am Shield', steps: steps.map(([t, e], i) => ({ t, e, s: i < at ? 'done' : i === at ? 'now' : 'wait', at: i <= at ? now() - 12 : 0 })), hint: '', error: '', stays: false, done: false, since: now() - 30, dev: 'shield', seat: 'seat1', ...more };
 };
 
 export function scene(name) {

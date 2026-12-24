@@ -1,6 +1,5 @@
 //! The eyes: a small thread for each thing worth looking at, quick while somebody watches the board and rare otherwise.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -130,9 +129,11 @@ fn biggest(app: &App) -> String {
     }
 }
 
-/// Whether the card is about to change hands, by this board or by somebody else.
+/// Whether the card is about to change hands, by this board or by somebody else. The order matters: when a call of the
+/// board's own is over, the session it launched can be seen.
 fn quiet(app: &App) -> bool {
-    app.quiet.load(Ordering::SeqCst)
+    app.moving()
+        || matches!(app.play.look().state, State::Starting | State::Stopping)
         || flocked(
             &app.paths,
             &app.paths.at("/var/run/gamingvm-transition.lock"),

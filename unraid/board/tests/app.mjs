@@ -75,6 +75,11 @@ const TESTS = {
     await t.tap('.go', 1); await t.till('another screen', () => t.last().device === 'surface'); t.st.set({ job: null }); await t.till('it comes first from now on', async () => await t.text('.go.main') === 'Aufs Surface');
     await t.p.reload(); await t.till('also after a reload', async () => await t.text('.go.main') === 'Aufs Surface'); t.is('the game started last is the first one', await t.p.evaluate(() => chosen(seat()).n), 'Astro Bot'); await t.done();
   },
+  async 'somebody does not want it after all'(T) {
+    const t = await T(); await t.tap('.go.main'); await t.till('the job is shown', async () => /Pakete prüfen/.test(await t.text('.job b'))); await t.tap('.job [data-act=cancel]'); await t.till('it is called off', () => same(t.last(), { do: 'cancel' })); const job = t.st.state.job, over = { ...job, error: 'Abgebrochen', steps: job.steps.map((s, i) => i ? s : { ...s, s: 'fail' }) };
+    t.st.set({ job: over }); await t.till('in time, it can be tried again', async () => /^Noch mal\s*Schließen$/.test(await t.text('.job .btns'))); t.st.set({ job: { ...over, stays: true, error: 'Abgebrochen. Polyseat fährt aber noch fertig hoch und bleibt an, bis du es beendest.' } }); await t.till('too late, it can go off again', async () => /^Wieder ausschalten\s*Schließen$/.test(await t.text('.job .btns'))); t.is('what it was', await t.text('.job b'), 'GTA VI am Shield');
+    await t.tap('.job [data-act=undo]'); await t.till('and does', () => same(t.st.calls.slice(-2), [{ do: 'dismiss' }, { do: 'play_stop' }])); await t.done();
+  },
   async 'a question from the service'(T) {
     const t = await T(); t.st.answers.go = d => d.force ? { job: 9 } : { code: 409, body: { ask: 'Auf Seat 1 läuft noch „Lutris“. Beenden?' } }; await t.tap('.go.main');
     await t.till('it is asked', async () => /läuft noch „Lutris“/.test(await t.text('.sheet p'))); await t.tap('.sheet .pill', 0); await t.till('no means no', async () => !await t.p.evaluate(() => document.querySelector('.sheet').open)); await wait(150); t.is('nothing is forced', t.calls('go').length, 1);

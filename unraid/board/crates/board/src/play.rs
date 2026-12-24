@@ -146,6 +146,11 @@ impl Play {
         v
     }
 
+    /// Whether polyseatd runs. A session that is asked to end before that counts as stopping, but it comes up first.
+    pub fn is_up(&self) -> bool {
+        self.paths.run.join("polyseatd-status.json").exists()
+    }
+
     /// Forgets what play-status said: something was just done.
     pub fn forget(&self) {
         util::lock(&self.memo).idle = None;
@@ -224,8 +229,15 @@ impl Play {
         .map(drop)
     }
 
-    pub fn stop(&self) -> Result<(), String> {
-        self.call(&["play-stop"], 60).map(drop)
+    /// `early`: it may not be up yet. A plain stop is refused then, so the controller is told to stay with it until it is
+    /// gone.
+    pub fn stop(&self, early: bool) -> Result<(), String> {
+        if early {
+            self.call(&["play-stop", "--wait", "400"], 420)
+        } else {
+            self.call(&["play-stop"], 60)
+        }
+        .map(drop)
     }
 
     pub fn recover(&self) -> Result<(), String> {
@@ -457,6 +469,7 @@ mod tests {
         let p = f.ctl(
             r#"case "$*" in
               play-start) echo "2026-12-23T13:54:42Z [info] fine" >&2; echo "2026-12-23T13:54:42Z [error] GPU is not available for seats now; nothing was started" >&2; exit 6;;
+              "play-stop --wait 400") ;;
               "play-extend 60") echo '{"ok":true,"expires_at":777}';;
               "play-extend 90") echo '{"ok":true,"expires_at":888,"capped":true,"note":"24 h"}';;
               *) exit 1;; esac"#,
@@ -465,7 +478,8 @@ mod tests {
         assert_eq!(p.extend(60), Ok((777, false)));
         assert_eq!(p.extend(90), Ok((888, true)));
         assert!(p.look().extend);
-        assert!(p.stop().is_err());
+        assert!(p.stop(false).is_err());
+        assert_eq!(p.stop(true), Ok(()));
     }
 
     #[test]

@@ -51,6 +51,8 @@ pub struct JobView {
     /// What the person has to do now.
     pub hint: String,
     pub error: String,
+    /// Called off too late: Polyseat comes up all the same, and it stays until somebody ends it.
+    pub stays: bool,
     pub done: bool,
     pub since: i64,
     pub dev: String,
@@ -137,6 +139,8 @@ pub struct Run {
 
 const TICK: Duration = Duration::from_millis(400);
 
+const OFF: &str = "Abgebrochen";
+
 impl Run {
     fn change(&self, f: impl FnOnce(&mut JobView)) {
         let mut now = lock(&self.app.jobs.now);
@@ -177,7 +181,7 @@ impl Run {
         let end = Instant::now() + Duration::from_secs(limit);
         loop {
             if self.cancel.load(Ordering::SeqCst) {
-                return Err("Abgebrochen".into());
+                return Err(OFF.into());
             }
             if let Some(r) = f() {
                 return r;
@@ -264,6 +268,7 @@ fn begin(
         steps,
         hint: String::new(),
         error: String::new(),
+        stays: false,
         done: false,
         since: util::now(),
         dev: plan.dev,
@@ -292,7 +297,6 @@ fn begin(
 
 fn finish(run: &Run, result: Result<(), String>) {
     let app = &run.app;
-    app.quiet.store(false, Ordering::SeqCst);
     let mut note = None;
     let unseen = !app.hub.watched();
     run.change(|v| {
@@ -364,8 +368,11 @@ fn session(run: &Run) -> Result<(), String> {
     run.step("check");
     let mut started = None;
     if state == State::Idle {
-        app.hand_over();
-        started = Some(run.beside(|app| app.play.start(false)));
+        let mover = app.hand_over();
+        started = Some(run.beside(move |app| {
+            let _mover = mover;
+            app.play.start(false)
+        }));
     }
     let mut gone = None;
     let (mut cause, mut last) = (None, None);
@@ -402,8 +409,15 @@ fn session(run: &Run) -> Result<(), String> {
             }
         }
     });
-    app.quiet.store(false, Ordering::SeqCst);
-    up
+    if !matches!(&up, Err(e) if e == OFF) {
+        return up;
+    }
+    // Unsaid, a session that nobody wants any more would run for hours.
+    run.change(|v| v.stays = true);
+    Err(
+        "Abgebrochen. Polyseat fährt aber noch fertig hoch und bleibt an, bis du es beendest."
+            .into(),
+    )
 }
 
 /// `said` is what the controller complained about last, if nobody here knows what it means.
@@ -418,19 +432,30 @@ fn ended(app: &App, said: Option<String>) -> String {
 
 fn end_session(run: &Run) -> Result<(), String> {
     let app = &run.app;
-    if app.play.look().state == State::Idle {
+    let state = app.play.look().state;
+    if state == State::Idle {
         return Ok(());
     }
     let mut tail = Tail::new(&app.paths);
     run.step("end");
-    let asked = run.beside(|app| app.play.stop());
-    run.wait(200, "Polyseat beendet sich nicht", || {
+    // One that still comes up gets there first, because only then can it be ended cleanly.
+    let early = !matches!(state, State::Running | State::Stopping);
+    let asked = run.beside(move |app| app.play.stop(early));
+    let limit = if early { 420 } else { 200 };
+    let mut up = !early;
+    run.wait(limit, "Polyseat beendet sich nicht", || {
         for n in tail.lines().iter().filter_map(|l| stop_mark(l)) {
             run.step(["end", "tidy", "back", "back"][n.min(3)]);
         }
         if let Some(Err(e)) = lock(&asked).clone() {
             return Some(Err(e));
         }
+        up = up || app.play.is_up();
+        run.hint(if up {
+            ""
+        } else {
+            "Polyseat fährt erst noch fertig hoch"
+        });
         match app.play.look().state {
             State::Idle => Some(Ok(())),
             State::Recover => Some(Err(DIRTY.into())),
@@ -509,8 +534,9 @@ fn vm(run: &Run, on: bool) -> Result<(), String> {
         "Das Skript für die virtuelle Maschine fehlt oder ist nicht nur für root beschreibbar",
     )?;
     run.step("vm");
-    run.app.hand_over();
+    let mover = run.app.hand_over();
     let done = run.beside(move |_| {
+        let _mover = mover;
         let word = if on { "start" } else { "stop" };
         crate::log!("{} {word}", path.display());
         let d = util::run(
@@ -522,11 +548,9 @@ fn vm(run: &Run, on: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         if d.ok() { Ok(()) } else { Err(d.reason()) }
     });
-    let result = run.wait(430, "Die virtuelle Maschine braucht zu lange", || {
+    run.wait(430, "Die virtuelle Maschine braucht zu lange", || {
         lock(&done).clone()
-    });
-    run.app.quiet.store(false, Ordering::SeqCst);
-    result
+    })
 }
 
 /// Who gets the card: `polyseat`, `vm`, or nobody in particular (`frei`), which gives it back to what computes on it.

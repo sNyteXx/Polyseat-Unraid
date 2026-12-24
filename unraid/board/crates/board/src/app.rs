@@ -1,6 +1,6 @@
 //! Everything the parts share.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,8 +40,18 @@ pub struct App {
     pub pairs: Mutex<Vec<Pairing>>,
     /// The last look at the card.
     pub card: Mutex<GpuView>,
-    /// A job is moving the card: nvidia-smi stays away.
-    pub quiet: AtomicBool,
+    /// How many are moving the card: nvidia-smi stays away.
+    movers: Arc<AtomicUsize>,
+}
+
+/// Whoever holds one is moving the card. It goes with the call that does, not with the job that waits for it: somebody
+/// may call the job off, and the controller goes on.
+pub struct Mover(Arc<AtomicUsize>);
+
+impl Drop for Mover {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// So many devices the board finds by itself. A seat that says it is paired with ever new ones fills neither the page nor
@@ -111,16 +121,23 @@ impl App {
             cameras: Cameras::default(),
             pairs: Mutex::default(),
             card: Mutex::default(),
-            quiet: AtomicBool::new(false),
+            movers: Arc::default(),
             store,
             paths,
         }
     }
 
     /// Before the card changes hands: whoever takes it checks that no process uses it, and nvidia-smi would be one.
-    pub fn hand_over(&self) {
-        self.quiet.store(true, Ordering::SeqCst);
+    #[must_use]
+    pub fn hand_over(&self) -> Mover {
+        self.movers.fetch_add(1, Ordering::SeqCst);
+        let mover = Mover(self.movers.clone());
         self.gpu.settle();
+        mover
+    }
+
+    pub fn moving(&self) -> bool {
+        self.movers.load(Ordering::SeqCst) > 0
     }
 
     pub fn card_seen(&self, v: &GpuView) {

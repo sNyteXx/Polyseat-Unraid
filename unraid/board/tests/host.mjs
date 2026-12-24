@@ -72,7 +72,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
 
   // ---------------------------------------------------------------- the controller
   mkdirSync(at(RUN), { recursive: true }); put(`${RUN}/lock`, ''); put('proc/locks', ''); mkdirSync(at('var/log/polyseat-unraid'), { recursive: true }); const LOG = at('var/log/polyseat-unraid/polyseat-unraid.log'); writeFileSync(LOG, '');
-  h.lock = on => { const m = statSync(at(`${RUN}/lock`)), hex = n => n.toString(16).padStart(2, '0'); put('proc/locks', on ? `1: FLOCK  ADVISORY  WRITE 4711 ${hex(m.dev >> 8 & 0xfff)}:${hex(m.dev >>> 12 & 0xfff00 | m.dev & 0xff)}:${m.ino} 0 EOF\n` : ''); };
+  h.lock = on => { h.held = on; const m = statSync(at(`${RUN}/lock`)), hex = n => n.toString(16).padStart(2, '0'); put('proc/locks', on ? `1: FLOCK  ADVISORY  WRITE 4711 ${hex(m.dev >> 8 & 0xfff)}:${hex(m.dev >>> 12 & 0xfff00 | m.dev & 0xff)}:${m.ino} 0 EOF\n` : ''); };
   h.say = (t, l = 'info') => appendFileSync(LOG, `2026-12-24T00:00:00Z [${l}] ${t}\n`); h.last = { reason: 'stop-requested', clean: true, recovered: false, ended_at: now() - 9000 }; h.rest = 'idle';
   h.pace = 250; // how long a step of the controller takes
   h.ctl = {
@@ -82,11 +82,16 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
       h.lock(true); await wait(h.pace); h.say('gpu: stopping the containers that share the card'); await wait(h.pace); put(`${RUN}/owner-approval.json`, { issued_at: now(), expires_at: now() + 36000, play_gpu: 'nvidia' }); put('var/run/gpu-holds/polyseat-play', ''); h.say('play-start: session launched (detached)');
       (async () => { await wait(h.pace); if (h.dies) { for (const t of h.dies) h.say(t, 'error'); return h.down(h.wreck); } h.say('service started and healthy'); await wait(h.pace); h.up(); h.say('polyseatd: up at'); if (h.auto !== false) h.seatUp('seat1'); })(); return [0, 'launched\n'];
     },
-    async 'play-stop'() { put(`${RUN}/play-end-reason`, 'stop-requested'); (async () => { await wait(h.pace); h.say('play phase: clean stop'); await wait(h.pace); h.say('play: LXC state of the session removed'); h.down(); })(); return [0, '']; },
+    /* One that is not up yet takes no plain stop. With --wait the controller asks again and again, until it is gone. */
+    async 'play-stop'(_, limit) {
+      const up = () => existsSync(at(`${RUN}/polyseatd-status.json`)); if (!up() && !limit) return [3, '2026-12-24T00:00:00Z [error] no polyseatd session is running\n'];
+      while (!up()) { if (!h.held) return [0, '']; put(`${RUN}/polyseatd-stop`, ''); await wait(100); }
+      put(`${RUN}/play-end-reason`, 'stop-requested'); const end = (async () => { await wait(h.pace); h.say('play phase: clean stop'); await wait(h.pace); h.say('play: LXC state of the session removed'); h.down(); })(); if (limit) await end; return [0, ''];
+    },
     async 'play-extend'(m) { const a = JSON.parse(readFileSync(at(`${RUN}/owner-approval.json`))); a.expires_at += m * 60; put(`${RUN}/owner-approval.json`, a); return [0, `fine\n${JSON.stringify({ ok: true, expires_at: a.expires_at })}\n`]; },
     async 'play-recover'() { h.rest = 'idle'; return [0, '']; },
   };
-  h.up = () => { settled(); put(`${RUN}/polyseatd-status.json`, { alive: true, gpu_mode: 'nvidia', expires_at: now() + 36000 }); h.running = true; };
+  h.up = () => { settled(); drop(`${RUN}/polyseatd-stop`); put(`${RUN}/polyseatd-status.json`, { alive: true, gpu_mode: 'nvidia', expires_at: now() + 36000 }); h.running = true; };
   h.down = (rest = 'idle') => { settled(); for (const s of Object.keys(h.seats)) { h.seats[s].state = 'stopped'; drop(`seatio/${s}.json`); drop(`${seatRoot(s)}/home/player/.local/share/polyseat/session.json`); } for (const f of ['polyseatd-status.json', 'owner-approval.json', 'play-end-reason', 'polyseatd-stop']) drop(`${RUN}/${f}`); drop('var/run/gpu-holds/polyseat-play'); h.running = false; h.open = null; h.rest = rest; h.last = { ...h.last, ended_at: now() }; h.lock(false); };
   /* A session somebody else started, for instance in Unraid's own page. */
   h.session = (more = {}) => { h.lock(true); put(`${RUN}/owner-approval.json`, { issued_at: now() - 6000, expires_at: now() + 20000, play_gpu: 'nvidia', ...more }); h.up(); };
