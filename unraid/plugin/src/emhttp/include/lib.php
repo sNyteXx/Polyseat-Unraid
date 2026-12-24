@@ -6,7 +6,7 @@ declare(strict_types=1);
  * No output and no side effects at include time. The WebUI never builds a shell command:
  * it calls polyseatctl through proc_open() with an argument array that must pass the
  * allowlist below, and every state-changing request needs a same-origin POST, a CSRF token
- * (fail-closed), a typed confirmation phrase where destructive, and the controller's own
+ * (fail-closed), an action-specific confirmation where destructive, and the controller's own
  * release gate. No listener is opened; pages are served by Unraid's authenticated emhttp.
  */
 
@@ -303,9 +303,11 @@ function psu_num_or_null($value, float $max = 1.0e15)
  * name, state, IPv4 addresses, CPU percent and memory, plus the two daemons' state and the workloads limits. Everything else
  * is dropped, and a name or state that is not well-formed drops its row.
  */
-function psu_incus_view(array $data): array
+function psu_incus_view(array $data, string $serverAddress = ''): array
 {
-    $rows = function ($list, bool $withAutostart): array {
+    // shortcut: prefer the server's IPv4 /24 for display, use interface metadata if multiple LANs need ranking.
+    $prefix = filter_var($serverAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? substr($serverAddress, 0, strrpos($serverAddress, '.') + 1) : '';
+    $rows = function ($list, bool $withAutostart) use ($prefix): array {
         $out = [];
         foreach (array_slice(is_array($list) ? $list : [], 0, 64) as $inst) {
             if (!is_array($inst) || !is_string($inst['name'] ?? null) || !is_string($inst['status'] ?? null)
@@ -313,13 +315,12 @@ function psu_incus_view(array $data): array
                 || preg_match('/^[A-Za-z]{1,16}$/D', $inst['status']) !== 1) {
                 continue;
             }
-            $ips = [];
-            foreach (array_slice(is_array($inst['ips'] ?? null) ? $inst['ips'] : [], 0, 8) as $ip) {
-                if (is_string($ip) && preg_match('/^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$/D', $ip) === 1) {
-                    $ips[] = $ip;
-                }
+            $local = $other = [];
+            foreach (array_slice(is_array($inst['ips'] ?? null) ? $inst['ips'] : [], 0, 32) as $ip) {
+                if (!is_string($ip) || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { continue; }
+                if (str_starts_with($ip, $prefix)) { $local[] = $ip; } else { $other[] = $ip; }
             }
-            $row = ['name' => $inst['name'], 'status' => $inst['status'], 'ips' => $ips,
+            $row = ['name' => $inst['name'], 'status' => $inst['status'], 'ips' => array_merge($local, $other),
                     'cpu_pct' => psu_num_or_null($inst['cpu_pct'] ?? null, 100000.0),
                     'mem_bytes' => psu_num_or_null($inst['mem_bytes'] ?? null), 'mem_max' => psu_num_or_null($inst['mem_max'] ?? null)];
             if ($withAutostart) {
@@ -419,7 +420,7 @@ function psu_detail(string $stderr): string
 
 /* --------------------------------------------------------- confirmations ---- */
 
-/** The phrase a human must type for a risky action. */
+/** Expected POST value after confirmation. The UI supplies it on click for stops. */
 function psu_confirm_phrase(string $action, string $subject = ''): string
 {
     switch ($action) {
@@ -527,7 +528,7 @@ function psu_handle(array $server, array $get, array $post): array
             $result = psu_run_ctl(['incus-overview'], 15);
             $data = psu_json_from($result);
             if ($data !== null) {
-                return $reply(200, ['ok' => true, 'data' => psu_incus_view($data), 'now' => time()]);
+                return $reply(200, ['ok' => true, 'data' => psu_incus_view($data, psu_str($server['SERVER_ADDR'] ?? '')), 'now' => time()]);
             }
             return $result['code'] === 2 ? $reply(200, ['ok' => true, 'data' => null, 'now' => time()])
                                          : $reply(502, ['ok' => false, 'error' => 'unavailable']);
@@ -595,7 +596,7 @@ function psu_handle(array $server, array $get, array $post): array
             $phrase = psu_confirm_phrase('workloads_stop');
             break;
         case 'workload_start': case 'workload_stop':
-            // One workload container (never a seat: those belong to polyseatd). Stop needs its exact name typed.
+            // One workload container (never a seat). The stop confirmation must match its exact name.
             $name = psu_str($post['name'] ?? '');
             if (preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D', $name) !== 1) {
                 return $reply(400, ['ok' => false, 'error' => 'params']);

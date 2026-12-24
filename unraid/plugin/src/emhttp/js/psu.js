@@ -130,8 +130,8 @@
     return resp.data ? 'running' : 'idle';
   };
 
-  PSU.playView = function (resp) {
-    var none = { text: 'No play session', cls: 'muted', url: '', seats: '-', remaining: '-', note: '' };
+  PSU.playView = function (resp, compact) {
+    var none = { text: compact ? 'Idle' : 'No play session', cls: 'muted', url: '', seats: '-', remaining: '-', note: '' };
     if (!resp || !resp.ok) { return { text: 'Play status unavailable', cls: 'warn', url: '', seats: '-', remaining: '-', note: '' }; }
     var state = PSU.playState(resp);
     if (state === 'needs-recovery') {
@@ -144,16 +144,12 @@
       none.note = le && le.reason ? PSU.endText(le.reason) + (le.recovered ? ' (wiederhergestellt)' : '') : '';
       return none;
     }
-    var seats = '-';
-    if (Array.isArray(d.seats)) {
-      seats = d.seats.length
-        ? d.seats.length + ': ' + d.seats.map(function (s) { return s.name + ' (' + s.status + ')'; }).join(', ')
-        : 'none yet';
-    }
+    var seats = Array.isArray(d.seats) ? runningCount(d.seats) : '-';
     var now = typeof resp.now === 'number' ? resp.now : Math.floor(Date.now() / 1000);
     var left = typeof d.expires_at === 'number' ? PSU.fmtDuration(d.expires_at - now) : '-';
     if (!d.alive) { return { text: 'Polyseat is down', cls: 'crit', url: '', seats: seats, remaining: left, note: '' }; }
-    return { text: d.gpu_mode === 'intel' ? 'Intel iGPU debug running' : 'Play session running', cls: 'ok', url: PSU.playUrl(d.url), seats: seats, remaining: left, note: '' };
+    var label = compact ? 'Running' : 'Play session running';
+    return { text: d.gpu_mode === 'intel' ? 'Intel iGPU debug running' : label, cls: 'ok', url: PSU.playUrl(d.url), seats: seats, remaining: left, note: '' };
   };
 
   /* Which Polyseat-card buttons may be pressed. Mirrors what the controller and lib.php enforce (they are the guards):
@@ -305,12 +301,16 @@
     return out;
   };
 
-  PSU.tileSummary = function (resp) {
-    var rows = PSU.incusRows(resp);
-    if (!resp || !resp.ok) { return 'Status unavailable'; }
-    if (!resp.data) { return 'Not in this build'; }
+  function runningCount(rows) {
+    if (!rows.length) { return 'none yet'; }
     var up = rows.filter(function (r) { return r.status === 'Running'; }).length;
     return up + ' of ' + rows.length + ' running';
+  }
+
+  PSU.tileSummary = function (resp) {
+    if (!resp || !resp.ok) { return 'Status unavailable'; }
+    if (!resp.data) { return 'Not in this build'; }
+    return runningCount(PSU.incusRows(resp));
   };
 
   /* metrics.persistent: where the plugin keeps data that outlives a session, with the room left there. Only well-formed rows. */
@@ -407,35 +407,41 @@
 
   /* ------------------------------------------------------- confirmation modal ---- */
 
-  var modal = null;
+  // A poll can replace the focused row button even while the dialog is open.
+  function restoreRowFocus(previous) {
+    if (previous && previous.id && !previous.isConnected) {
+      var replacement = document.getElementById(previous.id);
+      if (replacement) { replacement.focus({ preventScroll: true }); }
+    }
+  }
+
   PSU.confirm = function (opts) {
     return new Promise(function (resolve) {
-      if (!modal) {
-        modal = h('div', { class: 'psu-modal-backdrop', hidden: '' });
-        document.body.appendChild(modal);
-      }
-      var need = opts.phrase || '';
-      var input = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Confirmation text' });
+      var trigger = document.activeElement;
+      var input = opts.phrase ? h('input', { type: 'text', class: 'psu-input', autocomplete: 'off', spellcheck: 'false',
+                                             'aria-label': 'Confirmation text', 'aria-describedby': 'psu-prompt' }) : null;
       var ok = h('button', { type: 'button', class: 'psu-btn ' + (opts.danger ? 'danger' : 'primary'), text: opts.button || 'Confirm' });
       var cancel = h('button', { type: 'button', class: 'psu-btn', text: 'Cancel' });
-      ok.disabled = need !== '';
-      var box = h('div', { class: 'psu psu-modal', role: 'dialog', 'aria-modal': 'true' }, [
-        h('h3', { text: opts.title }),
-        h('div', { text: opts.body }),
-        need ? h('div', { class: 'psu-muted', text: 'Type ' + need + ' to confirm.' }) : null,
-        need ? input : null,
+      var box = h('dialog', { class: 'psu psu-modal', 'aria-labelledby': 'psu-title', 'aria-describedby': 'psu-description' }, [
+        h('h3', { id: 'psu-title', text: opts.title }),
+        h('div', { id: 'psu-description', text: opts.body }),
+        input ? h('div', { id: 'psu-prompt', text: 'Type ' + opts.phrase + ' to confirm.' }) : null,
+        input,
         h('div', { class: 'psu-actions' }, [cancel, ok])
       ]);
-      function close(value) { modal.hidden = true; modal.textContent = ''; document.removeEventListener('keydown', onKey); resolve(value); }
-      function onKey(e) { if (e.key === 'Escape') { close(null); } }
-      input.addEventListener('input', function () { ok.disabled = input.value !== need; });
-      cancel.addEventListener('click', function () { close(null); });
-      ok.addEventListener('click', function () { close(need ? input.value : 'confirmed'); });
-      modal.textContent = '';
-      modal.appendChild(box);
-      modal.hidden = false;
-      document.addEventListener('keydown', onKey);
-      (need ? input : ok).focus();
+      if (input) {
+        ok.disabled = true;
+        input.addEventListener('input', function () { ok.disabled = input.value !== opts.phrase; });
+      }
+      cancel.addEventListener('click', function () { box.close(); });
+      ok.addEventListener('click', function () { box.close('confirm'); });
+      box.addEventListener('close', function () {
+        box.remove();
+        restoreRowFocus(trigger);
+        resolve(box.returnValue === 'confirm' ? (input ? input.value : '') : null);
+      });
+      document.getElementById('psu-tool').appendChild(box);
+      box.showModal();
     });
   };
 
@@ -454,7 +460,7 @@
   }
 
   function paintPlay(scope, resp) {
-    var v = PSU.playView(resp);
+    var v = PSU.playView(resp, scope.id === 'psu-tool');
     var pills = scope.querySelectorAll('[data-bind="play-pill"]');
     for (var i = 0; i < pills.length; i++) { setPill(pills[i], v); }
     var urls = scope.querySelectorAll('[data-bind="play-url"]');
@@ -462,18 +468,11 @@
       urls[u].textContent = v.url || '-';
       if (v.url) { urls[u].setAttribute('href', v.url); } else { urls[u].removeAttribute('href'); }
     }
-    var chips = scope.querySelectorAll('[data-bind="play-seats"]');
-    var seatList = resp && resp.ok && resp.data && Array.isArray(resp.data.seats) ? resp.data.seats : null;
-    for (var c = 0; c < chips.length; c++) {
-      chips[c].textContent = '';
-      if (seatList && seatList.length) {
-        seatList.forEach(function (s) {
-          chips[c].appendChild(h('span', { class: 'psu-chip' }, [h('span', { class: 'psu-dot ' + PSU.incusStatusClass(s.status), 'aria-hidden': 'true' }), s.name + ' ' + s.status]));
-        });
-      } else { chips[c].textContent = seatList ? 'none yet' : '-'; }
-    }
+    var details = scope.querySelector('[data-bind="play-details"]');
+    if (details) { details.hidden = !(resp && resp.ok && resp.data); }
+    setText(scope, 'play-seats', v.seats);
     setText(scope, 'play-remaining', v.remaining);
-    setText(scope, 'play-note', v.note || '-');
+    setText(scope, 'play-note', v.note);
     setText(scope, 'play-text', v.text);
     var opens = scope.querySelectorAll('[data-bind="play-open"]');
     for (var j = 0; j < opens.length; j++) { opens[j].hidden = !v.url; }
@@ -500,27 +499,16 @@
     var pills = scope.querySelectorAll('[data-bind="workloads-pill"]');
     for (var i = 0; i < pills.length; i++) { setPill(pills[i], v); }
     setText(scope, 'workloads-note', v.note || (v.violations.length ? v.violations.join('; ') : ''));
-    var body = scope.querySelector('[data-bind="workloads-instances"]');
-    if (!body) { return; }
-    body.textContent = '';
-    if (!v.instances.length) {
-      body.appendChild(h('tr', {}, [h('td', { colspan: '3', class: 'psu-muted', text: v.state === 'stopped' ? 'Not running.' : 'No instances.' })]));
-    }
-    v.instances.forEach(function (inst) {
-      body.appendChild(h('tr', {}, [
-        h('td', { 'data-label': 'Instance', text: inst.name }),
-        h('td', { 'data-label': 'State', text: inst.status + (inst.autostart ? ' (autostart)' : '') }),
-        h('td', { 'data-label': 'Address', text: (inst.ips && inst.ips.length) ? inst.ips.join(', ') : '-' })
-      ]));
-    });
+    setText(scope, 'workloads-count', v.state ? runningCount(v.instances) : '-');
   }
 
   /* The Incus table of the page. pending (container name -> {action, from, since}) keeps a just-confirmed button off. */
   function paintIncus(scope, resp, status, pending, onAct) {
     var wl = resp && resp.ok && resp.data ? resp.data.workloads : null;
-    setText(scope, 'workloads-memory', wl ? (wl.memory_max_mb > 0 ? wl.memory_max_mb + ' MB' : 'unlimited') : '-');
+    setText(scope, 'workloads-memory', wl ? (wl.memory_max_mb > 0 ? PSU.fmtKb(wl.memory_max_mb * 1024) : 'unlimited') : '-');
     setText(scope, 'workloads-cpus', wl ? (wl.cpus || 'all') : '-');
     var all = PSU.incusRows(resp);
+    setText(scope, 'instance-count', all.length ? runningCount(all) : '');
     /* the Overview lists seats and containers, the Containers tab only the containers */
     [['incus-rows', all], ['container-rows', all.filter(function (r) { return r.kind === 'workload'; })]].forEach(function (pair) {
       var body = scope.querySelector('[data-bind="' + pair[0] + '"]');
@@ -529,40 +517,50 @@
   }
 
   function paintIncusRows(body, resp, status, pending, onAct, rows) {
+    var focused = document.activeElement;
+    var expanded = Array.from(body.querySelectorAll('details[open]'), function (d) { return d.dataset.instance; });
     body.textContent = '';
     if (!rows.length) {
       var text = !resp || !resp.ok ? 'Instance list unavailable.' : (!resp.data ? 'Not in this build.' : (body.getAttribute('data-bind') === 'container-rows' ? 'No workload containers yet.' : 'No seats or containers yet.'));
       body.appendChild(h('tr', {}, [h('td', { colspan: '9', class: 'psu-muted', text: text })]));
     }
     rows.forEach(function (r) {
+      var id = 'psu-' + body.dataset.bind + '-' + r.kind + '-' + r.name;
       var allowed = PSU.incusButtons(status, resp, r);
       var busy = pending && pending[r.name];
       var actions = [];
       if (r.kind === 'workload') {
-        var start = h('button', { type: 'button', class: 'psu-btn primary', 'data-do': 'container-start', 'data-name': r.name,
-                                  text: busy && busy.action === 'start' ? 'Starting\u2026' : 'Start' });
-        var stop = h('button', { type: 'button', class: 'psu-btn danger', 'data-do': 'container-stop', 'data-name': r.name,
-                                 text: busy && busy.action === 'stop' ? 'Stopping\u2026' : 'Stop' });
-        start.disabled = !allowed.start || !!busy;
-        stop.disabled = !allowed.stop || !!busy;
-        if (onAct) {
-          start.addEventListener('click', function () { onAct('start', r); });
-          stop.addEventListener('click', function () { onAct('stop', r); });
+        var action = r.status === 'Running' ? 'stop' : (r.status === 'Stopped' ? 'start' : '');
+        if (action) {
+          var label = busy ? PENDING_TEXT[action] : PENDING_LABEL[action];
+          var button = h('button', { type: 'button', id: id + '-' + action, class: 'psu-btn ' + (action === 'stop' ? 'danger' : 'primary'),
+                                     'data-do': 'container-' + action, 'data-name': r.name, text: label, 'aria-label': label + ' ' + r.name });
+          button.disabled = !allowed[action] || !!busy;
+          button.addEventListener('click', function () { onAct(action, r); });
+          actions.push(button);
         }
-        actions = [start, stop];
+      }
+      var address = r.ips[0] || '-';
+      if (r.ips.length > 1) {
+        address = h('details', { class: 'psu-ips', 'data-instance': id }, [
+          h('summary', { id: id + '-ips' }, [address, h('span', { class: 'psu-muted', text: ' +' + (r.ips.length - 1) })]),
+          h('div', { text: r.ips.slice(1).join('\n') })
+        ]);
+        address.open = expanded.includes(id);
       }
       body.appendChild(h('tr', {}, [
         h('td', { 'data-label': 'Name', class: 'psu-col-name' }, [h('strong', { text: r.name })]),
         h('td', { 'data-label': 'Type', text: r.type }),
         h('td', { 'data-label': 'Daemon', text: r.daemon }),
         h('td', { 'data-label': 'Status' }, [h('span', { class: 'psu-pill ' + r.cls, text: r.status })]),
-        h('td', { 'data-label': 'IPv4', text: r.ips.length ? r.ips.join(', ') : '-' }),
+        h('td', { 'data-label': 'IPv4' }, [address]),
         h('td', { 'data-label': 'CPU', text: r.cpu }),
         h('td', { 'data-label': 'RAM', text: r.ram }),
         h('td', { 'data-label': 'Autostart', text: r.autostart }),
         h('td', { class: 'psu-col-actions' }, [h('div', { class: 'psu-actions' }, actions)])
       ]));
     });
+    restoreRowFocus(focused);
   }
 
   /* The dashboard tile: a status dot, the name, the address and the memory in use, per instance. Read-only. */
@@ -694,16 +692,23 @@
     box.hidden = !text;
   }
 
+  PSU.confirmAction = function (verb, subject, label, opts) {
+    var phrase = PSU.confirmPhrase(verb, subject);
+    if (['stop', 'play_stop', 'workloads_stop', 'workload_stop'].includes(verb)) {
+      // The API still checks the exact stop target. Only an explicit click supplies its confirmation.
+      return PSU.confirm({ title: label + '?', body: opts.body, danger: true, button: verb === 'workloads_stop' ? 'Stop all' : 'Stop' })
+        .then(function (answer) { return answer === null ? null : phrase; });
+    }
+    if (!phrase && !opts.alwaysConfirm) { return Promise.resolve(''); }
+    return PSU.confirm({ title: label, body: opts.body, phrase: phrase, danger: !!opts.danger, button: label });
+  };
+
   function runAction(scope, label, action, fields, phraseSubject, opts) {
-    var phrase = PSU.confirmPhrase(opts.phraseAction || action, phraseSubject);
-    var go = phrase || opts.alwaysConfirm
-      ? PSU.confirm({ title: label, body: opts.body, phrase: phrase, danger: !!opts.danger, button: label })
-      : Promise.resolve('confirmed');
-    return go.then(function (typed) {
-      if (typed === null) { return; }
+    return PSU.confirmAction(opts.phraseAction || action, phraseSubject, label, opts).then(function (confirmation) {
+      if (confirmation === null) { return; }
       notify(scope, 'ok', label + '...');
       var f = Object.assign({}, fields);
-      if (phrase) { f.confirm = typed; }
+      if (confirmation) { f.confirm = confirmation; }
       /* the button is off from here on, before the request is even sent */
       if (opts.pending) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: true } })); }
       if (opts.onSend) { opts.onSend(); }
@@ -760,7 +765,7 @@
       var action = pending.start ? 'start' : pending.stop ? 'stop' : '';
       var phase = PSU.playPhase(lastPlay, action, phaseLog);
       each('[data-bind="phase"]', function (box) {
-        box.hidden = !phase;
+        box.hidden = !phase || (phase[0] === 5 && !!box.closest('#psu-p-overview'));
         if (!phase) { return; }
         var bar = box.querySelector('progress'), label = box.querySelector('span');
         var msg = (phase[0] > 0 ? phase[0] + '/5 · ' : '') + phase[1];
@@ -819,7 +824,7 @@
       paintIncus(scope, lastIncus, lastStatus, rowPending, onContainer);
     }
 
-    /* Start needs no phrase; Stop asks for the container's exact name. Seats have no buttons: polyseatd manages them. */
+    /* The dialog names the container. Seats are managed by polyseatd. */
     function onContainer(action, row) {
       if (rowPending[row.name]) { return; }
       var fields = { name: row.name };
@@ -830,7 +835,7 @@
           body: 'Start the container ' + row.name + '. It is checked against the Incus policy first.' });
       } else {
         runAction(scope, 'Stop ' + row.name, 'workload_stop', fields, row.name, { danger: true, onSend: mark.on, onFail: mark.off,
-          body: 'Stop the container ' + row.name + ' cleanly (up to 2 minutes). Its services are unavailable until it is started again.' });
+          body: 'Services in this container will be unavailable until you start it again. Shutdown can take up to 2 minutes.' });
       }
     }
 
@@ -873,6 +878,8 @@
           if (k === 'start' || k === 'stop') {
             var view = PSU.playButtonView(k, play[k], pending);
             b.disabled = view.disabled;
+            b.hidden = k === 'start' ? play.stop || play.recover || (!!pending.start && b.dataset.gpu === 'intel')
+                                     : !play.stop && !pending.stop;
             b.textContent = k === 'start' && b.dataset.gpu === 'intel' && !pending.start ? 'Intel iGPU debug' : view.text;
           } else {
             b.disabled = !play[k];
@@ -888,7 +895,10 @@
       each('[data-do="play-recover"]', function (rec) { rec.hidden = !play.recover; });
       var wl = PSU.workloadsButtons(lastStatus, lastWorkloads);
       Object.keys(wl).forEach(function (k) {
-        each('[data-do="workloads-' + k + '"]', function (b) { b.disabled = !wl[k]; });
+        each('[data-do="workloads-' + k + '"]', function (b) {
+          b.disabled = !wl[k];
+          b.hidden = k === 'start' ? wl.stop : !wl.stop;
+        });
       });
     }
 
@@ -956,7 +966,7 @@
     on('[data-do="play-stop"]', function () {
       if (pending.stop) { return; }
       runAction(scope, 'Stop play session', 'play_stop', {}, '', { danger: true, pending: 'stop',
-        body: 'End the play session: players are disconnected, seats stop in order, Incus records a clean stop and the host is restored.' });
+        body: 'All players will be disconnected and the seats will shut down. Workload containers keep running.' });
     });
     on('[data-do="play-recover"]', function () {
       runAction(scope, 'Wiederherstellen', 'play_recover', {}, '', { danger: true,
@@ -970,9 +980,8 @@
         body: 'Start the permanent workloads daemon. Its containers that are set to autostart start with it; nothing else changes.' });
     });
     on('[data-do="workloads-stop"]', function () {
-      runAction(scope, 'Stop workloads', 'workloads_stop', {}, '', { danger: true,
-        body: 'Stop the workloads daemon: every container is shut down cleanly (up to 2 minutes each), then Incus stops. ' +
-          'The services in those containers are unavailable until the daemon is started again.' });
+      runAction(scope, 'Stop all workloads', 'workloads_stop', {}, '', { danger: true,
+        body: 'This shuts down every workload container and the daemon. Services will go offline. Allow up to 2 minutes per container.' });
     });
     var rb = scope.querySelector('[data-do="rollback"]');
     if (rb) { rb.addEventListener('click', function () { runAction(scope, 'Roll back', 'rollback', {}, '', { danger: true, body: 'Return to the previous runtime bundle.' }); }); }

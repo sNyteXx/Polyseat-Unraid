@@ -10,7 +10,7 @@ Cond="is_executable('/usr/local/emhttp/plugins/polyseat-unraid/scripts/polyseatc
 <?PHP
 /* The Incus page, one tabbed surface: Overview (play session, workloads, GPU, all instances), Seats (polyseatd's own interface,
  * embedded through the same-origin proxy include/polyseatd.php), Containers, Runtime & updates, Logs & diagnostics.
- * State-changing buttons call include/api.php, which needs a same-origin POST, a CSRF token, a typed confirmation and an open
+ * State-changing buttons call include/api.php, which needs a same-origin POST, a CSRF token, confirmation for risky actions and an open
  * release gate. See docs/plugin-lifecycle.md and docs/plugin-owner-mode.md. */
 require_once '/usr/local/emhttp/plugins/polyseat-unraid/include/lib.php';
 $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 'seats' => '/plugins/polyseat-unraid/include/polyseatd.php?p=%2F'];
@@ -33,7 +33,7 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
   <div role="tabpanel" id="psu-p-overview" class="psu-panel">
    <div class="psu-cards">
     <section class="psu-card" data-bind="play-card">
-     <header class="psu-card-head"><h3>Play session</h3><span class="psu-pill muted" data-bind="play-pill">...</span>
+     <header class="psu-card-head"><h3><i class="fa fa-gamepad" aria-hidden="true"></i>Play session</h3><span class="psu-pill muted" data-bind="play-pill">...</span>
       <details class="psu-help"><summary aria-label="About play sessions">?</summary>
        <p>Start verifies and stages the runtime, seat image and daemon from the flash drive and starts a session that ends by itself
         after the configured length (Settings, Play). Seats, pairing and streaming are managed in Polyseat's interface on the Seats tab.
@@ -44,59 +44,59 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
       <span role="status" aria-live="polite"></span>
       <progress max="5" aria-label="Play und Seat-Start"></progress>
      </div>
-     <dl class="psu-kv">
-      <dt>Address</dt><dd><a data-bind="play-url" target="_blank" rel="noopener noreferrer">-</a></dd>
-      <dt>Seats</dt><dd><span class="psu-chips" data-bind="play-seats">-</span></dd>
+     <dl class="psu-kv" data-bind="play-details">
       <dt>Time left</dt><dd data-bind="play-remaining">-</dd>
-      <dt>Last session</dt><dd data-bind="play-note">-</dd>
+      <dt>Seats</dt><dd data-bind="play-seats">-</dd>
+      <dt>Address</dt><dd><a data-bind="play-url" target="_blank" rel="noopener noreferrer">-</a></dd>
      </dl>
+     <p class="psu-muted" data-bind="play-note"></p>
      <div class="psu-actions psu-card-actions">
+      <a href="#seats" data-goto="seats" data-bind="play-open" hidden>Manage seats &amp; pairing <i class="fa fa-angle-right" aria-hidden="true"></i></a>
       <button type="button" class="psu-btn primary" data-do="play-start" disabled>Start</button>
       <button type="button" class="psu-btn" data-do="play-start" data-gpu="intel" disabled>Intel iGPU debug</button>
-      <button type="button" class="psu-btn danger" data-do="play-stop" disabled>Stop</button>
+      <button type="button" class="psu-btn danger" data-do="play-stop" aria-label="Stop play session" disabled>Stop</button>
       <button type="button" class="psu-btn danger" data-do="play-recover" hidden disabled>Wiederherstellen</button>
-      <a class="psu-btn" href="#seats" data-goto="seats" data-bind="play-open" hidden>Manage seats &amp; pairing</a>
      </div>
     </section>
 
     <section class="psu-card" data-bind="workloads-card">
-     <header class="psu-card-head"><h3>Workloads</h3><span class="psu-pill muted" data-bind="workloads-pill">...</span>
+     <header class="psu-card-head"><h3><i class="fa fa-cubes" aria-hidden="true"></i>Workloads</h3><span class="psu-pill muted" data-bind="workloads-pill">...</span>
       <details class="psu-help"><summary aria-label="About workloads">?</summary>
        <p>The permanent Incus for your own containers, separate from play sessions. It starts at array start when enabled in
         Settings, Workloads, and stops cleanly (every container, up to 2 minutes each) before the array stops. Containers are
         created with the incus client, see docs/workloads.md.</p></details></header>
-     <p class="psu-lead">Manage persistent Incus containers.</p>
      <dl class="psu-kv">
+      <dt>Containers</dt><dd data-bind="workloads-count">-</dd>
       <dt>Memory limit</dt><dd data-bind="workloads-memory">-</dd>
       <dt>CPUs</dt><dd data-bind="workloads-cpus">-</dd>
      </dl>
      <p class="psu-muted" data-bind="workloads-note"></p>
      <div class="psu-actions psu-card-actions">
+      <a href="#containers" data-goto="containers">Manage containers <i class="fa fa-angle-right" aria-hidden="true"></i></a>
       <button type="button" class="psu-btn primary" data-do="workloads-start" disabled>Start</button>
-      <button type="button" class="psu-btn danger" data-do="workloads-stop" disabled>Stop</button>
-      <a class="psu-btn" href="#containers" data-goto="containers">Open Containers tab</a>
+      <button type="button" class="psu-btn danger" data-do="workloads-stop" aria-label="Stop all workloads" disabled>Stop all</button>
      </div>
     </section>
 
     <section class="psu-card" data-bind="gpu-card">
-     <header class="psu-card-head"><h3>Gaming GPU</h3><span class="psu-pill muted" data-bind="gpu-pill">...</span>
+     <header class="psu-card-head"><h3><i class="fa fa-microchip" aria-hidden="true"></i>Gaming GPU</h3><span class="psu-pill muted" data-bind="gpu-pill">...</span>
       <details class="psu-help"><summary aria-label="About the gaming GPU">?</summary>
        <p>Regular play reserves this card. A VM that owns it takes priority. Intel iGPU debug leaves the gaming GPU
         available to local AI.</p></details></header>
-     <p class="psu-lead">Driver and reservations for the gaming GPU.</p>
      <dl class="psu-kv">
-      <dt>Card</dt><dd><code data-bind="gpu-pci">-</code></dd>
       <dt>Driver</dt><dd data-bind="gpu-driver">-</dd>
-      <dt>Holds</dt><dd><span class="psu-chips" data-bind="gpu-holds">-</span></dd>
+      <dt>PCI address</dt><dd><code data-bind="gpu-pci">-</code></dd>
+      <dt>Reserved by</dt><dd><span class="psu-chips" data-bind="gpu-holds">-</span></dd>
      </dl>
     </section>
    </div>
 
    <section class="psu-card psu-wide" data-bind="incus-card">
-    <header class="psu-card-head"><h3>Instances</h3>
+    <header class="psu-card-head"><h3><i class="fa fa-server" aria-hidden="true"></i>Instances</h3>
+     <span class="psu-muted" data-bind="instance-count"></span>
      <details class="psu-help"><summary aria-label="About the instance list">?</summary>
       <p>Seats come from the play daemon and are started and stopped by Polyseat (Seats tab), not here. Workload containers are
-       started and stopped one by one: Stop asks for the container's name. Both need the workloads daemon to be running.
+       started and stopped individually while the workloads daemon is running. Check the container name in the confirmation dialog.
        CPU is the share of one CPU over half a second; RAM is read from the container's cgroup.</p></details></header>
     <div class="psu-table-wrap">
      <table class="psu-table psu-incus-table">
@@ -151,8 +151,7 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
      </table>
     </div>
     <p class="psu-muted" data-bind="workloads-note"></p>
-    <p class="psu-muted">Containers are started and stopped one by one; Stop asks for the container's name. Create them with the incus
-     client, see docs/workloads.md.</p>
+    <p class="psu-muted">Use the Incus client to create containers. See docs/workloads.md.</p>
    </section>
   </div>
 

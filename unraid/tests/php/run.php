@@ -506,6 +506,15 @@ t('the settings page has a Workloads tab', function () {
     ok(strpos($html, 'placeholder="e.g. ubuntudev"') !== false);
 });
 
+t('the Incus view prefers the LAN address even after many bridge addresses', function () {
+    $bridges = array_map(fn($i) => "172.$i.0.1", range(17, 29));
+    $ips = array_merge($bridges, ['999.0.0.1', '192.168.178.144', '<script>']);
+    $data = ['workloads' => ['instances' => [['name' => 'dev', 'status' => 'Running', 'ips' => $ips]]]];
+    $view = fn($host) => psu_incus_view($data, $host)['workloads']['instances'][0]['ips'];
+    eq($view('192.168.178.24'), array_merge(['192.168.178.144'], $bridges));
+    eq($view('::1'), array_merge($bridges, ['192.168.178.144']));
+});
+
 t('the Incus view is read-only and reduced to validated fields', function () {
     $get = fn() => psu_handle(['REQUEST_METHOD' => 'GET'], ['action' => 'incus'], []);
     stub_reset(['gate' => 'closed', 'incus' => 'up']);

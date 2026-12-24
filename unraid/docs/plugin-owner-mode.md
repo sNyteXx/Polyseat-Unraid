@@ -16,7 +16,7 @@ variable) keeps `"signed"`: nothing in this document applies to it, and the sign
 | Install | The `.plg` (packaging is not part of this change) puts the controller, WebUI and the files below on the flash. It must **not** call `activate --approve` any more: in owner mode that needs the host-local approval that only `play-start` writes. `recover --approve` and `uninstall --approve` stay possible (emergency teardown). |
 | Start | WebUI → Polyseat card → **Start** (or `polyseatctl play-start` as root). See the sequence below. It returns as soon as polyseatd-play is launched. |
 | During | The card shows address, seats and the time left. Polyseat's own page (opened from the card) manages seats and pairing. |
-| Stop | Card → **Stop** (typed confirmation `STOP`), or `polyseatctl play-stop`. Seats stop in upstream's order, Incus gets its clean-stop record, the host is restored. The session also ends by itself when `PLAY_SESSION_HOURS` are over. |
+| Stop | Card → **Stop** → confirm **Stop**, or `polyseatctl play-stop`. Seats stop in upstream's order, Incus gets its clean-stop record, the host is restored. The session also ends by itself when `PLAY_SESSION_HOURS` are over. |
 | Array stop / shutdown | `event/stopping_svcs` asks a running session to stop and waits up to 5 minutes for it before Unraid unmounts the pools (`play-stop --wait 300`). Only then the emergency stop runs (`stop --emergency`). |
 | Legacy `stop` | The plain service `stop` (an old button, an older caller) is **not** the hard stop in an owner build while a session runs: it first does `play-stop --wait 300` (see *The legacy stop*), and falls back to the emergency path only when the session does not end in that time. A signed build, and `stop --emergency`, keep the emergency path alone. |
 | Plugin update | The `.plg`'s pre-flight refuses an install or upgrade while a play session runs or is starting/stopping (`play-status`: `running` or `busy`): *"Polyseat: stop the play session first (Incus tab)"* (since 2026.11.02.4). A running workloads daemon does not block it (see [workloads.md](workloads.md), *Plugin upgrades*). |
@@ -214,15 +214,15 @@ owner's dev box is an Incus container and so does not appear under VMs. Tools �
 Polyseat stays where it was. The page is one tabbed surface; the selected tab is kept in the URL hash (`/Incus#seats`; the old `#sessions` still opens Seats):
 
 1. **Overview**: a responsive card grid. The **Play session card** (state `running`, `idle`, `busy` or `needs-recovery` from
-   `play-status`, address as a link, seats as chips, time left, how the last session ended; **Start**, **Stop**, **Wiederherstellen**
+   `play-status`, address as a link, running seat count, time left, how the last session ended; **Start**, **Stop**, **Wiederherstellen**
    (only when recovery is needed) and **Manage seats & pairing** (only while it is up)); the **Workloads card** (state, the
-   `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` limits, **Start** and **Stop** behind the typed phrase `STOP WORKLOADS`); the **GPU card**
+   container count, `WORKLOADS_MEMORY_MB` / `WORKLOADS_CPUS` limits, **Start** or **Stop all**); the **GPU card**
    (read-only: the kernel driver bound to `0000:01:00.0` read from sysfs, and the hold files in `/var/run/gpu-holds` such as
-   `polyseat-play` or `vm-<name>`; API action `gpu`, no Docker calls). Each card has one line of description; the long help is behind
+   `polyseat-play` or `vm-<name>`; API action `gpu`, no Docker calls). Help is behind
    a small "?". Below them the instances table (see below).
 2. **Seats**: polyseatd's own web interface, embedded in an iframe through the same-origin proxy (next section), with a slim bar for
    the play state and Start/Stop. While no session runs it shows an empty state with Start; the frame loads on first use during a session and stays loaded until the session ends.
-3. **Containers**: the workload containers with per-container Start/Stop (typed name) and the workloads daemon's controls.
+3. **Containers**: the workload containers with per-container Start/Stop and the workloads daemon's controls.
 4. **Runtime & updates**: Service, Resources, Isolation and the runtime bundles. 5. **Logs & diagnostics**.
 
 Tools -> Polyseat is a small page that links to the Incus tab; Settings -> Polyseat stays where it was. The Dashboard tile also links to
@@ -232,12 +232,14 @@ the Seats tab. Details of the Overview's instances table and the other behaviour
   workloads status): name, type (Seat / Container), daemon (Play / Workloads), status, IPv4, CPU %, RAM (used / limit) and autostart.
   It is filled from one read-only call (`incus-overview`, see [workloads.md](workloads.md)); CPU and RAM come from the cgroup files,
   so a value that cannot be read shows `-`. Seats have no buttons (polyseatd manages them; their addresses are not known to the
-  controller and show `-`). A container row has **Start** (a stopped container, no phrase) and **Stop** (a running one; the admin types
-  the container's exact name); both need the workloads daemon in state `running` and an owner build, go through the same
+  controller and show `-`). Expand an IPv4 address to see the others. Addresses in the server's IPv4 /24 come first.
+  A container row has **Start** when stopped and **Stop** when running. Both need the workloads daemon in state `running` and an owner build, go through the same
   same-origin POST, CSRF token and open gate as every action (API actions `workload_start`, `workload_stop`, argument = the name,
-  validated against the instance-name pattern; the server compares the typed text with the name), and are refused by the controller
+  validated against the instance-name pattern; the server compares the confirmation with the name), and are refused by the controller
   when the container is not listed or, for a start, when the policy is violated. A confirmed button stays off and reads *Starting…* /
   *Stopping…* until the container's status changes (at most 200 s);
+- Stop dialogs name the target. **Cancel** or Escape leaves it running. **Stop** or **Stop all** sends the action-specific
+  confirmation to the API. Recovery, restart and runtime changes still require typing the displayed phrase.
 - the legacy Service, Resources and Isolation cards (now on Runtime & updates).
 
 - In an owner build the service Start/Restart/Stop buttons are hidden (a note says where the controls are) and the gate pill says

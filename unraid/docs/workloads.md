@@ -49,8 +49,8 @@ the runtime slot it executes from (they take the workloads lock for the rest of 
 ## Lifecycle
 
 `polyseatctl workloads-start | workloads-stop [--wait SECONDS] | workloads-status` (root, owner mode, no token), and
-`workloads-recover --approve` on the console. The WebUI has the first three on the **Workloads** card of the **Incus** tab (stop behind the
-typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab of Settings.
+`workloads-recover --approve` on the console. The **Workloads** card on the **Incus** tab shows status and offers **Start** or
+**Stop all**. Confirming **Stop all** shuts down every workload container and the daemon. Settings are in the **Workloads** tab of Settings.
 
 **One container** (`workloads-instance-start NAME`, `workloads-instance-stop NAME`; root, owner mode, no token; the **Start** and
 **Stop** buttons of a container's row in the Incus table): `NAME` must match the instance-name pattern and be listed in
@@ -58,7 +58,7 @@ typed phrase `STOP WORKLOADS`) and the settings in the **Workloads** tab of Sett
 controller refuses before it touches Incus. A start is also refused while `wl_policy_check` reports a violation of that instance or a
 global one (or cannot evaluate the policy); a stop is not (stopping is always allowed). Start is `incus start NAME` (limit 60 s), stop
 is `incus stop NAME --timeout 120` (limit 150 s, the same clean stop the daemon's own stop sequence uses; it never forces). Both are
-logged to the controller log. The WebUI asks for the container's exact name before a stop and for nothing before a start. Play seats
+logged to the controller log. The WebUI names the container in the confirmation dialog for both actions. Play seats
 have no such verb: polyseatd starts and stops them.
 
 `incus-overview` (read-only, root, owner mode, no token) prints the one JSON object the Incus table and the Dashboard tile show: the play

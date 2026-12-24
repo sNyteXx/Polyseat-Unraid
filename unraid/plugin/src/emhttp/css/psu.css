@@ -36,6 +36,7 @@
 .psu code { font-family: var(--font-bitstream, ui-monospace, monospace); font-size: 0.92em; word-break: break-all; }
 .psu .psu-muted { color: var(--psu-muted); }
 .psu .psu-hidden { display: none; }
+.psu button.psu-btn, .psu button.psu-tab { letter-spacing: normal; text-transform: none; height: auto; }
 
 /* ---------- surfaces ---------- */
 .psu .psu-card {
@@ -90,10 +91,12 @@
   background: var(--psu-card); color: var(--psu-fg); line-height: 1.3;
 }
 .psu button.psu-btn[hidden] { display: none; }
-.psu button.psu-btn:hover:not(:disabled) { border-color: var(--psu-accent); }
+.psu button.psu-btn:hover:not(:disabled) { border-color: var(--psu-accent); color: var(--psu-fg); background: var(--psu-card); }
 .psu button.psu-btn:focus-visible, .psu .psu-tab:focus-visible, .psu .psu-input:focus-visible { outline: 2px solid var(--psu-accent); outline-offset: 2px; }
-.psu button.psu-btn.primary { background: var(--psu-accent); border-color: var(--psu-accent); color: #1d1b1b; font-weight: 600; }
-.psu button.psu-btn.danger { border-color: var(--psu-crit); color: var(--psu-crit-text); }
+.psu button.psu-btn.primary, .psu button.psu-btn.primary:hover:not(:disabled) { background: var(--psu-accent); border-color: var(--psu-accent); color: #1d1b1b; font-weight: 600; }
+.psu button.psu-btn.primary:hover:not(:disabled) { filter: brightness(1.1); }
+.psu button.psu-btn.danger { border-color: color-mix(in srgb, currentColor 45%, transparent); color: var(--psu-crit-text); background: transparent; }
+.psu button.psu-btn.danger:hover:not(:disabled), .psu-modal button.psu-btn.danger:enabled { color: white; border-color: #c53732; background: #c53732; }
 .psu button.psu-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 /* a link that looks like a button (Open Polyseat) */
 .psu a.psu-btn {
@@ -127,6 +130,8 @@
   appearance: none; font: inherit; background: none; color: var(--psu-muted); cursor: pointer; margin: 0;
   border: 0; border-bottom: 3px solid transparent; padding: 9px 16px; white-space: nowrap; width: auto;
 }
+.psu button.psu-tab { border-radius: 0; min-width: 0; flex: none; }
+.psu button.psu-tab:hover { background: var(--psu-card); color: var(--psu-fg); }
 .psu .psu-tab[aria-selected="true"] { color: var(--psu-fg); border-bottom-color: var(--psu-accent); font-weight: 600; }
 .psu .psu-panel[hidden] { display: none; }
 
@@ -145,15 +150,16 @@
 .psu pre.psu-log .l-warn { color: var(--psu-warn-text); }
 
 /* ---------- modal confirmation ---------- */
-.psu-modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 10000; padding: 16px; }
-.psu-modal-backdrop[hidden] { display: none; }
-.psu-modal {
-  --psu-fg: var(--text-color, #ddd); max-width: 520px; width: 100%; border-radius: 10px; padding: 18px 20px;
-  background: var(--background-color, #1d1b1b); color: var(--text-color, #ddd); border: 1px solid var(--border-color, #555);
+.psu-modal::backdrop { background: rgba(0, 0, 0, 0.62); }
+dialog.psu-modal {
+  width: min(440px, 100% - 32px); padding: 22px; border-radius: 12px; border: 1px solid var(--psu-border);
+  background: var(--mild-background-color, #262626); box-shadow: 0 18px 70px #0005;
+  font-size: 1.4rem; line-height: 1.55; text-align: left; overflow-wrap: anywhere;
 }
-.psu-modal h3 { margin: 0 0 8px; }
-.psu-modal input { width: 100%; margin: 10px 0 14px; padding: 8px 10px; font: inherit; }
-.psu-modal .psu-actions { justify-content: flex-end; }
+.psu-modal h3 { margin: 0 0 8px; font-size: 1.8rem; }
+.psu-modal #psu-prompt { margin: 14px 0 6px; font-weight: 600; }
+.psu-modal .psu-actions { justify-content: flex-end; margin-top: 22px; gap: 12px; }
+.psu.psu-modal .psu-actions button.psu-btn { flex: 0 1 auto; min-width: 88px; white-space: normal; }
 
 /* ---------- dashboard tile (container queries, no viewport assumptions) ---------- */
 .psu-tile { container-type: inline-size; container-name: psutile; }
@@ -207,7 +213,6 @@
 .psu .psu-card-head > h3 { font-size: 1.5rem; margin: 0; margin-right: auto; }
 .psu .psu-card-head > .psu-spacer { flex: 1 1 auto; }
 .psu .psu-card > h3 { margin-bottom: 8px; }
-.psu .psu-lead { margin: 0 0 10px; color: var(--psu-muted); }
 .psu .psu-card-actions { margin-top: 14px; }
 .psu .psu-card p.psu-muted { margin: 10px 0 0; }
 .psu .psu-card p.psu-muted:empty { display: none; }
@@ -218,8 +223,38 @@
 .psu .psu-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .psu .psu-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; border-radius: 999px; line-height: 1.8;
-  border: 1px solid var(--psu-border); background: var(--background-color, transparent); font-size: 1.2rem; white-space: nowrap;
+  border: 1px solid var(--psu-border); background: var(--background-color, transparent); font-size: 1.2rem; overflow-wrap: anywhere;
 }
+
+/* Incus overview */
+#psu-tool, .psu-modal {
+  --psu-fg: var(--gray-100, #f2f2f2);
+  --psu-muted: color-mix(in srgb, var(--psu-fg) 68%, var(--background-color, #222));
+  --psu-gap: 16px; --psu-ok-text: #72d6a0; --psu-crit-text: #ff9188; --psu-link: #ffac68;
+  font-size: 1.4rem; font-variant-numeric: tabular-nums;
+}
+#psu-tool.psu-light, .psu-light .psu-modal {
+  --psu-fg: var(--gray-900, #1d1b1b); --psu-ok-text: #14653b; --psu-crit-text: #b32925; --psu-link: #a74206;
+}
+#psu-tool .psu-pill {
+  padding: 3px 9px; border: 0; line-height: 1.45; font-size: 1.2rem;
+  background: color-mix(in srgb, currentColor 10%, transparent); white-space: normal;
+}
+#psu-tool .psu-pill::before { width: 7px; height: 7px; flex: none; }
+#psu-p-overview .psu-card { padding: 16px 18px; border-radius: 10px; }
+#psu-p-overview .psu-cards .psu-card:not([hidden]) { display: flex; flex-direction: column; }
+#psu-p-overview .psu-card-head { margin: 0 0 14px; }
+#psu-p-overview h3 { display: flex; align-items: center; gap: 10px; font-size: 1.65rem; }
+#psu-p-overview h3 i { color: var(--psu-accent); font-size: 1.8rem; }
+#psu-p-overview .psu-kv { padding: 0 0 15px; gap: 8px 18px; }
+#psu-p-overview .psu-kv dt { font-weight: 400; }
+#psu-p-overview .psu-kv dd { display: block; text-align: right; }
+#psu-p-overview .psu-card-actions { margin-top: auto; padding-top: 13px; border-top: 1px solid var(--psu-border); }
+#psu-p-overview .psu-card-actions a { margin-right: auto; font-weight: 600; text-decoration: none; }
+#psu-p-overview .psu-card-actions a:hover { text-decoration: underline; }
+#psu-p-overview .psu-card-actions i { margin-left: 4px; }
+#psu-p-overview .psu-card p.psu-muted { margin: 0 0 14px; }
+#psu-p-overview .psu-phase { margin: 0 0 14px; }
 
 /* long help sits behind a small "?" */
 .psu details.psu-help { position: static; }
@@ -243,6 +278,19 @@
 .psu table.psu-incus-table td.psu-col-actions { text-align: right; width: 1%; }
 .psu table.psu-incus-table td.psu-col-actions .psu-actions { justify-content: flex-end; }
 .psu table.psu-incus-table button.psu-btn { padding: 4px 12px; }
+.psu .psu-ips { display: inline-block; vertical-align: top; }
+.psu .psu-ips summary { cursor: pointer; color: var(--psu-link); white-space: nowrap; }
+.psu .psu-ips div { white-space: pre-line; max-height: 12em; overflow-y: auto; padding-top: 5px; }
+@media (min-width: 681px) and (max-width: 1090px) {
+  .psu table.psu-incus-table th, .psu table.psu-incus-table td { padding-inline: 5px; }
+  #psu-p-overview .psu-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); }
+}
+@media (min-width: 681px) {
+  .psu table.psu-incus-table th { font-size: 1.25rem; padding-block: 4px 10px; }
+  .psu table.psu-incus-table td { padding-block: 11px; }
+  .psu table.psu-incus-table tbody tr:last-child td { border-bottom: 0; }
+  .psu table.psu-incus-table tbody tr:hover { background: var(--hover-table-row-background-color); }
+}
 
 /* slim state bar above the embedded Seats and the Containers table */
 .psu .psu-slimbar {
@@ -266,10 +314,20 @@
 
 @media (max-width: 680px) {
   .psu .psu-cards { grid-template-columns: 1fr; }
+  #psu-tool .psu-tabs { flex-wrap: wrap; gap: 0; }
+  #psu-tool .psu-tab { flex: 1 0 auto; padding-inline: 6px; font-size: 1.3rem; }
+  #psu-p-overview .psu-card { padding: 14px; }
+  #psu-p-overview .psu-kv { column-gap: 8px; }
+  #psu-p-overview [data-bind="play-url"] { font-size: 1.3rem; }
+  #psu-p-overview .psu-actions button.psu-btn { flex: 0 1 auto; }
   .psu iframe.psu-seats-frame { height: 80vh; min-height: 420px; }
   .psu .psu-slimbar button.psu-btn { flex: 1 1 auto; }
-  .psu table.psu-incus-table td { white-space: normal; }
-  .psu table.psu-incus-table td.psu-col-actions { text-align: left; width: auto; }
+  .psu table.psu-incus-table td { white-space: normal; overflow-wrap: anywhere; height: auto; line-height: 1.35; }
+  .psu table.psu-incus-table td[data-label] { display: grid; grid-template-columns: 8rem 1fr; text-align: right; max-width: none; }
+  .psu table.psu-incus-table td[data-label]::before { content: attr(data-label); text-align: left; }
+  .psu table.psu-incus-table td:first-child { padding: 8px 12px; }
+  .psu table.psu-incus-table td.psu-col-actions { width: auto; }
+  .psu table.psu-incus-table .psu-pill { justify-self: end; }
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -279,7 +337,6 @@
   .psu .psu-bar > i { transition: none; }
 }
 
-.psu table.psu-incus-table td[data-label="IPv4"] { white-space: normal; max-width: 24em; }
 .psu .psu-card p { text-align: left; }
 .psu .psu-empty p { text-align: center; }
 

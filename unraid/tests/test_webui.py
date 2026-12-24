@@ -207,6 +207,25 @@ class JsTests(unittest.TestCase):
           console.log(JSON.stringify(Object.fromEntries(a.map(x => [x, PSU.confirmPhrase(x, {json.dumps(sha)})]))));""")
         self.assertEqual(out, php)
 
+    def test_stop_dialog_requires_a_click_and_supplies_the_exact_api_confirmation(self):
+        out = self.run_node(f"""
+          const PSU = require({json.dumps(str(JS))});
+          (async () => {{
+            const results = [];
+            for (const verb of ['stop', 'play_stop', 'workloads_stop', 'workload_stop', 'play_recover', 'rollback']) {{
+              const ask = () => PSU.confirmAction(verb, 'ubuntudev', 'Stop', {{}});
+              let dialog;
+              PSU.confirm = async opts => {{ dialog = opts; return null; }};
+              const cancelled = await ask();
+              PSU.confirm = async opts => opts.phrase || '';
+              results.push([cancelled, dialog.phrase || '', await ask()]);
+            }}
+            console.log(JSON.stringify(results));
+          }})();""")
+        self.assertEqual(out, [[None, "", "STOP"], [None, "", "STOP"], [None, "", "STOP WORKLOADS"],
+                               [None, "", "ubuntudev"], [None, "WIEDERHERSTELLEN", "WIEDERHERSTELLEN"],
+                               [None, "ROLLBACK", "ROLLBACK"]])
+
     def test_setting_validation_mirrors_schema(self):
         schema = json.loads((EMHTTP / "schema.json").read_text())
         out = self.run_node(f"""
@@ -252,7 +271,7 @@ class JsTests(unittest.TestCase):
         self.assertEqual(out["url"], ["https://192.168.178.24:47800", "", "", "", "", "", ""])
         self.assertEqual(out["dur"], ["ended", "ended", "under 1 min", "10 min", "3 h 2 min", "-"])
         self.assertEqual(out["up"], {"text": "Play session running", "cls": "ok", "url": "https://192.168.178.24:47800",
-                                     "seats": "2: seat1 (Running), seat2 (Stopped)", "remaining": "3 h 2 min", "note": ""})
+                                     "seats": "1 of 2 running", "remaining": "3 h 2 min", "note": ""})
         self.assertEqual((out["down"]["cls"], out["down"]["url"]), ("crit", ""))     # nothing to open while it is down
         self.assertEqual((out["none"]["text"], out["none"]["cls"]), ("No play session", "muted"))
         self.assertEqual((out["bad"]["cls"], out["nothing"]["cls"]), ("warn", "warn"))
