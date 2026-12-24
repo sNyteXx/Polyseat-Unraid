@@ -269,10 +269,15 @@ fn hello(app: &App, r: &Request, device: &str) -> Reply {
 fn next(app: &App, r: &Request, c: &Conn, who: &Who, device: &str) -> Reply {
     // One that is woken for every answer it gets wants to wait for longer.
     let wait = r.param("wait").and_then(|w| w.parse().ok());
+    let version = r.param("v").and_then(|v| v.parse().ok()).unwrap_or(1);
     // The key is asked for again and again, because this can take a quarter of an hour.
     let over = || !app.hub.pause(Duration::ZERO) || c.gone() || !access::still(app, who);
+    // Moonlight there streams to the same address.
+    if let Some(ip) = c.from() {
+        app.seats.remember(ip, device);
+    }
     let helpers = app.devices.helpers();
-    match helpers.next(device, wait.map(Duration::from_secs), over) {
+    match helpers.next(device, version, wait.map(Duration::from_secs), over) {
         Some(order) => Reply::json(200, &order),
         None => nothing(),
     }

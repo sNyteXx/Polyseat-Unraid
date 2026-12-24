@@ -47,7 +47,8 @@ pub struct SeatView {
     pub updates: i64,
     /// The entry Sunshine started, for as long as Polyseat's note about it is there. See `opened`.
     pub app: Option<AppView>,
-    pub stream: Option<StreamView>,
+    /// The devices that show it, by the board's ids, the first one first. An empty text is one the board does not know.
+    pub streams: Vec<String>,
     pub out: Option<OutView>,
     pub mem: Option<f64>,
     pub cores: Option<f64>,
@@ -63,19 +64,14 @@ pub struct SeatView {
 pub struct AppView {
     pub n: String,
     pub id: Option<u32>,
+    /// The device that opened it, which has set the size.
+    pub dev: String,
     /// 0: not known.
     pub since: i64,
     pub w: u32,
     pub h: u32,
     pub fps: u32,
     pub hdr: bool,
-}
-
-#[derive(Serialize, Clone, PartialEq, Default, Debug)]
-pub struct StreamView {
-    /// The board's id of the device the picture goes to. Empty: one it does not know.
-    pub dev: String,
-    pub client: String,
 }
 
 #[derive(Serialize, Clone, PartialEq, Default, Debug)]
@@ -148,8 +144,8 @@ pub struct Seats {
     all: Mutex<BTreeMap<String, Slot>>,
     /// One look at a time; the list stays readable meanwhile.
     looking: Mutex<()>,
-    /// Which device last streamed from an address. A picture that moved is told apart by this: Sunshine names the client
-    /// only when it starts an entry, not when another one takes it over.
+    /// Which device has which address. Sunshine's note has one name, that of whoever came last while nobody else was there.
+    /// Everybody who joined is told apart by this.
     from: Mutex<HashMap<IpAddr, String>>,
 }
 
@@ -206,7 +202,7 @@ impl Seats {
             let s = all.get(name)?;
             (s.view.clone(), s.shelf.clone(), s.near)
         };
-        if v.ready && v.stream.is_none() && v.app.is_none() {
+        if v.ready && v.app.is_none() {
             v.app = near.and_then(open).map(|id| listed(&shelf, id));
         }
         Some(v)
@@ -298,41 +294,34 @@ impl Seats {
         util::lock(&self.from).insert(peer, device.to_owned());
     }
 
-    /// Whether somebody streams from the seat right now, asked fresh, and from where.
-    pub fn watched(&self, name: &str) -> Result<Option<Option<IpAddr>>, String> {
-        self.open(name)?.stream().map_err(|e| e.to_string())
+    /// Who streams from the seat right now, asked fresh. None: nobody. An empty list: somebody, but nobody can tell who.
+    pub fn watched(&self, name: &str) -> Result<Option<Vec<IpAddr>>, String> {
+        self.open(name)?.streams().map_err(|e| e.to_string())
     }
 
-    /// The device a stream goes to: by address if that is known, otherwise by the name Sunshine wrote down.
-    fn device(
-        &self,
-        devices: &[Device],
-        peer: Option<IpAddr>,
-        session: Option<&Session>,
-    ) -> String {
-        let by_name = |name: &str| {
-            devices
-                .iter()
-                .find(|d| d.clients.iter().any(|c| c == name))
-                .map(|d| d.id.clone())
-        };
-        if let Some(ip) = peer {
-            let adb = |d: &&Device| matches!(&d.open, Open::Adb { addr, .. } if addr.split(':').next() == Some(&ip.to_string()));
-            if let Some(d) = devices.iter().find(adb) {
-                return d.id.clone();
-            }
-            if let Some(id) = util::lock(&self.from)
-                .get(&ip)
-                .filter(|id| devices.iter().any(|d| d.id == **id))
-            {
-                return id.clone();
-            }
-            // Started by one machine, watched from another, and neither is known.
-            if session.is_some_and(|s| s.peer.is_some_and(|p| p != ip)) {
-                return String::new();
-            }
+    /// The device with this address, if the board has ever met it there.
+    pub fn at(&self, devices: &[Device], ip: IpAddr) -> Option<String> {
+        let text = ip.to_string();
+        let adb = |d: &&Device| matches!(&d.open, Open::Adb { addr, .. } if addr.split(':').next() == Some(&text));
+        if let Some(d) = devices.iter().find(adb) {
+            return Some(d.id.clone());
         }
-        session.and_then(|s| by_name(&s.client)).unwrap_or_default()
+        let known = util::lock(&self.from).get(&ip).cloned();
+        known.filter(|id| devices.iter().any(|d| d.id == *id))
+    }
+
+    /// The devices the streams go to. Whoever has no known address may be the one that Sunshine has written down.
+    fn who(&self, devices: &[Device], peers: &[IpAddr], noted: Option<&Device>) -> Vec<String> {
+        let mut who: Vec<_> = peers.iter().map(|ip| self.at(devices, *ip)).collect();
+        if who.is_empty() {
+            who.push(None);
+        }
+        if let Some(d) = noted.filter(|d| !who.iter().flatten().any(|id| *id == d.id))
+            && let Some(place) = who.iter_mut().find(|w| w.is_none())
+        {
+            *place = Some(d.id.clone());
+        }
+        who.into_iter().map(Option::unwrap_or_default).collect()
     }
 
     /// Looks at everything once. `api` is polyseatd's answer while a session runs. Returns the sizes devices asked for.
@@ -368,7 +357,7 @@ impl Seats {
                 }
             }
             if api.is_some() && slot.view.state == "running" {
-                match self.inside(&mut slot, devices, was.game.as_ref()) {
+                match self.inside(&mut slot, devices, &was) {
                     Ok(wish) => {
                         slot.trouble.clear();
                         wishes.extend(wish);
@@ -396,7 +385,7 @@ impl Seats {
         &self,
         slot: &mut Slot,
         devices: &[Device],
-        was: Option<&GameView>,
+        was: &SeatView,
     ) -> io::Result<Option<Wish>> {
         let group = host::seat_group(&self.paths, &slot.view.n);
         slot.view.mem = host::group_memory(&group).map(|b| tenth(b as f64 / GB));
@@ -411,6 +400,9 @@ impl Seats {
         };
         slot.run = Some(run.clone());
         let session = session(&run);
+        let noted = session
+            .as_ref()
+            .and_then(|s| devices.iter().find(|d| d.clients.contains(&s.client)));
         let v = &mut slot.view;
         v.app = session.as_ref().map(|s| AppView {
             id: slot
@@ -419,33 +411,27 @@ impl Seats {
                 .iter()
                 .find(|g| g.n == s.view.n)
                 .map(|g| g.id),
+            dev: noted.map(|d| d.id.clone()).unwrap_or_default(),
             ..s.view.clone()
         });
-        let mut wish = None;
-        if let Some(peer) = run.stream()? {
-            let dev = self.device(devices, peer, session.as_ref());
-            if let Some(s) = &session
-                && let (Some(ip), true) = (peer, util::now() - s.view.since < 60)
-                && s.peer == Some(ip)
-                && let Some(d) = devices.iter().find(|d| d.clients.contains(&s.client))
-            {
-                self.remember(ip, &d.id);
-                if s.view.w > 0 && s.view.h > 0 {
-                    // The output runs at twice the rate the client asked for; see polyseat-resize.
-                    let mode = format!("{}x{}@{}Hz", s.view.w, s.view.h, s.view.fps.max(30) * 2);
-                    wish = Some(Wish {
-                        device: d.id.clone(),
-                        mode,
-                    });
-                }
-            }
-            v.stream = Some(StreamView {
-                dev,
-                client: session
-                    .as_ref()
-                    .map(|s| s.client.clone())
-                    .unwrap_or_default(),
+        let wish = v
+            .app
+            .as_ref()
+            .filter(|a| !a.dev.is_empty() && a.w > 0 && a.h > 0)
+            .map(|a| Wish {
+                device: a.dev.clone(),
+                // The output runs at twice the rate the client asked for; see polyseat-resize.
+                mode: format!("{}x{}@{}Hz", a.w, a.h, a.fps.max(30) * 2),
             });
+        if let Some(peers) = run.streams()? {
+            // A stream that has just begun is that of whoever is in a note that has just been written.
+            if let ([ip], Some(d), Some(s)) = (&peers[..], noted, &session)
+                && was.streams.is_empty()
+                && util::now() - s.view.since < 60
+            {
+                self.remember(*ip, &d.id);
+            }
+            v.streams = self.who(devices, &peers, noted);
         }
         v.out = run.output()?.map(|o| OutView {
             w: o.width,
@@ -485,7 +471,7 @@ impl Seats {
             }
         });
         if let Some(game) = v.game.as_mut().filter(|g| g.g.is_none()) {
-            called(game, v.app.as_ref(), was);
+            called(game, v.app.as_ref(), was.game.as_ref());
         }
         Ok(wish)
     }
@@ -494,14 +480,14 @@ impl Seats {
 impl Slot {
     /// Follows polyseatd's clock for a seat nobody uses. It starts with the seat, or a minute after the last picture.
     fn rest(&mut self, was: &SeatView, limit: i64, now: i64) {
-        let idle = |v: &SeatView| v.ready && v.busy.is_empty() && v.stream.is_none();
+        let idle = |v: &SeatView| v.ready && v.busy.is_empty() && v.streams.is_empty();
         self.rests = if !idle(&self.view) || was.n.is_empty() {
             // The first look does not tell since when.
             None
         } else if idle(was) {
             self.rests
         } else {
-            Some(now + if was.stream.is_some() { 60 } else { 0 })
+            Some(now + if was.streams.is_empty() { 0 } else { 60 })
         };
         let steam = self.view.game.as_ref().is_some_and(|g| g.steam);
         // Still there after its time: something used Steam's library, and it counts anew.
@@ -546,7 +532,6 @@ fn say(before: &mut String, name: &str, text: &str) {
 struct Session {
     view: AppView,
     client: String,
-    peer: Option<IpAddr>,
 }
 
 /// A game that fits no entry by itself is the one Sunshine started, and has the name and the cover the owner gave that
@@ -622,6 +607,7 @@ fn parse_session(text: &str) -> Option<Session> {
     let view = AppView {
         n: cut(name),
         id: None,
+        dev: String::new(),
         since: j["started"]
             .as_str()
             .and_then(util::parse_time)
@@ -634,7 +620,6 @@ fn parse_session(text: &str) -> Option<Session> {
     Some(Session {
         view,
         client: cut(j["client"].as_str().unwrap_or("")),
-        peer: j["peer"].as_str().and_then(|p| p.parse().ok()),
     })
 }
 
@@ -790,25 +775,32 @@ mod tests {
             device("tab", "Tab", ""),
             device("pc", "PC", ""),
         ];
-        let ip = |t: &str| Some(t.parse::<IpAddr>().unwrap());
-        let started = parse_session(
-            r#"{"app":"X","client":"Tab","peer":"192.168.1.8","started":"2026-12-23T20:15:07Z"}"#,
-        )
-        .unwrap();
-        // The address of a device the board opens Moonlight on settles it.
-        assert_eq!(s.device(&devices, ip("192.168.1.9"), Some(&started)), "tv");
-        assert_eq!(s.device(&devices, ip("192.168.1.8"), Some(&started)), "tab");
-        // Taken over by a machine nobody has seen: better no name than the wrong one.
-        assert_eq!(s.device(&devices, ip("192.168.1.7"), Some(&started)), "");
-        s.remember("192.168.1.7".parse().unwrap(), "pc");
-        assert_eq!(s.device(&devices, ip("192.168.1.7"), Some(&started)), "pc");
+        let who = |last: &[&str], noted: Option<&str>| {
+            let ip = |n: &&str| format!("192.168.1.{n}").parse().unwrap();
+            let peers: Vec<IpAddr> = last.iter().map(ip).collect();
+            let noted = noted.and_then(|id| devices.iter().find(|d| d.id == id));
+            s.who(&devices, &peers, noted)
+        };
+        // The address of a device the board opens Moonlight on settles it, whatever Sunshine has written down.
+        assert_eq!(who(&["9"], Some("tab")), ["tv"]);
+        // Nobody else can be meant.
+        assert_eq!(who(&["8"], Some("tab")), ["tab"]);
         assert_eq!(
-            s.device(&devices[..2], ip("192.168.1.7"), Some(&started)),
-            "",
-            "a device that was removed"
+            who(&[], Some("tab")),
+            ["tab"],
+            "nobody can tell the address"
         );
-        assert_eq!(s.device(&devices, None, Some(&started)), "tab");
-        assert_eq!(s.device(&devices, None, None), "");
+        assert_eq!(who(&["8"], None), [""]);
+        assert_eq!(who(&[], None), [""]);
+        // Two of them, and the note is about one.
+        assert_eq!(who(&["9", "8"], Some("tab")), ["tv", "tab"]);
+        assert_eq!(who(&["9", "8"], Some("tv")), ["tv", ""]);
+        s.remember("192.168.1.7".parse().unwrap(), "pc");
+        assert_eq!(who(&["8", "7"], Some("tab")), ["tab", "pc"]);
+        assert_eq!(who(&["7", "8", "9"], Some("pc")), ["pc", "", "tv"]);
+        let ip = "192.168.1.7".parse().unwrap();
+        assert_eq!(s.at(&devices, ip).as_deref(), Some("pc"));
+        assert_eq!(s.at(&devices[..2], ip), None, "a device that was removed");
     }
 
     #[test]
@@ -873,7 +865,7 @@ mod tests {
         let view = |ready, stream: bool, game: Option<bool>| SeatView {
             n: "seat1".into(),
             ready,
-            stream: stream.then(StreamView::default),
+            streams: if stream { vec!["tv".into()] } else { vec![] },
             game: game.map(|steam| GameView {
                 steam,
                 ..GameView::default()
@@ -917,7 +909,7 @@ mod tests {
 
     #[test]
     fn sessions() {
-        let s = parse_session(r#"{"app":"GTA VI","width":3840,"height":2160,"fps":60,"hdr":"1","client":"SHIELD","peer":"192.168.1.9","started":"2026-12-23T20:15:07Z"}"#).unwrap();
+        let s = parse_session(r#"{"app":"GTA VI","width":3840,"height":2160,"fps":60,"hdr":"1","client":"SHIELD","started":"2026-12-23T20:15:07Z"}"#).unwrap();
         assert_eq!(
             (
                 s.view.w,
@@ -931,12 +923,12 @@ mod tests {
         assert!(parse_session(r#"{"app":"","width":1}"#).is_none());
         assert!(parse_session("no json").is_none());
         let s = parse_session(
-            r#"{"app":"X","width":-5,"height":99999999999,"hdr":"false","peer":"x"}"#,
+            r#"{"app":"X","width":-5,"height":99999999999,"hdr":"false","client":7}"#,
         )
         .unwrap();
         assert_eq!(
-            (s.view.w, s.view.h, s.view.hdr, s.peer),
-            (0, 0, false, None)
+            (s.view.w, s.view.h, s.view.hdr, s.client.as_str()),
+            (0, 0, false, "")
         );
     }
 

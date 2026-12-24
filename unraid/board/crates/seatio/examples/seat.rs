@@ -15,7 +15,7 @@ usage: seat [--root DIR] [--cgroup DIR] SEAT COMMAND [ARGUMENTS]
   windows                all windows
   focus ID | close ID    one of them
   output                 the screen
-  stream                 whether somebody streams, and from where
+  streams                who streams from it: addresses, first one first
   game | end-game        the game that runs; ending it cannot be undone
   exec COMMAND           runs a shell command in the session
   type TEXT              types into whatever has the focus
@@ -69,7 +69,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         "close" => seat.close(next()?.parse()?)?,
         "exec" => seat.exec(&next()?)?,
         "output" => println!("{:?}", seat.output()?),
-        "stream" => println!("{:?}", seat.stream()?),
+        "streams" => println!("{:?}", seat.streams()?),
         "game" => println!("{:#?}", seat.game()?),
         "end-game" => println!("{:?}", seat.end_game()?),
         "type" => {

@@ -1481,98 +1481,93 @@ fn in_network<T: Send + 'static>(seat: &Seat, run: impl FnOnce() -> T + Send + '
 
 #[test]
 #[ignore = "needs the container of tests/seatio/run.sh"]
-fn a_stream_is_seen_by_its_sockets() {
+fn everybody_who_streams_is_heard() {
     let seat = seat();
-    // The host is .1, the seat .2, and .3 plays the client.
+    // The host is .1 and plays the first device, .3 is the second one, and the seat is .2.
     let pid = seat.pid.to_string();
-    let commands = [
-        &[
-            "ip", "link", "add", "seat1", "type", "veth", "peer", "name", "eth0", "netns", &pid,
-        ][..],
-        &["ip", "address", "add", "10.77.0.1/24", "dev", "seat1"],
-        &["ip", "link", "set", "seat1", "up"],
-        &[
-            "nsenter",
-            "--target",
-            &pid,
-            "--net",
-            "ip",
-            "address",
-            "add",
-            "10.77.0.2/24",
-            "dev",
-            "eth0",
-        ],
-        &[
-            "nsenter",
-            "--target",
-            &pid,
-            "--net",
-            "ip",
-            "address",
-            "add",
-            "10.77.0.3/24",
-            "dev",
-            "eth0",
-        ],
-        &[
-            "nsenter", "--target", &pid, "--net", "ip", "link", "set", "eth0", "up",
-        ],
-    ];
-    for command in commands {
-        assert!(
-            Command::new(command[0])
-                .args(&command[1..])
-                .status()
-                .unwrap()
-                .success(),
-            "{command:?}"
-        );
-    }
-    assert_eq!(seat.stream().unwrap(), None);
-    let (info, rtsp) = in_network(&seat, || {
-        let listen = |port| TcpListener::bind(("::", port)).unwrap();
-        (listen(47989u16), listen(48010u16))
-    });
-    assert_eq!(seat.stream().unwrap(), None);
-    // polyseatd asks Sunshine something.
+    let run = |command: &str| {
+        let words: Vec<_> = command.split(' ').collect();
+        let done = Command::new(words[0]).args(&words[1..]).status().unwrap();
+        assert!(done.success(), "{command}");
+    };
+    run(&format!(
+        "ip link add seat1 type veth peer name eth0 netns {pid}"
+    ));
+    run("ip address add 10.77.0.1/24 dev seat1");
+    run("ip address add 10.77.0.3/24 dev seat1");
+    run("ip -6 address add fd77::3/64 dev seat1 nodad");
+    run("ip link set seat1 up");
+    let inside = format!("nsenter --target {pid} --net ip");
+    run(&format!("{inside} address add 10.77.0.2/24 dev eth0"));
+    run(&format!(
+        "{inside} -6 address add fd77::2/64 dev eth0 nodad"
+    ));
+    run(&format!("{inside} link set eth0 up"));
+    assert_eq!(seat.streams().unwrap(), None);
+
+    // Moonlight asks for the state of a seat as long as it shows its list. That is no stream.
+    let info = in_network(&seat, || TcpListener::bind("0.0.0.0:47989").unwrap());
     let question = until("a way to the seat", || {
         TcpStream::connect("10.77.0.2:47989").ok()
     });
     let answer = info.accept().unwrap();
-    assert_eq!(seat.stream().unwrap(), None);
-    drop((question, answer));
+    assert_eq!(seat.streams().unwrap(), None);
 
-    let video = in_network(&seat, || UdpSocket::bind("0.0.0.0:47998").unwrap());
-    assert_eq!(seat.stream().unwrap(), Some(None));
-    let client = in_network(&seat, || {
-        // SAFETY: a socket like any other; std has no way to choose where a connection comes from.
-        unsafe {
-            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-            let address = |ip: [u8; 4], port: u16| libc::sockaddr_in {
-                sin_family: libc::AF_INET as _,
-                sin_port: port.to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(ip),
-                },
-                sin_zero: [0; 8],
-            };
-            let size = size_of::<libc::sockaddr_in>() as u32;
-            let (from, to) = (address([10, 77, 0, 3], 0), address([10, 77, 0, 2], 48010));
-            assert_eq!(libc::bind(fd, (&raw const from).cast(), size), 0);
-            assert_eq!(libc::connect(fd, (&raw const to).cast(), size), 0);
-            use std::os::fd::FromRawFd;
-            TcpStream::from_raw_fd(fd)
-        }
-    });
-    let peer: IpAddr = [10, 77, 0, 3].into();
-    assert_eq!(seat.stream().unwrap(), Some(Some(peer)));
-    drop(video);
-    assert_eq!(seat.stream().unwrap(), Some(Some(peer)));
-    drop((client, rtsp));
+    let bind = |port: u16| in_network(&seat, move || UdpSocket::bind(("::", port)).unwrap());
+    let sunshine = [bind(47998), bind(47999), bind(48000)];
+    // Somebody is there, but silent.
+    assert_eq!(seat.streams().unwrap(), Some(vec![]));
+    let ping = |from: &str, to: &str| {
+        let socket = UdpSocket::bind(from).unwrap();
+        socket.connect(to).unwrap();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            while stopped.recv_timeout(ms(250)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = socket.send(b"PING");
+            }
+        });
+        stop
+    };
+    let (first, second): (IpAddr, IpAddr) = ([10, 77, 0, 1].into(), [10, 77, 0, 3].into());
+    let one = ping("10.77.0.1:0", "10.77.0.2:47998");
+    let hears = |who: &[IpAddr]| {
+        until(&format!("{who:?}"), || {
+            (seat.streams().unwrap().as_deref() == Some(who)).then_some(())
+        });
+    };
+    hears(&[first]);
+    // What goes to another port is not the business of this, whoever sends it.
+    let noise = ping("10.77.0.3:0", "10.77.0.2:47999");
+    sleep(ms(900));
+    hears(&[first]);
+    let two = ping("10.77.0.3:0", "10.77.0.2:47998");
+    hears(&[first, second]);
+    drop((one, noise));
+    hears(&[second]);
+    drop(two);
+    hears(&[]);
+    let six = ping("[fd77::3]:0", "[fd77::2]:47998");
+    hears(&["fd77::3".parse().unwrap()]);
+    drop(six);
+
+    // Nothing holds on to the network of a seat once the stream is over.
+    let ears = || {
+        let raw = |table: &str| {
+            let text = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap();
+            text.lines().count() - 1
+        };
+        raw("raw") + raw("raw6")
+    };
+    assert_eq!(ears(), 2);
+    drop((question, answer, sunshine));
     until("the end of the stream", || {
-        seat.stream().unwrap().is_none().then_some(())
+        seat.streams().unwrap().is_none().then_some(())
     });
+    until("the end of listening", || (ears() == 0).then_some(()));
+    // And the next one is heard again.
+    let _sunshine = bind(47998);
+    let _one = ping("10.77.0.1:0", "10.77.0.2:47998");
+    hears(&[first]);
 }
 
 // ---- a seat that is not nice

@@ -13,8 +13,9 @@ use crate::config::{Device, Key, Notify, Open, Push, slug};
 use crate::devices::{self, Known, MOONLIGHT};
 use crate::door::Sign;
 use crate::http::Reply;
-use crate::jobs::{self, Go, No};
+use crate::jobs::{self, No};
 use crate::play::State;
+use crate::screens::{self, Go, Other};
 use crate::util::{self, lock};
 use crate::{watch, web};
 
@@ -40,6 +41,13 @@ enum Do {
         app: Option<u32>,
         #[serde(default)]
         force: bool,
+        /// What becomes of the picture where it is now.
+        other: Option<Other>,
+    },
+    /// Ends the picture on a device. The game goes on.
+    Leave {
+        seat: String,
+        device: Option<String>,
     },
     Cancel,
     Dismiss,
@@ -77,6 +85,7 @@ enum Do {
     },
     Fit {
         seat: String,
+        device: Option<String>,
     },
     Pair {
         seat: String,
@@ -157,7 +166,7 @@ pub fn act(app: &Arc<App>, who: &Who, body: &[u8]) -> Reply {
     match result {
         Ok(v) => Reply::json(200, &v),
         Err(No::Because(t)) => Reply::error(409, &t),
-        Err(No::Ask(t)) => Reply::json(409, &json!({ "ask": t })),
+        Err(No::Ask(t, ways)) => Reply::json(409, &json!({ "ask": t, "ways": ways })),
     }
 }
 
@@ -188,15 +197,18 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
             seat,
             app: entry,
             force,
-        } => job(jobs::go(
+            other,
+        } => job(screens::go(
             app,
             Go {
                 device,
                 seat,
                 app: entry,
                 force,
+                other,
             },
         )),
+        Do::Leave { seat, device } => job(screens::leave(app, &seat, device)),
         Do::Cancel => {
             app.jobs.cancel();
             ok()
@@ -244,12 +256,13 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                 .ok_or("Diesen Eintrag gibt es nicht mehr")?;
             let running = app.seats.view(&seat).and_then(|v| v.game);
             if let Some(old) = running.filter(|_| !force) {
-                return Err(No::Ask(format!(
+                let text = format!(
                     "„{}“ läuft noch. „{}“ trotzdem dazu starten?",
                     old.n, game.n
-                )));
+                );
+                return Err(No::yes(text, "Dazu starten"));
             }
-            jobs::launch(app, &seat, game)?;
+            screens::launch(app, &seat, game)?;
             ok()
         }
         Do::KillGame { seat } => {
@@ -264,19 +277,10 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                 .map_err(|e| e.to_string())?;
             ok()
         }
-        Do::Fit { seat } => {
-            let v = app.seats.view(&seat).ok_or("Diesen Seat gibt es nicht")?;
-            let stream = v.stream.ok_or("Gerade schaut niemand zu")?;
-            let mode = app
-                .device(&stream.dev)
-                .map(|d| d.mode)
-                .filter(|m| mode_ok(m));
-            let mode = mode.ok_or("Dieses Gerät hat seine Bildgröße noch nie genannt. Starte dort einmal etwas direkt in Moonlight.")?;
-            exec(
-                app,
-                &seat,
-                &format!("/usr/local/bin/polyseat-resize {mode}"),
-            )
+        Do::Fit { seat, device } => {
+            jobs::free(app)?;
+            screens::fit(app, &seat, device)?;
+            ok()
         }
         Do::Pair { seat, pin, name } => pair(app, &seat, &pin, &name),
         Do::PairDiscard { seat, id } => {
@@ -498,23 +502,6 @@ fn exec(app: &App, seat: &str, command: &str) -> Answer {
     ok()
 }
 
-/// "2960x1848@240Hz", as the seat's own hook wrote it down.
-fn mode_ok(m: &str) -> bool {
-    let part = |s: &str, max: u32| {
-        !s.is_empty()
-            && s.bytes().all(|b| b.is_ascii_digit())
-            && s.parse::<u32>().is_ok_and(|n| n > 0 && n <= max)
-    };
-    m.strip_suffix("Hz")
-        .and_then(|m| m.split_once('@'))
-        .is_some_and(|(size, hz)| {
-            part(hz, 1000)
-                && size
-                    .split_once('x')
-                    .is_some_and(|(w, h)| part(w, 16384) && part(h, 16384))
-        })
-}
-
 fn sleep(app: &App, minutes: u32) -> Answer {
     if minutes == 0 {
         app.alerts.set_sleep(None);
@@ -703,31 +690,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes() {
-        for good in ["2960x1848@240Hz", "1280x720@60Hz"] {
-            assert!(mode_ok(good));
-        }
-        for bad in [
-            "",
-            "2960x1848",
-            "2960x1848@240",
-            "2960x1848@240Hz; rm",
-            "x@Hz",
-            "0x5@60Hz",
-            "99999x5@60Hz",
-            "1x1@60Hz Hz",
-        ] {
-            assert!(!mode_ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn only_what_is_on_the_list() {
         let know = |t: &str| serde_json::from_str::<Do>(t).is_ok();
         assert!(
             know(r#"{"do":"play_start"}"#) && know(r#"{"do":"go","device":"tv","seat":"seat1"}"#)
         );
         assert!(know(r#"{"do":"settings","home_token":"x"}"#) && know(r#"{"do":"invite"}"#));
+        assert!(know(
+            r#"{"do":"go","device":"tv","seat":"seat1","app":1,"force":true,"other":"stay"}"#
+        ));
         for bad in [
             r#"{"do":"exec","command":"id"}"#,
             r#"{"do":"focus","seat":"seat1","id":1,"command":"x"}"#,
@@ -735,6 +706,7 @@ mod tests {
             "{}",
             "[]",
             r#"{"do":"play_extend","minutes":-5}"#,
+            r#"{"do":"go","device":"tv","seat":"seat1","other":"both"}"#,
         ] {
             assert!(!know(bad), "{bad}");
         }

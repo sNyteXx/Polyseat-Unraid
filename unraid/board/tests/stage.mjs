@@ -29,9 +29,9 @@ const PLAIN = ['Crimson Desert Mod Manager', 'Faugus'];
 const id = n => createHash('sha256').update(n).digest().readUInt32BE() >>> 1;
 /* Plugged into the server, each once. The service has them from the owner's list, whether Polyseat runs or not. */
 const PADS = [{ n: 'Razer Huntsman Elite', kind: 'keyboard' }, { n: 'Razer Naga Pro', kind: 'mouse' }, { n: 'Steam Controller Puck', kind: 'controller' }];
-const seat = (n, more = {}) => ({ n: `seat${n}`, label: `Seat ${n}`, state: 'off', ready: false, busy: '', pct: null, error: '', auto: n === 1, updates: n === 2 ? 3 : 0, app: null, stream: null, out: null, mem: null, cores: null, windows: [], game: null, off: null, pads: n === 1 ? PADS : [], ...more });
+const seat = (n, more = {}) => ({ n: `seat${n}`, label: `Seat ${n}`, state: 'off', ready: false, busy: '', pct: null, error: '', auto: n === 1, updates: n === 2 ? 3 : 0, app: null, streams: [], out: null, mem: null, cores: null, windows: [], game: null, off: null, pads: n === 1 ? PADS : [], ...more });
 const live1 = () => seat(1, {
-  state: 'running', ready: true, mem: 14.2, cores: 6.1, app: { n: 'GTA VI', id: id('GTA VI'), since: now() - 6000, w: 3840, h: 2160, fps: 60, hdr: true }, stream: { dev: 'shield', client: 'SHIELDAndroidTV' }, out: { w: 3840, h: 2160, hz: 120 },
+  state: 'running', ready: true, mem: 14.2, cores: 6.1, app: { n: 'GTA VI', id: id('GTA VI'), dev: 'shield', since: now() - 6000, w: 3840, h: 2160, fps: 60, hdr: true }, streams: ['shield'], out: { w: 3840, h: 2160, hz: 120 },
   game: { n: 'GTA VI', g: id('GTA VI'), since: now() - 5900 },
   windows: [{ id: 21, t: 'Steam', a: 'steam', f: false, v: false, g: id('Steam Big Picture') }, { id: 34, t: 'GTA VI', a: 'gamescope', f: true, v: true, g: id('GTA VI') }, { id: 27, t: 'GTA 6 Karte\u2028<script>alert(1)</script> — Mozilla Firefox', a: 'firefox', f: false, v: false, g: null }, { id: 40, t: 'Lutris', a: 'net.lutris.Lutris', f: false, v: false, g: id('Lutris') }],
 });
@@ -67,8 +67,8 @@ export function scene(name) {
   ({
     idle() {}, free() { Object.assign(s.gpu, { owner: 'frei', who: '', temp: 31, load: 0, watt: 12, vram: 0.4 }); },
     vm() { Object.assign(s.gpu, { owner: 'vm', who: 'GamingVM', ok: false }); }, running,
-    both() { running(); Object.assign(s.seats[0], { stream: null, off: now() + 1500 }); s.seats[1] = seat(2, { state: 'running', ready: true, mem: 9.8, stream: { dev: 'tablet', client: 'TabS9-Ultra' }, app: { n: 'Once Human', id: id('Once Human'), since: now() - 900, w: 2960, h: 1848, fps: 120, hdr: false }, game: { n: 'Once Human', g: id('Once Human'), since: now() - 880 }, windows: [{ id: 5, t: 'Once Human', a: 'steam_app_2139460', f: true, v: true, g: id('Once Human') }] }); play.sleep = now() + 1700; },
-    job() { s.job = JOB(1); play.state = 'starting'; s.gpu.moving = true; }, hand() { running(); s.seats[0].stream = null; s.job = JOB(6, { title: 'GTA VI am Tablet', dev: 'tablet', hint: 'Öffne Moonlight am Tablet und wähle Seat 1, „GTA VI“' }); },
+    both() { running(); Object.assign(s.seats[0], { streams: [], off: now() + 1500 }); s.seats[1] = seat(2, { state: 'running', ready: true, mem: 9.8, streams: ['tablet'], app: { n: 'Once Human', id: id('Once Human'), dev: 'tablet', since: now() - 900, w: 2960, h: 1848, fps: 120, hdr: false }, game: { n: 'Once Human', g: id('Once Human'), since: now() - 880 }, windows: [{ id: 5, t: 'Once Human', a: 'steam_app_2139460', f: true, v: true, g: id('Once Human') }] }); play.sleep = now() + 1700; },
+    job() { s.job = JOB(1); play.state = 'starting'; s.gpu.moving = true; }, hand() { running(); s.seats[0].streams = []; s.job = JOB(6, { title: 'GTA VI am Tablet', dev: 'tablet', hint: 'Öffne Moonlight am Tablet und wähle Seat 1, „GTA VI“' }); },
     failed() { s.job = JOB(5, { error: 'Shield: Das Gerät antwortet nicht. Ist es eingeschaltet?' }); s.job.steps[5].s = 'fail'; }, pair() { running(); s.pair = [{ seat: 'seat1', id: 'p1', name: 'Ein neues Gerät', since: now() - 20 }]; },
     alerts() { running(); play.until = now() + 800; play.sleep = now() + 250; s.alerts = [{ k: 'sleep', lv: 2, t: 'Polyseat geht in 4 Minuten schlafen', b: '' }, { k: 'ram', lv: 3, t: 'Nur noch 4,8 GB RAM frei', b: 'Unter 4 GB beendet Polyseat die Session. Am meisten belegen: Seat 1 31,0 GB, Dev-Container 10,2 GB.' }]; s.mem.free = 4.8; },
     recover() { Object.assign(play, { state: 'recover', reason: 'Sie kam nicht zu Ende, zum Beispiel weil der Server neu startete.' }); s.alerts = [{ k: 'recover', lv: 3, t: 'Die letzte Session endete unsauber', b: '' }]; },

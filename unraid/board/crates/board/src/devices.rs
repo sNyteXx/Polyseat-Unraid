@@ -138,7 +138,7 @@ impl Devices {
                 let mut a = self.adb(addr, Duration::from_secs(10))?;
                 adb::leave_moonlight(&mut a, package).map_err(|e| reason(&e))
             }
-            Open::Helper => self.helpers.ask(&d.id, Order::leave()).map(drop),
+            Open::Helper => self.helpers.ask(&d.id, Order::plain("leave")).map(drop),
             // Moonlight ends its stream when something else comes to the front.
             Open::Home { service, .. } => notify(
                 home,
@@ -147,6 +147,16 @@ impl Devices {
                 &json!({ "package_name": "io.homeassistant.companion.android" }),
             ),
         }
+    }
+
+    /// Whether the board can bring a stream that runs there to the front. Only on a PC can it be behind something: Moonlight
+    /// on Android ends it as soon as nobody sees it.
+    pub fn fronts(&self, d: &Device) -> bool {
+        d.open == Open::Helper && self.helpers.version(&d.id) >= FRONT
+    }
+
+    pub fn front(&self, d: &Device) -> Result<(), String> {
+        self.helpers.ask(&d.id, Order::plain("front")).map(drop)
     }
 
     /// Asks the device who it is, and whether it knows the seats. For the setup page.
@@ -423,6 +433,8 @@ pub struct Helpers {
 #[derive(Default)]
 struct Helper {
     seen: Option<Instant>,
+    /// Which orders it understands, see `FRONT`.
+    version: u32,
     about: About,
     waiting: VecDeque<Order>,
     done: HashMap<String, Result<Told, String>>,
@@ -516,21 +528,20 @@ pub struct Order {
 impl Order {
     fn open(goal: &Goal) -> Order {
         Order {
-            cmd: "open",
             // By address, not by the seat's name: it was read a moment ago, and Moonlight goes straight there instead of
             // waiting until it has found the seat by itself.
             host: goal.host.clone(),
             app: goal.name.clone(),
             uuid: goal.uuid.clone(),
             app_id: Some(goal.app),
-            ..Order::leave()
+            ..Order::plain("open")
         }
     }
 
-    fn leave() -> Order {
+    fn plain(cmd: &'static str) -> Order {
         Order {
             id: String::new(),
-            cmd: "leave",
+            cmd,
             host: String::new(),
             app: String::new(),
             uuid: String::new(),
@@ -539,6 +550,8 @@ impl Order {
     }
 }
 
+/// From this version on a helper can bring its stream to the front.
+const FRONT: u32 = 2;
 /// How long a helper's question stays open if it does not say, and how long it may.
 const POLL: Duration = Duration::from_secs(25);
 const LONGEST: Duration = Duration::from_secs(900);
@@ -551,6 +564,14 @@ impl Helpers {
             .get(id)
             .and_then(|h| h.seen)
             .is_some_and(|t| t.elapsed() < AWAY)
+    }
+
+    /// 0 if it is not there.
+    fn version(&self, id: &str) -> u32 {
+        if !self.online(id) {
+            return 0;
+        }
+        util::lock(&self.all).get(id).map_or(0, |h| h.version)
     }
 
     /// Another one is installed there: nothing the old one said holds any more.
@@ -572,12 +593,18 @@ impl Helpers {
     }
 
     /// The helper's question: is there work? Waits a while before it says no.
-    pub fn next(&self, id: &str, wait: Option<Duration>, stop: impl Fn() -> bool) -> Option<Order> {
+    pub fn next(
+        &self,
+        id: &str,
+        version: u32,
+        wait: Option<Duration>,
+        stop: impl Fn() -> bool,
+    ) -> Option<Order> {
         let end = Instant::now() + wait.unwrap_or(POLL).min(LONGEST);
         let mut all = util::lock(&self.all);
         loop {
             let h = all.entry(id.to_owned()).or_default();
-            h.seen = Some(Instant::now());
+            (h.seen, h.version) = (Some(Instant::now()), version);
             if let Some(o) = h.waiting.pop_front() {
                 return Some(o);
             }
@@ -813,7 +840,7 @@ mod tests {
                 r#"{"id":"2","cmd":"open","host":"h","app":"Steam","uuid":"U-1","app_id":7}"#,
                 r#"{"id":"3","cmd":"leave"}"#,
             ] {
-                let o = other.next("surface", None, || false).unwrap();
+                let o = other.next("surface", 1, None, || false).unwrap();
                 assert_eq!(serde_json::to_string(&o).unwrap(), text);
                 other.done("surface", "99", Err("fremd".into()));
                 other.done("surface", &o.id, said.pop().unwrap());
@@ -825,12 +852,30 @@ mod tests {
         assert_eq!(h.ask("surface", open()), Ok(Told::Done));
         assert_eq!(h.ask("surface", open()), Ok(Told::Locked));
         let no = Err("Moonlight fehlt".into());
-        assert_eq!(h.ask("surface", Order::leave()), no);
+        assert_eq!(h.ask("surface", Order::plain("leave")), no);
         j.join().unwrap();
-        assert!(h.next("surface", None, || true).is_none());
+        assert!(h.next("surface", 1, None, || true).is_none());
         let t = Instant::now();
-        let none = h.next("surface", Some(Duration::from_millis(80)), || false);
+        let none = h.next("surface", 1, Some(Duration::from_millis(80)), || false);
         assert!(none.is_none() && t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_a_pc_brings_a_stream_to_the_front() {
+        let d = Devices::new(PathBuf::new());
+        let device = |open| Device {
+            id: "surface".into(),
+            open,
+            ..Device::default()
+        };
+        let pc = device(Open::Helper);
+        assert!(!d.fronts(&pc), "nobody there");
+        let asks = |version| d.helpers.next("surface", version, None, || true);
+        assert!(asks(FRONT - 1).is_none() && !d.fronts(&pc), "too old");
+        assert!(asks(FRONT).is_none() && d.fronts(&pc));
+        assert!(!d.fronts(&device(Open::Hand)));
+        d.helpers.forget("surface");
+        assert!(!d.fronts(&pc), "another one is coming");
     }
 
     #[test]

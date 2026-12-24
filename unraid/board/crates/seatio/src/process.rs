@@ -93,6 +93,11 @@ pub(crate) fn read(home: BorrowedFd<'_>, name: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn namespace(home: BorrowedFd<'_>, kind: &str) -> io::Result<OwnedFd> {
+    let name = CString::new(format!("ns/{kind}"))?;
+    open_at(Some(home), &name, libc::O_RDONLY)
+}
+
 /// The root directory a process sees.
 pub(crate) fn root(home: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     open_at(

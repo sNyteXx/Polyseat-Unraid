@@ -97,16 +97,16 @@ const view = () => U.view || (on(seat()) ? 'win' : 'games');
 
 const onto = d => d.kind !== 'pc' ? `Aufs ${d.n}` : /pc|rechner/i.test(d.n) ? `Auf den ${d.n}` : `Auf ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1);
 /* What an entry started may be long over when nobody looks, so without a picture only a game counts. */
-const entryOf = s => s.stream ? s.app : null, what = s => s.game?.n || entryOf(s)?.n || 'Desktop';
+const entryOf = s => s.streams.length ? s.app : null, what = s => s.game?.n || entryOf(s)?.n || 'Desktop';
 const SIZES = { '3840x2160': '4K', '2560x1440': '1440p', '1920x1080': '1080p', '1280x720': '720p' };
 const size = (w, h) => SIZES[`${w}x${h}`] || `${w}\u00a0×\u00a0${h}`;
+const both = list => list.length > 1 ? `${list.slice(0, -1).join(', ')} und ${list.at(-1)}` : list.join('');
 function where(s) {
   if (!on(s)) return '';
-  if (!s.stream) return s.off ? `ohne Bild, geht um ${clock(s.off)} aus` : 'läuft ohne Bild';
-  const d = dev(s.stream.dev), a = s.app;
-  // The size belongs to the device that started the entry. If another one took the picture over, it is not known.
-  const mode = a?.w && d?.clients.includes(s.stream.client) ? `, ${size(a.w, a.h)}, ${a.fps}\u00a0Hz${a.hdr ? ', HDR' : ''}` : '';
-  return `auf ${d ? `dem ${d.n}` : 'einem unbekannten Gerät'}${mode}`;
+  if (!s.streams.length) return s.off ? `ohne Bild, geht um ${clock(s.off)} aus` : 'läuft ohne Bild';
+  // The size is that of the device that opened the entry. If another one took the picture over, it is not known.
+  const a = s.app, mode = a?.w && s.streams.length === 1 && s.streams[0] === a.dev ? `, ${size(a.w, a.h)}, ${a.fps}\u00a0Hz${a.hdr ? ', HDR' : ''}` : '';
+  return `auf ${both(s.streams.map(id => dev(id)).map(d => d ? `dem ${d.n}` : 'einem unbekannten Gerät'))}${mode}`;
 }
 /* The screens, those paired with this seat first, the one used last at the very front. */
 function screens(s) {
@@ -179,7 +179,7 @@ async function api(what, args = {}) {
   const j = await r.json().catch(() => ({}));
   if (r.ok) return j;
   if (r.status === 401) { hush(); gate(); return null; }
-  if (j.ask) return await ask(j.ask) ? api(what, { ...args, force: true }) : null;
+  if (j.ask) { const way = await ask(j.ask, j.ways); return way ? api(what, { ...args, ...way.with }) : null; }
   buzz([40, 60, 40]); toast(j.error || `Das hat nicht geklappt (${r.status})`, true); return null;
 }
 
@@ -282,7 +282,7 @@ function startView() {
 }
 function runView() {
   const p = S.play, rows = seats().filter(s => s.state !== 'absent').map(s => {
-    const d = on(s) && !s.stream && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
+    const d = on(s) && !s.streams.length && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
     return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
   });
   return h`${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
@@ -361,10 +361,10 @@ function seatsPage() {
     part('stack', h`${byId.map(([x, i]) => { const n = named(s, x), e = x.g != null && entry(s, x.g), shot = Live.pics.get(`${s.n}/${x.id}`); return h`<div class="win${!i && ' first'}" role="button" tabindex="0" data-key="${s.n}-${x.id}" data-win="${x.id}" style="--i:${i};--n:${shown.length - 1};z-index:${20 - i}" aria-label="${i ? `${n} nach vorne holen` : `${n}, vorne, groß ansehen`}"><div><b>${n}</b>${x.id !== 0 && h`<button class="x" data-act="shut" data-v="${x.id}" aria-label="${n} schließen">${ic('close', 17)}</button>`}</div>${shot ? h`<span class="pic"><img class="shot" src="${shot}" alt=""></span>` : cover(s, e || { n, art: '' })}</div>`; })}${!up && h`<div class="rest" data-key="rest">${restView(s)}</div>`}`);
   }
   if (v === 'games') { const run = s.game?.g ?? entryOf(s)?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
-  const to = s.stream?.dev, list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
-  part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && d.id === to}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>` : '');
+  const list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
+  part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && s.streams.includes(d.id)}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>${up && s.streams.length > 0 && h`<button class="end" data-act="leave" data-v="${s.n}" aria-label="Bild beenden"${busy() && h` disabled`}>${ic('close', 19)}</button>`}` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
-  part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.stream), tap('update', 'up', 'Aktualisieren', !(s.updates > 0) ? 'alles aktuell' : s.game || s.stream ? 'nach dem Spielen' : `${s.updates} Updates`, !(s.updates > 0) || s.game || s.stream)]);
+  part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.streams.length), tap('update', 'up', 'Aktualisieren', !(s.updates > 0) ? 'alles aktuell' : s.game || s.streams.length ? 'nach dem Spielen' : `${s.updates} Updates`, !(s.updates > 0) || s.game || s.streams.length)]);
 }
 async function front(id) {
   const s = seat(); if (!s || U.order[s.n]?.[0] === id) return;
@@ -470,12 +470,16 @@ function helperWay(d, x, kind) {
   return h`${steps(first, `Dieses Board am ${d.n} im Browser öffnen. Wie man ein Gerät verbindet, steht unter System.`, 'Dort an dieser Stelle die Zeile holen und in PowerShell einfügen. Adminrechte braucht es nicht.')}${x.line ? h`<code>${x.line}</code><button class="pill quiet" data-act="copy" data-v="${x.line}">Kopieren</button><p class="note2">Gilt einmal und bis ${clock(x.until)}.</p>` : h`<button class="pill quiet" data-act="line">Zeile holen</button>`}`;
 }
 const SHEETS = {
-  ask: x => h`<h1>Wirklich?</h1><p>${x.text}</p><div class="btns"><button class="pill quiet" data-act="answer" data-v="">Nein</button><button class="pill" data-act="answer" data-v="1">${x.yes || 'Ja'}</button></div>`,
+  ask: x => {
+    const list = x.ways.map((w, i) => h`<button class="pill" data-act="answer" data-v="${i}">${w.t}</button>`), many = list.length > 1, elsewhere = x.ways.some(w => w.with?.other);
+    const no = h`<button class="pill quiet" data-act="answer" data-v="">${many || elsewhere ? 'Abbrechen' : 'Nein'}</button>`;
+    return h`<h1>${elsewhere ? 'Läuft schon woanders' : many ? 'Welches Gerät?' : 'Wirklich?'}</h1><p>${x.text}</p>${many ? h`<div class="btns tall">${list}${no}</div>` : h`<div class="btns">${no}${list}</div>`}`;
+  },
   sleep: () => h`<h1>Sleep-Timer</h1><p class="sub">${S.play?.sleep ? `Polyseat beendet sich um ${clock(S.play.sleep)}. Fünf Minuten vorher fragt das Handy, ob du noch wach bist.` : 'Danach beendet sich Polyseat, und die KI bekommt die GPU zurück.'}</p><div class="pair">${[30, 60, 90, 120].map(m => h`<button class="tile" data-act="sleep" data-v="${m}">${ic('moon')}<span>${m < 60 ? `${m} min` : `${de(m / 60, m % 60 ? 1 : 0)} h`}<small>bis ${clock(now() + m * 60)}</small></span></button>`)}</div>${S.play?.sleep && h`<button class="pill quiet" data-act="sleep" data-v="0">Timer ausschalten</button>`}`,
   game: x => {
     const s = seats().find(y => y.n === x.seat), g = entry(s, x.id); if (!g) return h`<p>Diesen Eintrag gibt es nicht mehr.</p>`;
-    const d = on(s) && s.stream && dev(s.stream.dev);
-    return h`<div class="top">${cover(s, g)}<div><h1>${g.n}</h1><p class="sub">${s.label}${on(s) && `, ${where(s)}`}</p></div></div>${d ? h`<button class="go main" data-act="launch" data-seat="${s.n}" data-v="${g.id}">${ic(d.kind, 20)}<span>Am ${d.n} starten</span></button><h2>Oder woanders</h2>` : ''}<div class="ways">${screens(s).filter(y => y !== d).map(y => h`<button data-act="go" data-dev="${y.id}" data-seat="${s.n}" data-app="${g.id}">${ic(y.kind)}<span>${onto(y)}<small>${!y.seats.includes(s.n) ? `noch nicht mit ${s.label} gekoppelt` : BY[y.by]}</small></span></button>`)}</div>${!screens(s).length && sendRow(s, g)}`;
+    const here = on(s) ? s.streams.map(dev).filter(Boolean) : [];
+    return h`<div class="top">${cover(s, g)}<div><h1>${g.n}</h1><p class="sub">${s.label}${on(s) && `, ${where(s)}`}</p></div></div>${here.length ? h`<button class="go main" data-act="launch" data-seat="${s.n}" data-v="${g.id}">${ic(here[0].kind, 20)}<span>Am ${both(here.map(d => d.n))} starten</span></button><h2>Oder woanders</h2>` : ''}<div class="ways">${screens(s).filter(y => !here.includes(y)).map(y => h`<button data-act="go" data-dev="${y.id}" data-seat="${s.n}" data-app="${g.id}">${ic(y.kind)}<span>${onto(y)}<small>${!y.seats.includes(s.n) ? `noch nicht mit ${s.label} gekoppelt` : BY[y.by]}</small></span></button>`)}</div>${!screens(s).length && sendRow(s, g)}`;
   },
   device: x => {
     const d = dev(x.id); if (!d) return h`<p>Dieses Gerät gibt es nicht mehr.</p>`;
@@ -506,7 +510,8 @@ function drawSheet() { if (U.sheet) part('sheet', SHEETS[U.sheet.k](U.sheet)); }
 function shut() { if (sheet.open) sheet.close(); }
 sheet.addEventListener('close', () => { const x = U.sheet; U.sheet = null; x?.done?.(false); });
 sheet.addEventListener('click', e => { if (e.target === sheet) { const r = sheet.getBoundingClientRect(); if (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right) shut(); } });
-const ask = (text, yes) => new Promise(done => { if (U.sheet) { U.sheet.done?.(false); } open('ask', { text, yes, done }); });
+/* `ways` is what can be answered besides no: one word, or a list with what the service wants to hear for each. */
+const ask = (text, ways = 'Ja') => new Promise(done => { if (U.sheet) { U.sheet.done?.(false); } open('ask', { text, ways: Array.isArray(ways) ? ways : [{ t: ways }], done }); });
 async function services() { const x = U.sheet; if ((x.by ?? dev(x.id)?.by) !== 'home' || x.services || !S.set?.home?.set) return; x.services = []; const r = await api('home_services'); if (r && U.sheet === x) { x.services = r.services; paint(); } }
 
 // ------------------------------------------------------------------ actions
@@ -537,10 +542,11 @@ const ACTS = {
   recover: () => api('play_recover'), extend: async d => { const r = await api('play_extend', { minutes: +d.v }); if (r) { buzz(15); toast(`Verlängert bis ${clock(r.until)}${r.last ? '. Länger als 24 Stunden läuft keine Session' : ''}`); } },
   sleep: async d => { shut(); const r = await api('sleep', { minutes: +d.v }); if (r) toast(r.sleep ? `Polyseat geht um ${clock(r.sleep)} schlafen` : 'Der Sleep-Timer ist aus'); },
   seaton: d => said('seat_start', { seat: d.v }, 'Der Seat fährt hoch'), steam: d => said('steam_refresh', { seat: d.v }, 'Steam lädt neu'), fit: d => said('fit', { seat: d.v }, 'Das Bild passt sich an'),
+  leave: async d => { const s = seats().find(x => x.n === d.v), one = dev(s.streams[0]); if (s.streams.length > 1 || await ask(`Das Bild ${one ? `am ${one.n}` : 'dort'} beenden?${s.game ? ` ${s.game.n} läuft weiter.` : ''}`, 'Bild beenden')) api('leave', { seat: s.n }); },
   update: async d => { const s = seats().find(x => x.n === d.v); if (await ask(`${s.label} aktualisiert ${s.updates} Programme. Das dauert ein paar Minuten, so lange sollte dort niemand spielen.`, 'Aktualisieren')) api('seat_update', { seat: d.v }); },
   shut: async d => { const s = seat(), w = s.windows.find(x => x.id === +d.v); if (w && await ask(`»${named(s, w)}« schließen? ${w.a === 'gamescope' ? 'Das beendet Steam auf diesem Seat, auch ein laufendes Spiel.' : 'Was dort nicht gespeichert ist, geht verloren.'}`, 'Schließen')) said('close_window', { seat: s.n, id: w.id }); },
   pairing: d => { U.pick = d.v; U.pin = ''; tab('geraete'); }, key: d => key(d.v), discard: () => { const p = (S.pair || []).find(x => x.id === U.pick) || S.pair?.[0]; U.pin = ''; if (p) said('pair_discard', { seat: p.seat, id: p.id }, 'Abgelehnt'); },
-  sheet: d => open(d.v, { id: d.id }), answer: d => { const x = U.sheet; U.sheet = null; shut(); x?.done?.(!!d.v); },
+  sheet: d => open(d.v, { id: d.id }), answer: d => { const x = U.sheet; U.sheet = null; shut(); x?.done?.(d.v !== '' && x.ways[d.v]); },
   way: d => { U.sheet.by = d.v; U.sheet.res = ''; services(); }, kind: d => { Object.assign(U.sheet, { kind: d.v, code: '', line: '' }); }, copy: d => copy(d.v),
   savedev: () => saveDevice(true), test: async () => {
     const x = U.sheet; if (!await saveDevice(false)) return;

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::stream::Ear;
 use crate::{below, process};
 
 /// The player's user, the same in every seat.
@@ -55,6 +56,7 @@ pub struct Seat {
     /// The seat's cgroup, as a directory and as the kernel names it.
     pub(crate) payload: PathBuf,
     group: String,
+    pub(crate) ear: Arc<Ear>,
 }
 
 impl Seat {
@@ -108,6 +110,7 @@ impl Seat {
             proc: proc.to_path_buf(),
             payload: payload.to_path_buf(),
             group: process::group_up_to(&group, &format!("lxc.payload.{name}"))?,
+            ear: Arc::default(),
         };
         // Without its own socket it is a child of sway, or a sway that has not come far enough.
         let root = seat.root().ok()?;
@@ -181,6 +184,11 @@ impl Seat {
     /// One of the tables of the seat's own network.
     pub(crate) fn network(&self, table: &str) -> io::Result<Vec<u8>> {
         process::read(self.home.as_fd(), &format!("net/{table}")).map_err(|e| self.gone_or(e))
+    }
+
+    /// One of the seat's namespaces, for a thread to move into.
+    pub(crate) fn namespace(&self, kind: &str) -> io::Result<OwnedFd> {
+        process::namespace(self.home.as_fd(), kind).map_err(|e| self.gone_or(e))
     }
 
     /// Connects to a socket of the seat that sway itself listens on.

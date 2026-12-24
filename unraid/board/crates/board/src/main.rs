@@ -21,6 +21,7 @@ mod jobs;
 mod log;
 mod play;
 mod remote;
+mod screens;
 mod seats;
 mod serve;
 mod shortcuts;

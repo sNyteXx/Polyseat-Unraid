@@ -1,7 +1,7 @@
 //! One connection to the board: with TLS from the home network, or from root on this server through the Unix socket.
 
 use std::io::{self, Read, Write};
-use std::net::Shutdown;
+use std::net::{IpAddr, Shutdown};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -30,6 +30,17 @@ impl Conn {
         match self {
             Conn::Local(t) => t,
             Conn::Net(t) => &mut t.sock,
+        }
+    }
+
+    /// Where it comes from.
+    pub fn from(&self) -> Option<IpAddr> {
+        match self {
+            Conn::Net(t) => match &t.sock.socket {
+                Socket::Tcp(s) => Some(s.peer_addr().ok()?.ip().to_canonical()),
+                Socket::Unix(_) => None,
+            },
+            Conn::Local(_) => None,
         }
     }
 

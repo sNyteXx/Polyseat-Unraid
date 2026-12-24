@@ -30,7 +30,7 @@ const FILE: u64 = 1 << 20;
 /// More entries nobody finds anything in, and more paired devices no household has.
 const ENTRIES: usize = 200;
 const CLIENTS: usize = 64;
-/// The longest an entry's line may be. sway takes 30,000 bytes, and jobs.rs puts something before it.
+/// The longest an entry's line may be. sway takes 30,000 bytes, and screens.rs puts something before it.
 const LONGEST: usize = 29_000;
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -96,6 +96,29 @@ pub fn root(paths: &Paths, seat: &str) -> PathBuf {
     paths.at(&format!(
         "{DATA}/incus/incus/storage-pools/default/containers/{seat}/rootfs"
     ))
+}
+
+/// Whether more than one device can show the seat. Sunshine 2026.914 loads CUDA's functions anew for every stream, while the
+/// streams that are there call them, and one time in three that is the end of all of them.
+pub fn shares(paths: &Paths, seat: &str) -> bool {
+    let all = util::open_root(&root(paths, seat))
+        .and_then(|root| util::names_in(&root, "/var/lib/pacman/local", 8192));
+    all.unwrap_or_default()
+        .iter()
+        .filter_map(|n| n.strip_prefix("sunshine-"))
+        .any(loads_once)
+}
+
+/// "2026.914.233613-1.2", as pacman has it. Polyseat's own build of that release loads them once from 1.3 on, and
+/// Sunshine itself does since the 8th of November.
+fn loads_once(version: &str) -> bool {
+    let numbers = |s: &str| -> Option<Vec<u32>> { s.split('.').map(|n| n.parse().ok()).collect() };
+    version
+        .split_once('-')
+        .and_then(|(v, build)| Some((numbers(v)?, numbers(build)?)))
+        .is_some_and(|(v, build)| {
+            v[..] >= [2026, 1109][..] || v == [2026, 914, 233_613] && build[..] >= [1, 3][..]
+        })
 }
 
 pub type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
@@ -513,6 +536,29 @@ mod tests {
         let f = root(p, "seat1").join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(f, data).unwrap();
+    }
+
+    #[test]
+    fn which_sunshine_can_show_two_pictures() {
+        for good in [
+            "2026.914.233613-1.3",
+            "2026.914.233613-2",
+            "2026.1109.4-1",
+            "2027.101.1-1",
+        ] {
+            assert!(loads_once(good), "{good}");
+        }
+        for bad in [
+            "2026.914.233613-1.2",
+            "2026.914.233613-1",
+            "2026.1108.233613-9",
+            "2025.1231.1-1",
+            "2026.914.233613",
+            "git-r12-1",
+            "",
+        ] {
+            assert!(!loads_once(bad), "{bad}");
+        }
     }
 
     #[test]

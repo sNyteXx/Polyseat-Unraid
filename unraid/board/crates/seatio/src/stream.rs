@@ -1,126 +1,226 @@
-//! Whether somebody plays on a seat from somewhere else, and from where.
+//! Who streams from a seat.
 //!
-//! Sunshine answers that nowhere, so its sockets do: the same ones as in streamCheck of
-//! internal/seat/manager.go. The three for UDP exist exactly as long as a stream does. A connection
-//! to one of the two for TCP is the other half, and the one that knows the address.
+//! Sunshine tells nobody, so this is seen from outside. Its three UDP sockets for a stream exist
+//! exactly as long as there is one. Who is at the other ends: for as long as it streams, every
+//! Moonlight sends a few bytes to the port of the video twice a second, and a raw socket in the
+//! seat's network gets a copy of them.
 
-use std::io;
+use std::io::{self, Error};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::seat::Seat;
 
 /// Video, control and audio.
 const MEDIA: [u16; 3] = [47998, 47999, 48000];
-/// Moonlight's questions and commands, and the start of a stream.
-const TALK: [u16; 2] = [47989, 48010];
-const ESTABLISHED: u8 = 1;
+/// The one that is listened to. Every movement of a mouse arrives at the one for control.
+const VIDEO: u16 = 47998;
+/// How often the packets are picked up. They wait in the socket until then.
+const ROUND: Duration = Duration::from_millis(300);
+/// Whoever streams has been heard once by then.
+const FIRST: Duration = Duration::from_millis(700);
+/// Whoever was silent for so long is gone, whether Sunshine has noticed or not.
+const SILENT: Duration = Duration::from_millis(2500);
+/// An address costs nothing, but anybody in the network can send packets.
+const MOST: usize = 32;
+
+/// Listens in the network of a seat while somebody streams from it.
+#[derive(Debug, Default)]
+pub(crate) struct Ear {
+    /// A thread is at it.
+    on: AtomicBool,
+    /// Whoever was heard, and when for the last time, in the order they came.
+    heard: Mutex<Vec<(IpAddr, Instant)>>,
+}
+
+impl Ear {
+    fn all(&self) -> MutexGuard<'_, Vec<(IpAddr, Instant)>> {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, who: IpAddr, now: Instant) {
+        let mut all = self.all();
+        if let Some((_, last)) = all.iter_mut().find(|(ip, _)| *ip == who) {
+            *last = now;
+        } else if all.len() < MOST {
+            all.push((who, now));
+        }
+    }
+
+    fn there(&self, now: Instant) -> Vec<IpAddr> {
+        let mut all = self.all();
+        all.retain(|(_, last)| now.saturating_duration_since(*last) < SILENT);
+        all.iter().map(|(ip, _)| *ip).collect()
+    }
+}
 
 impl Seat {
-    /// None if nobody streams from this seat, else the address of who does, if it is known.
+    /// None if nobody streams from this seat, else the addresses of those who do, the first one
+    /// first. The list is empty if they cannot be heard.
     ///
-    /// What they play is in a file: `/home/player/.local/share/polyseat/session.json`.
-    pub fn stream(&self) -> io::Result<Option<Option<IpAddr>>> {
-        let sockets = |table| self.network(table).map(|text| parse(&text));
-        let (mut udp, mut tcp) = (sockets("udp")?, sockets("tcp")?);
-        // Empty on a host without IPv6.
-        udp.extend(sockets("udp6").unwrap_or_default());
-        tcp.extend(sockets("tcp6").unwrap_or_default());
-        let here = own_addresses();
-        Ok(stream(&udp, &tcp, &here))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Socket {
-    port: u16,
-    peer: IpAddr,
-    state: u8,
-}
-
-fn stream(udp: &[Socket], tcp: &[Socket], here: &[IpAddr]) -> Option<Option<IpAddr>> {
-    let media = udp.iter().any(|s| MEDIA.contains(&s.port));
-    let mut talk = tcp.iter().filter(|s| {
-        // polyseatd asks Sunshine things too, from this host. That is no stream.
-        s.state == ESTABLISHED
-            && TALK.contains(&s.port)
-            && !s.peer.is_loopback()
-            && !here.contains(&s.peer)
-    });
-    let peer = talk.next().map(|s| s.peer);
-    (media || peer.is_some()).then_some(peer)
-}
-
-/// The sockets of one of the tables in /proc/PID/net. Lines that make no sense are left out.
-fn parse(table: &[u8]) -> Vec<Socket> {
-    let table = String::from_utf8_lossy(table);
-    let line = |line: &str| {
-        let mut words = line.split_ascii_whitespace().skip(1);
-        let (_, port) = address(words.next()?)?;
-        let (peer, _) = address(words.next()?)?;
-        Some(Socket {
-            port,
-            peer,
-            state: u8::from_str_radix(words.next()?, 16).ok()?,
-        })
-    };
-    table.lines().skip(1).filter_map(line).collect()
-}
-
-/// An address as the kernel prints it: words of four bytes, each in the byte order of the machine.
-fn address(text: &str) -> Option<(IpAddr, u16)> {
-    let (address, port) = text.split_once(':')?;
-    let word = |at: usize| {
-        Some(
-            u32::from_str_radix(address.get(at * 8..at * 8 + 8)?, 16)
-                .ok()?
-                .to_ne_bytes(),
-        )
-    };
-    let ip = match address.len() {
-        8 => IpAddr::V4(Ipv4Addr::from(word(0)?)),
-        32 => {
-            let mut bytes = [0; 16];
-            for (at, part) in bytes.as_chunks_mut().0.iter_mut().enumerate() {
-                *part = word(at)?;
+    /// The first look at a stream takes most of a second.
+    pub fn streams(&self) -> io::Result<Option<Vec<IpAddr>>> {
+        if !self.media()? {
+            return Ok(None);
+        }
+        if !self.ear.on.swap(true, Ordering::SeqCst) {
+            let seat = self.clone();
+            let ear = thread::Builder::new()
+                .name("ear".into())
+                .stack_size(128 * 1024);
+            if let Err(e) = ear.spawn(move || seat.listen()) {
+                self.ear.on.store(false, Ordering::SeqCst);
+                return Err(e);
             }
-            // An IPv4 client of a socket for both looks like this.
-            Ipv6Addr::from(bytes).to_canonical()
+            thread::sleep(FIRST);
         }
-        _ => return None,
-    };
-    Some((ip, u16::from_str_radix(port, 16).ok()?))
-}
+        Ok(Some(self.ear.there(Instant::now())))
+    }
 
-/// The addresses of the host. None if they cannot be had, which only makes this less sure.
-fn own_addresses() -> Vec<IpAddr> {
-    let mut found = Vec::new();
-    let mut list = std::ptr::null_mut();
-    // SAFETY: getifaddrs makes a linked list that is ours until it is freed. An address is read as
-    // what its family says it is.
-    unsafe {
-        if libc::getifaddrs(&raw mut list) != 0 {
-            return found;
-        }
-        let mut entry = list;
-        while let Some(this) = entry.as_ref() {
-            if let Some(address) = this.ifa_addr.as_ref() {
-                match i32::from(address.sa_family) {
-                    libc::AF_INET => {
-                        let v4 = this.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
-                        found.push(Ipv4Addr::from(v4.sin_addr.s_addr.to_ne_bytes()).into());
-                    }
-                    libc::AF_INET6 => {
-                        let v6 = this.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
-                        found.push(Ipv6Addr::from(v6.sin6_addr.s6_addr).into());
-                    }
-                    _ => {}
+    /// Whether Sunshine has the sockets for a stream.
+    fn media(&self) -> io::Result<bool> {
+        let open = |table| {
+            self.network(table)
+                .map(|t| ports(&t).any(|p| MEDIA.contains(&p)))
+        };
+        // Without IPv6 the second table is not there.
+        Ok(open("udp")? || open("udp6").unwrap_or(false))
+    }
+
+    /// Ends with the stream. A socket keeps the network of a seat there, and with it the address,
+    /// which the next run of the seat needs.
+    fn listen(&self) {
+        // Whoever cannot listen does not try again and again: there is a stream all the same.
+        let ears = self.ears().unwrap_or_default();
+        while self.media().unwrap_or(false) {
+            thread::sleep(ROUND);
+            let now = Instant::now();
+            for ear in &ears {
+                while let Some(who) = sender(ear) {
+                    self.ear.note(who, now);
                 }
             }
-            entry = this.ifa_next;
         }
-        libc::freeifaddrs(list);
+        drop(ears);
+        self.ear.all().clear();
+        self.ear.on.store(false, Ordering::SeqCst);
     }
-    found
+
+    /// Sockets that get a copy of every ping. The thread that asks for them moves into the seat's
+    /// network and stays there, so it must have nothing else to do.
+    fn ears(&self) -> io::Result<Vec<OwnedFd>> {
+        let net = self.namespace("net")?;
+        // SAFETY: the descriptor is that of a namespace, and only this thread changes into it.
+        if unsafe { libc::setns(net.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        // The kernel hands over the head of an IPv4 packet, whose length is in its first byte, and
+        // leaves out that of an IPv6 packet. The port it goes to is the second number of the rest.
+        let v4 = [
+            step(libc::BPF_LDX | libc::BPF_B | libc::BPF_MSH, 0, 0),
+            step(libc::BPF_LD | libc::BPF_H | libc::BPF_IND, 0, 2),
+        ];
+        let v6 = [step(libc::BPF_LD | libc::BPF_H | libc::BPF_ABS, 0, 2)];
+        // There may be a seat without IPv6.
+        let sockets = [ear(libc::AF_INET, &v4), ear(libc::AF_INET6, &v6)];
+        Ok(sockets.into_iter().flatten().collect())
+    }
+}
+
+/// The local ports in one of the tables in /proc/PID/net. Lines that make no sense are left out.
+fn ports(table: &[u8]) -> impl Iterator<Item = u16> {
+    table.split(|b| *b == b'\n').skip(1).filter_map(|line| {
+        let mut words = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty());
+        let (_, port) = std::str::from_utf8(words.nth(1)?).ok()?.split_once(':')?;
+        u16::from_str_radix(port, 16).ok()
+    })
+}
+
+/// One instruction for the kernel's filter, which does not know more than 16 bits of `code`.
+fn step(code: u32, no: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: no,
+        k,
+    }
+}
+
+/// A raw socket that gets the pings and nothing else. `port` loads the port a packet goes to.
+fn ear(family: libc::c_int, port: &[libc::sock_filter]) -> io::Result<OwnedFd> {
+    let mut filter = port.to_vec();
+    filter.extend([
+        step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, VIDEO.into()),
+        // Enough of it for the socket to be told.
+        step(libc::BPF_RET | libc::BPF_K, 0, 64),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0),
+    ]);
+    let program = libc::sock_fprog {
+        len: filter.len() as libc::c_ushort,
+        filter: filter.as_mut_ptr(),
+    };
+    let kind = libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: the descriptor is new and ours. The program is as long as said, and the kernel makes
+    // a copy of it.
+    let socket = unsafe {
+        let socket = match libc::socket(family, kind, libc::IPPROTO_UDP) {
+            -1 => return Err(Error::last_os_error()),
+            fd => OwnedFd::from_raw_fd(fd),
+        };
+        let done = libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            (&raw const program).cast(),
+            size_of_val(&program) as libc::socklen_t,
+        );
+        if done != 0 {
+            return Err(Error::last_os_error());
+        }
+        socket
+    };
+    // What came in before the filter was there may be anything.
+    while sender(&socket).is_some() {}
+    Ok(socket)
+}
+
+/// Who has sent the next packet that lies there.
+fn sender(ear: &OwnedFd) -> Option<IpAddr> {
+    // SAFETY: zeroes are a valid address, the kernel is told how large the room for one is, and
+    // what it wrote is read as what its family says it is.
+    unsafe {
+        let mut from: libc::sockaddr_storage = std::mem::zeroed();
+        let mut size = size_of_val(&from) as libc::socklen_t;
+        let mut byte = 0u8;
+        let got = libc::recvfrom(
+            ear.as_raw_fd(),
+            (&raw mut byte).cast(),
+            1,
+            0,
+            (&raw mut from).cast(),
+            &raw mut size,
+        );
+        if got < 0 {
+            return None;
+        }
+        match i32::from(from.ss_family) {
+            libc::AF_INET => {
+                let v4 = (&raw const from).cast::<libc::sockaddr_in>().read();
+                Some(Ipv4Addr::from(v4.sin_addr.s_addr.to_ne_bytes()).into())
+            }
+            libc::AF_INET6 => {
+                let v6 = (&raw const from).cast::<libc::sockaddr_in6>().read();
+                Some(Ipv6Addr::from(v6.sin6_addr.s6_addr).to_canonical())
+            }
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -129,86 +229,48 @@ mod tests {
 
     const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
 
-    fn table(lines: &[&str]) -> Vec<Socket> {
-        let lines = lines.iter().map(|l| {
-            format!("   0: {l} 00000000:00000000 00:00000000 00000000  1000        0 4711 1\n")
-        });
-        parse(format!("{HEAD}{}", lines.collect::<String>()).as_bytes())
-    }
-
-    #[cfg(target_endian = "little")]
     #[test]
-    fn addresses() {
-        assert_eq!(
-            address("0100007F:BB75"),
-            Some(([127, 0, 0, 1].into(), 47989))
-        );
-        assert_eq!(
-            address("0000000000000000FFFF00000A01A8C0:BB8A"),
-            Some(([192, 168, 1, 10].into(), 48010))
-        );
-        assert_eq!(
-            address("000080FE00000000000000000100000A:0001"),
-            Some(("fe80::a00:1".parse().unwrap(), 1))
-        );
+    fn local_ports() {
+        let line = |address: &str| {
+            format!(
+                "   0: {address} 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 4711 1\n"
+            )
+        };
+        let v6 = "00000000000000000000000000000000:BB7F";
+        let table = [HEAD, &line("00000000:BB7E"), &line(v6)].concat();
+        let all: Vec<_> = ports(table.as_bytes()).collect();
+        assert_eq!(all, [47998, 47999]);
+        assert!(all.iter().all(|p| MEDIA.contains(p)));
         for bad in [
             "",
-            ":",
-            "0100007F",
-            "0100007F:",
-            "0100007:1",
-            "0100007G:1",
-            "0100007F:10000",
-            "\u{e4}\u{e4}\u{e4}\u{e4}:1",
+            HEAD,
+            "\n\n 0:\n",
+            "\n 0: x\n 1: 0:\n 2: 0:10000\n 3: :g\n",
         ] {
-            assert_eq!(address(bad), None, "{bad:?}");
+            assert_eq!(ports(bad.as_bytes()).count(), 0, "{bad:?}");
         }
+        assert_eq!(ports(b"\n\xff\xfe \xff:1\n 0: 0:16").count(), 1);
     }
 
-    #[cfg(target_endian = "little")]
     #[test]
-    fn who_streams() {
-        let idle = table(&[
-            "00000000:BB75 00000000:0000 0A",
-            "00000000:BB8A 00000000:0000 0A",
-        ]);
-        assert_eq!(idle.len(), 2);
-        let video = table(&["00000000:BB7E 00000000:0000 07"]);
-        let client = table(&["0A01A8C0:BB8A 1401A8C0:D431 01"]);
-        let gone = table(&["0A01A8C0:BB8A 1401A8C0:D431 06"]);
-        let host = table(&["0A01A8C0:BB75 0201A8C0:D431 01"]);
-        let other = table(&["0A01A8C0:0016 1401A8C0:D431 01"]);
-        let here = [[192, 168, 1, 2].into()];
-        let peer = Some(Some([192, 168, 1, 20].into()));
-        assert_eq!(stream(&[], &idle, &here), None);
-        assert_eq!(stream(&video, &idle, &here), Some(None));
-        assert_eq!(stream(&video, &client, &here), peer);
-        // The connection alone counts as well, but not one that is closing, nor one of the host.
-        assert_eq!(stream(&[], &client, &here), peer);
-        for tcp in [&gone, &host, &other] {
-            assert_eq!(stream(&[], tcp, &here), None);
-            assert_eq!(stream(&video, tcp, &here), Some(None));
+    fn whoever_is_silent_is_gone() {
+        let ear = Ear::default();
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(ear.there(at(0)).is_empty());
+        ear.note(ip(2), at(0));
+        ear.note(ip(1), at(300));
+        assert_eq!(ear.there(at(600)), [ip(2), ip(1)], "in the order they came");
+        // Not at the end of the first pause, wireless as they are.
+        ear.note(ip(1), at(2100));
+        assert_eq!(ear.there(at(2400)), [ip(2), ip(1)]);
+        assert_eq!(ear.there(at(2600)), [ip(1)]);
+        ear.note(ip(2), at(2700));
+        assert_eq!(ear.there(at(2800)), [ip(1), ip(2)], "it came back");
+        for n in 0..100 {
+            ear.note(ip(n), at(2800));
         }
-    }
-
-    #[test]
-    fn tables_that_make_no_sense() {
-        assert!(parse(b"").is_empty());
-        assert!(parse(HEAD.as_bytes()).is_empty());
-        assert!(
-            parse(
-                &[
-                    HEAD.as_bytes(),
-                    b"\xff\xfe : \n\n 0: x\n 1: 0:0 0:0 0\n 2: 00000000:0000"
-                ]
-                .concat()
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn the_host_knows_itself() {
-        assert!(own_addresses().iter().any(IpAddr::is_loopback));
+        assert_eq!(ear.there(at(2800)).len(), MOST);
     }
 }

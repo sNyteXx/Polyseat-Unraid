@@ -1,5 +1,5 @@
-//! What takes a while: bringing Polyseat up, sending a seat to a screen, handing the card to the virtual machine. One at
-//! a time, step by step, and every phone sees the same steps.
+//! What takes a while: bringing Polyseat up, sending a seat to a screen (see screens.rs), handing the card to the virtual
+//! machine. One at a time, step by step, and every phone sees the same steps.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -8,15 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::app::{App, Note};
-use crate::config::{Device, Open};
-use crate::devices::{Goal, Told};
-use crate::games::{self, Game, Shelf};
 use crate::play::{self, State, Tail, start_mark, stop_mark};
-use crate::seats::{AppView, DESKTOPS, SUNSHINE, SeatView};
-use crate::util::{self, lock, read};
+use crate::seats::SUNSHINE;
+use crate::util::{self, lock};
 use crate::watch;
 use crate::words::{self, DIRTY};
 
@@ -44,7 +41,7 @@ pub struct Step {
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct JobView {
     pub id: u64,
-    /// go, start, stop, repair, seat, vm, free
+    /// go, leave, start, stop, repair, seat, vm, free
     pub kind: &'static str,
     pub title: String,
     pub steps: Vec<Step>,
@@ -69,13 +66,33 @@ pub struct Jobs {
 #[derive(Debug, PartialEq)]
 pub enum No {
     Because(String),
-    /// It can be done if the person says yes to this.
-    Ask(String),
+    /// It can be done if the person says which of these it is to be.
+    Ask(String, Vec<Way>),
+}
+
+/// One answer to a question, and what the request has to say on top for it.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Way {
+    t: String,
+    with: Value,
+}
+
+impl Way {
+    pub fn new(t: impl Into<String>, with: Value) -> Way {
+        Way { t: t.into(), with }
+    }
+}
+
+impl No {
+    /// A question that only has a yes.
+    pub fn yes(question: String, yes: &str) -> No {
+        No::Ask(question, vec![Way::new(yes, json!({ "force": true }))])
+    }
 }
 
 impl fmt::Display for No {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let (No::Because(t) | No::Ask(t)) = self;
+        let (No::Because(t) | No::Ask(t, _)) = self;
         f.write_str(t)
     }
 }
@@ -92,16 +109,16 @@ impl From<&str> for No {
     }
 }
 
-struct Plan {
+pub struct Plan {
     kind: &'static str,
     title: String,
     steps: Vec<(&'static str, String, u32)>,
-    dev: String,
-    seat: String,
+    pub dev: String,
+    pub seat: String,
 }
 
 impl Plan {
-    fn new(kind: &'static str, title: impl Into<String>) -> Plan {
+    pub fn new(kind: &'static str, title: impl Into<String>) -> Plan {
         Plan {
             kind,
             title: title.into(),
@@ -111,13 +128,13 @@ impl Plan {
         }
     }
 
-    fn step(mut self, key: &'static str, text: impl Into<String>, seconds: u32) -> Plan {
+    pub fn step(mut self, key: &'static str, text: impl Into<String>, seconds: u32) -> Plan {
         self.steps.push((key, text.into(), seconds));
         self
     }
 
     /// The times are from the owner's log: the longest part is other programs letting go of the card.
-    fn session(self) -> Plan {
+    pub fn session(self) -> Plan {
         self.step("check", "Pakete prüfen", 6)
             .step("card", "GPU übernehmen", 34)
             .step("base", "Container-Dienst starten", 38)
@@ -139,7 +156,7 @@ pub struct Run {
 
 const TICK: Duration = Duration::from_millis(400);
 
-const OFF: &str = "Abgebrochen";
+pub const OFF: &str = "Abgebrochen";
 
 impl Run {
     fn change(&self, f: impl FnOnce(&mut JobView)) {
@@ -151,7 +168,7 @@ impl Run {
     }
 
     /// This step begins, everything before it is done. A step that was not planned goes unseen.
-    fn step(&self, key: &str) {
+    pub fn step(&self, key: &str) {
         self.change(|v| {
             let Some(i) = v.steps.iter().position(|s| s.key == key) else {
                 return;
@@ -167,12 +184,12 @@ impl Run {
         });
     }
 
-    fn hint(&self, text: &str) {
+    pub fn hint(&self, text: &str) {
         self.change(|v| text.clone_into(&mut v.hint));
     }
 
     /// Asks again and again until there is an answer.
-    fn wait<T>(
+    pub fn wait<T>(
         &self,
         limit: u64,
         late: &str,
@@ -196,7 +213,7 @@ impl Run {
     }
 
     /// Runs something that cannot be interrupted beside the job, so that the job can still show progress or be cancelled.
-    fn beside<T: Send + 'static>(
+    pub fn beside<T: Send + 'static>(
         &self,
         f: impl FnOnce(&App) -> Result<T, String> + Send + 'static,
     ) -> Arc<Mutex<Option<Result<T, String>>>> {
@@ -240,7 +257,7 @@ impl Jobs {
     }
 }
 
-fn begin(
+pub fn begin(
     app: &Arc<App>,
     plan: Plan,
     work: impl FnOnce(&Run) -> Result<(), String> + Send + 'static,
@@ -343,7 +360,7 @@ fn finish(run: &Run, result: Result<(), String>) {
 // ------------------------------------------------------------------ session
 
 /// Brings a play session up, or joins one that is already on its way.
-fn session(run: &Run) -> Result<(), String> {
+pub fn session(run: &Run) -> Result<(), String> {
     let app = &run.app;
     let mut state = app.play.look().state;
     if matches!(state, State::Stopping | State::Busy) {
@@ -465,7 +482,7 @@ fn end_session(run: &Run) -> Result<(), String> {
 }
 
 /// A machine that has the card is never pushed aside by something that only meant to start a game.
-fn card_is_free(app: &App) -> Result<(), No> {
+pub fn card_is_free(app: &App) -> Result<(), No> {
     let card = lock(&app.card);
     if card.owner == "vm" {
         return Err(No::Because(format!(
@@ -600,9 +617,7 @@ fn listens(ip: Option<IpAddr>, port: u16) -> bool {
     })
 }
 
-const SUNSHINE_WEB: u16 = 47990;
-
-fn seat_up(run: &Run, name: &str) -> Result<(), String> {
+pub fn seat_up(run: &Run, name: &str) -> Result<(), String> {
     let app = &run.app;
     let mut asked = false;
     run.step("seat");
@@ -714,422 +729,6 @@ pub fn update(app: &Arc<App>, name: &str) -> Result<u64, No> {
         watch::seats(app);
         result
     })
-}
-
-/// Ends what Sunshine started, the way Moonlight's own "Quit" does. The next device can then start something else.
-fn quit_app(app: &App, name: &str) -> Result<(), String> {
-    let ip = app
-        .seats
-        .addresses(name)
-        .0
-        .ok_or("Der Seat hat keine Adresse")?;
-    let secrets = read(
-        &app.daemon.state_dir().join(format!("secrets/{name}.json")),
-        4096,
-    )
-    .ok_or("Die Anmeldung für Sunshine fehlt")?;
-    let secrets: Value = serde_json::from_str(&secrets)
-        .map_err(|_| "Die Anmeldung für Sunshine ist nicht lesbar")?;
-    let word = |k: &str| secrets[k].as_str().unwrap_or("").to_owned();
-    let login = format!(
-        "Basic {}",
-        util::b64(format!("{}:{}", word("sunshine_user"), word("sunshine_password")).as_bytes())
-    );
-    let root = util::open_root(&games::root(&app.paths, name)).map_err(|e| e.to_string())?;
-    let pem = util::read_in(
-        &root,
-        "/home/player/.config/sunshine/credentials/cacert.pem",
-        1 << 16,
-    )
-    .map_err(|e| format!("Sunshines Zertifikat fehlt: {e}"))?;
-    let trust = httpc::Trust::pinned_pem(&pem).map_err(|e| e.to_string())?;
-    let req = httpc::Request {
-        method: "POST",
-        path: "/api/apps/close",
-        headers: &[
-            ("Authorization", &login),
-            ("Content-Type", "application/json"),
-        ],
-        body: b"{}",
-        // Its undo commands give a game ten seconds to end by itself.
-        timeout: Duration::from_secs(45),
-        max_body: 1 << 16,
-    };
-    let r = httpc::send(
-        &httpc::Target::Tls {
-            host: ip.to_string(),
-            port: SUNSHINE_WEB,
-            trust,
-        },
-        &req,
-    )
-    .map_err(|e| format!("Sunshine antwortet nicht: {e}"))?;
-    if r.status == 200 {
-        Ok(())
-    } else {
-        Err(format!("Sunshine sagt {}", r.status))
-    }
-}
-
-/// Starts an entry inside a running seat, the way Sunshine would.
-pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
-    let line = match game.run.as_deref() {
-        Some("") => return Err(format!("„{}“ startet nichts", game.n)),
-        Some(line) => line,
-        None => {
-            return Err(format!(
-                "„{}“ hat zu lange Befehle für das Board. Starte es in Moonlight.",
-                game.n
-            ));
-        }
-    };
-    let was = app.seats.view(name).and_then(|v| v.app).unwrap_or_default();
-    let mut env = format!(
-        "export SUNSHINE_APP_ID={} SUNSHINE_APP_NAME={}",
-        game.id,
-        util::quote(&game.n)
-    );
-    if was.fps > 0 {
-        env.push_str(&format!(" SUNSHINE_CLIENT_WIDTH={} SUNSHINE_CLIENT_HEIGHT={} SUNSHINE_CLIENT_FPS={} SUNSHINE_CLIENT_HDR={}", was.w, was.h, was.fps, was.hdr));
-    }
-    let seat = app.seats.open(name)?;
-    seat.exec(&format!("{env}; {line}"))
-        .map_err(|e| e.to_string())
-}
-
-fn end_what_runs(run: &Run, v: &SeatView) -> Result<(), String> {
-    let app = &run.app;
-    run.step("quit");
-    if v.game.is_some() {
-        app.seats
-            .open(&v.n)?
-            .end_game()
-            .map_err(|e| e.to_string())?;
-    }
-    if v.app.is_some() {
-        quit_app(app, &v.n)?;
-        run.wait(45, "Das laufende Spiel lässt sich nicht beenden", || {
-            watch::seats(app);
-            app.seats
-                .view(&v.n)
-                .is_none_or(|v| v.app.is_none())
-                .then_some(Ok(()))
-        })?;
-    }
-    Ok(())
-}
-
-// ------------------------------------------------------------ to the screen
-
-pub struct Go {
-    pub device: String,
-    pub seat: String,
-    /// None: whatever runs there. The picture moves.
-    pub app: Option<u32>,
-    pub force: bool,
-}
-
-/// The game of this entry runs already, whatever entry it was started from: only its picture has to move.
-fn runs(v: &SeatView, w: &Game) -> bool {
-    v.game.as_ref().is_some_and(|g| g.g == Some(w.id))
-}
-
-/// Sunshine still has the entry open, but its game is over. Opened once more it would show a desktop and start nothing.
-fn over(v: &SeatView, w: &Game) -> bool {
-    let open = |a: &AppView| a.n == w.n && a.since + 60 < util::now();
-    w.seen && v.game.is_none() && v.app.as_ref().is_some_and(open)
-}
-
-/// What ends when the seat starts something else: its game, or whatever an entry started that the board cannot tell about.
-fn at_stake(v: &SeatView, shelf: &Shelf) -> Option<String> {
-    if let Some(g) = &v.game {
-        return Some(g.n.clone());
-    }
-    let name = &v.app.as_ref()?.n;
-    let nothing =
-        DESKTOPS.contains(&name.as_str()) || shelf.games.iter().any(|g| g.n == *name && g.seen);
-    (!nothing).then(|| name.clone())
-}
-
-pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
-    let d = app.device(&g.device).ok_or("Dieses Gerät gibt es nicht")?;
-    let v = app
-        .seats
-        .opened(&g.seat)
-        .ok_or("Diesen Seat gibt es nicht")?;
-    let shelf = app
-        .seats
-        .shelf(&g.seat)
-        .ok_or("Diesen Seat gibt es nicht")?;
-    let find = |id: u32| shelf.games.iter().find(|x| x.id == id).cloned();
-    let wanted = match g.app {
-        Some(id) => Some(find(id).ok_or("Diesen Eintrag gibt es nicht mehr")?),
-        None => None,
-    };
-    if !shelf
-        .clients
-        .iter()
-        .any(|c| c.on && d.clients.contains(&c.n))
-    {
-        return Err(No::Because(format!(
-            "{} ist mit {} noch nicht gekoppelt. Öffne dort Moonlight und wähle {}, dann fragt das Board hier nach der PIN.",
-            d.name, v.label, v.label
-        )));
-    }
-    let state = app.play.look().state;
-    match state {
-        State::Running => {}
-        State::Recover => return Err(DIRTY.into()),
-        _ => card_is_free(app)?,
-    }
-    let up = state == State::Running;
-    let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
-    let start = wanted.as_ref().filter(|w| !runs(&v, w));
-    let differs = start.is_some_and(|w| {
-        v.app.as_ref().is_some_and(|a| a.n != w.n)
-            || v.game.as_ref().is_some_and(|x| x.g != Some(w.id))
-    });
-    if here && !differs && start.is_none_or(|w| v.app.is_some() && !over(&v, w)) {
-        return Err(No::Because(format!(
-            "{} läuft schon am {}",
-            v.label, d.name
-        )));
-    }
-    let running = at_stake(&v, &shelf);
-    if let (true, false, Some(old), Some(new)) = (differs, g.force, &running, start) {
-        return Err(No::Ask(format!(
-            "„{old}“ läuft noch auf {}. Beenden und „{}“ starten? Nicht gespeicherter Fortschritt ist weg.",
-            v.label, new.n
-        )));
-    }
-
-    let what = wanted
-        .as_ref()
-        .map(|w| w.n.clone())
-        .or_else(|| running.clone())
-        .unwrap_or_else(|| v.label.clone());
-    let mut plan = Plan::new("go", format!("{what} am {}", d.name));
-    if !up {
-        plan = plan.session();
-    }
-    if !up || !v.ready {
-        plan = plan.step("seat", format!("{} hochfahren", v.label), 14);
-    }
-    // A game ends only once the other screen has let go. If the stream there goes on, so does the game.
-    if !here && let Some(s) = &v.stream {
-        let from = app
-            .device(&s.dev)
-            .map_or_else(|| "anderen Gerät".into(), |d| d.name);
-        plan = plan.step("leave", format!("Bild vom {from} lösen"), 4);
-    }
-    if differs && let Some(old) = &running {
-        plan = plan.step("quit", format!("„{old}“ beenden"), 8);
-    }
-    plan = if here {
-        plan.step("launch", format!("„{what}“ starten"), 2)
-    } else {
-        plan.step("open", format!("Moonlight am {} öffnen", d.name), 5)
-            .step("picture", "Auf das Bild warten", 8)
-    };
-    plan.dev.clone_from(&d.id);
-    plan.seat.clone_from(&v.n);
-    begin(app, plan, move |run| {
-        to_screen(run, &d, &g.seat, wanted, g.force)
-    })
-}
-
-fn to_screen(
-    run: &Run,
-    d: &Device,
-    name: &str,
-    wanted: Option<Game>,
-    force: bool,
-) -> Result<(), String> {
-    let app = &run.app;
-    session(run)?;
-    seat_up(run, name)?;
-    // Everything may have changed while Polyseat came up, or since the page was drawn.
-    watch::seats(app);
-    let v = app
-        .seats
-        .opened(name)
-        .ok_or("Diesen Seat gibt es nicht mehr")?;
-    let shelf = app
-        .seats
-        .shelf(name)
-        .ok_or("Diesen Seat gibt es nicht mehr")?;
-    let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
-    let wanted = wanted.filter(|w| !runs(&v, w));
-
-    if let Some(w) = &wanted {
-        let other = v.app.as_ref().is_some_and(|a| a.n != w.n);
-        let game = v.game.as_ref().is_some_and(|g| g.g != Some(w.id));
-        if game && !force {
-            return Err("Dort läuft inzwischen ein anderes Spiel".into());
-        }
-        if here {
-            if game && let Ok(seat) = app.seats.open(name) {
-                run.step("quit");
-                seat.end_game().map_err(|e| e.to_string())?;
-            }
-            run.step("launch");
-            return launch(app, name, w);
-        }
-        if other || game || over(&v, w) {
-            leave(run, name, &v, "")?;
-            end_what_runs(run, &v)?;
-        }
-    }
-    leave(run, name, &v, " Das Spiel läuft weiter.")?;
-
-    // Taking over needs the entry Sunshine has open, by its own number for it, not the one somebody would like.
-    let open = v.app.as_ref().and_then(|a| Some((a.id?, a.n.clone())));
-    let desktop = || {
-        let listed = |n: &&str| shelf.games.iter().find(|g| g.n == *n);
-        let g = DESKTOPS.iter().find_map(listed);
-        g.or(shelf.games.first()).map(|g| (g.id, g.n.clone()))
-    };
-    let (id, entry) = wanted
-        .map(|w| (w.id, w.n))
-        .or(open)
-        .or_else(desktop)
-        .ok_or("Der Seat bietet nichts an")?;
-    let host = app
-        .seats
-        .addresses(name)
-        .1
-        .ok_or("Der Seat hat keine Adresse im Heimnetz")?;
-    let goal = Goal {
-        uuid: shelf.uuid.clone(),
-        host: host.to_string(),
-        app: id,
-        name: entry.clone(),
-    };
-    run.step("open");
-    // Whoever does not look at the board is told that it is their turn.
-    let call = |text: &str| {
-        run.hint(text);
-        if !app.hub.watched() {
-            app.page(Note {
-                k: "job",
-                t: format!("{} ist bereit", v.label),
-                b: text.into(),
-                u: "start",
-                a: vec![],
-                ttl: 600,
-                urgent: true,
-            });
-        }
-    };
-    // So long as nobody has set the helper up that a device is to have, somebody has to do its work.
-    let by_hand = match d.open {
-        Open::Hand => true,
-        Open::Helper => !app.store.get(|c| c.helped(d)),
-        _ => false,
-    };
-    let mut limit = 60;
-    // A laptop or a tablet that sleeps comes by as soon as it wakes up. Nothing is lost if somebody opens Moonlight there
-    // before that.
-    let mut there = by_hand || app.devices.there(d);
-    if !there {
-        call(&format!(
-            "{} meldet sich nicht. Mach es an oder weck es auf, dann geht es von selbst weiter.",
-            d.name
-        ));
-        let late = format!("{} hat sich nicht gemeldet", d.name);
-        there = run.wait(900, &late, || match app.seats.watched(name) {
-            Ok(Some(_)) => Some(Ok(false)),
-            Err(e) => Some(Err(e)),
-            Ok(None) => app.devices.there(d).then_some(Ok(true)),
-        })?;
-        run.hint("");
-    }
-    if by_hand {
-        run.step("picture");
-        call(&format!(
-            "Öffne Moonlight am {} und wähle {}, „{entry}“",
-            d.name, v.label
-        ));
-        limit = 900;
-    } else if there {
-        if !d.proven {
-            run.hint(&format!(
-                "Fragt der Bildschirm am {} etwas, bestätige es dort einmal",
-                d.name
-            ));
-        }
-        let home = app.store.get(|c| c.home.clone());
-        let (device, target) = (d.clone(), goal.clone());
-        let done = run.beside(move |app| app.devices.open(&device, &home, &target));
-        // Up to 40 s for a yes on the screen, and most of a minute for a TV that takes its time.
-        let told = run
-            .wait(130, "Das Gerät antwortet nicht", || lock(&done).clone())
-            .map_err(|e| match e.as_str() {
-                OFF => e,
-                _ => format!("{}: {e}", d.name),
-            })?;
-        run.step("picture");
-        if told == Told::Locked {
-            call(&format!("Entsperr {}, dann kommt das Bild.", d.name));
-            limit = 900;
-        }
-    }
-    let late = format!("Am {} kam kein Bild an", d.name);
-    let peer = run.wait(limit, &late, || match app.seats.watched(name) {
-        Ok(Some(peer)) => Some(Ok(peer)),
-        Ok(None) => None,
-        Err(e) => Some(Err(e)),
-    })?;
-    if let Some(ip) = peer {
-        app.seats.remember(ip, &d.id);
-    }
-    if !by_hand && !d.proven {
-        let _ = app.store.edit(|c| {
-            c.devices
-                .iter_mut()
-                .filter(|x| x.id == d.id)
-                .for_each(|x| x.proven = true);
-            Ok(())
-        });
-        app.show_devices();
-    }
-    Ok(())
-}
-
-/// Sunshine lets nobody in while somebody streams, so the old picture has to go first. Whoever has to end the stream by
-/// hand is told what becomes of the game.
-fn leave(run: &Run, name: &str, v: &SeatView, game: &str) -> Result<(), String> {
-    let app = &run.app;
-    if app.seats.watched(name)?.is_none() {
-        return Ok(());
-    }
-    run.step("leave");
-    let from = v.stream.as_ref().and_then(|s| app.device(&s.dev));
-    let title = from.as_ref().map_or_else(
-        || "Gerät, das gerade streamt".to_owned(),
-        |d| d.name.clone(),
-    );
-    let mut limit = 180;
-    let home = app.store.get(|c| c.home.clone());
-    if let Some(d) = from.filter(|d| !matches!(d.open, Open::Hand)) {
-        let done = run.beside(move |app| app.devices.leave(&d, &home));
-        match run.wait(40, "keine Antwort", || lock(&done).clone()) {
-            Ok(()) => limit = 40,
-            Err(e) => crate::log!("the picture did not leave by itself: {e}"),
-        }
-    }
-    if limit > 40 {
-        run.hint(&format!("Beende den Stream am {title}.{game}"));
-    }
-    run.wait(
-        limit,
-        &format!("Am {title} läuft der Stream noch"),
-        || match app.seats.watched(name) {
-            Ok(None) => Some(Ok(())),
-            Ok(Some(_)) => None,
-            Err(e) => Some(Err(e)),
-        },
-    )
 }
 
 /// For actions that must not cross a running job.

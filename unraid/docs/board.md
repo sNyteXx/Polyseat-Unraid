@@ -11,7 +11,9 @@ the Shield, and the board sends it there. It works **in the home network only**.
 - **One tap from nothing to the picture.** Choose a device and a game: the board starts the play session, the seat, the
   game and Moonlight on that device, and shows each step while it happens. Whoever changes their mind is told if Polyseat
   comes up all the same, and can send it off again at once.
-- **Move the picture.** While somebody plays, another device takes over; the game goes on. Another game asks first.
+- **Move the picture, or show it twice.** While somebody plays, another device takes over and the game goes on. The board
+  asks first what becomes of the picture where it is: it ends there, or it stays on both. Another game asks, too.
+- **End the picture on a device** from the phone, without ending the game.
 - **Pair.** A device that wants to pair is announced on the phone, and the PIN is typed there.
 - **Warn before memory ends the session**, at a limit the owner chooses (7 GB at first; the controller ends a session at
   4 GB). The same for the seats' own storage, which has a quota: below 12 GB, the controller wants 8 GB.
@@ -20,7 +22,7 @@ the Shield, and the board sends it there. It works **in the home network only**.
 - **End a game that hangs**, without ending Steam or the seat.
 - **Devices:** everything that Moonlight is paired on, once each, with its seats, and the keyboards, mice and controllers
   that are plugged into the server for a seat.
-- Bring a window to the front, close one, start another entry, fit the picture to the device, refresh Steam.
+- Bring a window of the seat to the front, close one, start another entry, fit the picture to the device, refresh Steam.
 - Start, stop, restart and update seats; start, stop and recover the play session.
 - Hand the GPU to the owner's virtual machine and take it back.
 - **Values:** every CPU thread, its temperature, power and clock; the GPU with what holds it; memory by owner, the
@@ -121,17 +123,48 @@ the board what is on that tablet: for Artemis write `com.limelight.noir` there b
 
 A helper asks the board for work, so it needs no open port and no address, and it is there again when its device is. A
 laptop or a tablet that sleeps is no error: the job says so on the phone and waits for a quarter of an hour until somebody
-wakes it up, and if Moonlight is opened there by hand meanwhile, that is as good. A tablet whose screen is locked gets the
-order all the same, and the phone says that it has to be unlocked for the picture. For a device that is to have a helper
-and never got one, the board does what it does by hand.
+wakes it up. Until then nothing ends anywhere else. If Moonlight is opened there by hand meanwhile, that is as good, and
+the board does what is left to do: it starts the game and ends the other picture. A tablet whose screen is locked gets
+the order all the same, and the phone says that it has to be unlocked for the picture. For a device that is to have a
+helper and never got one, the board does what it does by hand.
 
 By hand on an Android tablet, a shortcut on the home screen is the short way: hold a game in Moonlight and choose *Create
 shortcut*. One tap on it, as soon as the board says that the seat is ready, opens the seat with that game.
 
-A seat shows its picture on one device at a time, so before it moves to another one the old stream has to end. Where the
-board opens Moonlight, it ends the stream there, too. Where somebody opens it by hand, the board asks for that, waits for
-three minutes and then gives up, and nothing has changed. It could not do it from the server: Sunshine lets go of a device
-that is disabled (`/api/clients/update`), but if nobody else is watching, it ends what runs in the seat along with it.
+On a PC Moonlight can be behind other windows. Whoever taps the device that has the picture already gets it to the front
+there (helper for Windows from version 2 on). Android needs nothing like that: Moonlight ends its stream as soon as
+nobody sees it.
+
+### When the seat is on another device already
+
+The phone asks: *Dort beenden* or, where that is possible, *Auf beiden zeigen*. How the picture ends over there depends on
+who can do it, in this order:
+
+1. Something else is to start: Sunshine closes the entry that is open, and every stream ends with it.
+2. The board opens Moonlight on that device: then it also ends the stream there.
+3. Nothing runs that could be lost, only a desktop: as 1.
+4. Two devices are possible (below): the new one opens first, and as soon as it has the picture the board has Sunshine
+   end the other stream. For that it takes away the permission of that device and gives it back at once
+   (`/api/clients/update`). Never the last stream: with that one Sunshine ends the game as well.
+5. Somebody has to end the stream there by hand. The board says so, waits for three minutes and gives up after that, and
+   nothing has changed.
+
+**Two devices at once** need a Sunshine that loads CUDA's functions only once. The one in the seats, 2026.914.233613-1.2,
+does it anew for every stream while the streams that are there use them, and about one time in three that is the end of
+all of them (upstream #6014, corrected on 2026-11-08). The board looks at the version that pacman has written down in the
+seat, and offers both only from the build 1.3 of that release or from Sunshine 2026.1109 on (`games::shares`).
+
+There is one picture, so both see the same, in the size and at the rate of the one that came first: Sunshine runs its
+commands for that only when a device comes while no other one is there. The board does the same for a device that is left
+alone because the board has ended the other pictures. For one that is left alone because somebody has ended a stream by
+hand, and at any other time, there is *Bild anpassen*. The board needs to have met a device alone once to know its size.
+
+Who has the picture is not in Sunshine's interface, and nothing keeps a connection open during a stream. But every
+Moonlight says twice a second where its video is to go. While Sunshine streams, the board listens for that in the seat's
+own network, to nothing but the port for the video, and takes the addresses it comes from (`crates/seatio/src/stream.rs`).
+An address belongs to a device if the board opens Moonlight there over ADB, if its helper asks from there, if it was alone
+when Sunshine wrote its name down, or if the board had just sent the picture to it. A device that is none of these is
+*ein unbekanntes Gerät*.
 
 Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
 on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
@@ -192,6 +225,7 @@ puts that beside the window in front.
 | The entry that is open | Polyseat's note in the seat: for whom, which size. Once that is gone Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
+| Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
 polyseatd runs only during a play session. The board does not, so it shows the machine at any time and can start one. It
@@ -245,7 +279,7 @@ connection, HTTP/1.1 over TLS, `Authorization: Bearer KEY`.
 | `POST /api/join`, body `{"code", "name"}`, without a key | `{"id", "key"}`. The key is said this once |
 | `GET /api/state` | everything, one JSON object |
 | `GET /api/events` | server-sent events: `hello` with `now`, `version` and `me` (the id of the key that asks), then the sections that changed, and `beat` after 4 s without news |
-| `POST /api/do`, body `{"do": …}` | 200, or 409 with `error` (why not) or `ask` (repeat with `"force": true`) |
+| `POST /api/do`, body `{"do": …}` | 200, or 409 with `error` (why not), or with a question: `ask` is its text and `ways` the answers, each with a label `t` and with what to add to the same request in `with` |
 | `GET /api/shot?seat=&w=` | a JPEG of the seat's screen |
 | `GET /api/art?seat=&id=&v=` | the cover of an entry. It needs no key but the entry's `art` from the state as `v`, because a page loads its pictures without a header |
 | WebSocket `/api/remote?seat=`, protocols `board` and the key | touchpad and keyboard |
@@ -274,9 +308,11 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `play_start`, `play_stop`, `play_recover` | |
 | `play_extend`, `sleep` | `minutes`. The answer of the first has the new end in `until`, and `last` when the 24 h are used up. `sleep` with 0 ends the timer |
 | `mode` | `to`: `polyseat`, `vm` or `frei` |
-| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it |
+| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves |
+| `leave` | `seat`, `device`?: the picture ends there, the game goes on |
 | `cancel`, `dismiss` | the job that runs, or the one that failed |
-| `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `fit`, `kill_game` | `seat` |
+| `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `kill_game` | `seat` |
+| `fit` | `seat`, `device`?: the picture takes the size of that device |
 | `focus`, `close_window` | `seat`, `id` of the window |
 | `launch` | `seat`, `app` |
 | `pair` | `seat`, `pin`, `name`; `pair_discard` and `unpair` with `seat`, `id` |
@@ -303,7 +339,7 @@ A helper has a key of another kind, which is good for these three and nothing el
 
 | Request | |
 |---|---|
-| `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}` |
+| `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}`, and from `v=2` on also `"cmd": "front"`: bring the stream to the front |
 | `POST /api/helper/done` | `{"id", "ok": true}`, with `"locked": true` if nobody sees it before the screen is unlocked, or `{"id", "ok": false, "error"}` |
 | `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what somebody has to do there first (`moonlight`, `overlay`, `battery`, `notify`). The sheet of the device shows it. The one for Windows does not say this |
 

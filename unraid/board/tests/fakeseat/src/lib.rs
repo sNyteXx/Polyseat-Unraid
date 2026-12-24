@@ -93,9 +93,14 @@ impl Seat {
         File::open(self.root.join(format!("mnt/cache/polyseat/incus/incus/storage-pools/default/containers/{}/rootfs{path}", self.name)))
     }
 
-    pub fn stream(&self) -> io::Result<Option<Option<IpAddr>>> {
-        // "?" is somebody whose address cannot be told.
-        Ok(self.now()?["peer"].as_str().map(|p| p.parse().ok()))
+    pub fn streams(&self) -> io::Result<Option<Vec<IpAddr>>> {
+        // One address or a list of them, and "?" is somebody whose address cannot be told.
+        let now = self.now()?;
+        let all: Vec<&str> = match &now["peer"] {
+            Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
+            one => one.as_str().into_iter().collect(),
+        };
+        Ok((!all.is_empty()).then(|| all.iter().filter_map(|p| p.parse().ok()).collect()))
     }
 
     pub fn windows(&self) -> io::Result<Vec<Window>> {
