@@ -100,8 +100,8 @@ document.addEventListener('pointerup', () => setTimeout(() => $$('[data-curve].o
 
 /* What stood out whenever a game stuttered. It says what was to be seen and no more: whoever worked then need not be to blame. */
 function because(p) {
-  const w = p.why, [t, more] = !w ? [] : { who: [`während ${w.n} rechnete`, `Das waren zusammen ${dur(w.s)} mit rund ${de(w.cores, 1)}\u00a0Kernen.`], own: ['während das Spiel selbst viel rechnete', 'Meist lädt es dann oder baut Shader. Beim nächsten Mal ruckelt es dort oft weniger.'], vram: ['während der Grafikspeicher voll war', 'Kleinere Texturen helfen dann am meisten.'] }[w.k] || ['', 'Nichts anderes war auffällig oft beschäftigt, wenn es geruckelt hat.'];
-  return w && h`<p class="cause" data-key="cause"><b>${!t ? 'Am Server lag es wohl nicht' : w.hits >= p.hits ? `Alle ${p.hits} Ruckler kamen, ${t}` : `${w.hits} von ${p.hits} Rucklern kamen, ${t}`}</b><small>${more}</small></p>`;
+  const w = p.why, [t, more] = !w ? [] : { who: [`während ${w.n} rechnete`, `Das waren zusammen ${dur(w.s)} mit rund ${de(w.cores, 1)}\u00a0Kernen.`], own: ['während das Spiel selbst viel rechnete', 'Meist lädt es dann oder baut Shader. Beim nächsten Mal ruckelt es dort oft weniger.'], vram: ['während der Grafikspeicher voll war', 'Kleinere Texturen helfen dann am meisten.'], cpu: ['während der Prozessor voll war', `Am meisten rechnete ${w.n}, im Schnitt mit ${de(w.cores, 1)}\u00a0Kernen.`] }[w.k] || ['', 'Nichts anderes hat auffällig oft gerechnet, wenn es geruckelt hat.'], most = w?.k === 'cpu' && w.s * 2 >= p.s;
+  return w && h`<p class="cause" data-key="cause"><b>${!t ? 'Am Server war nichts auffällig' : most ? 'Der Prozessor war die meiste Zeit voll' : w.hits >= p.hits ? `Alle ${p.hits} Ruckler kamen, ${t}` : `${w.hits} von ${p.hits} Rucklern kamen, ${t}`}</b><small>${more}</small></p>`;
 }
 SHEETS.play = x => {
   const p = report(x.id); if (!p) return h`<p>Diese Auswertung gibt es nicht mehr.</p>`;

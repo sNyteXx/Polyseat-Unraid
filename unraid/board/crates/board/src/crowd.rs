@@ -3,6 +3,9 @@
 //! Every container, the other seats, the virtual machine and the rest of the server are looked at, each as a whole: how much
 //! processor time has it used since the last look? With sixty of them somebody is always busy at the wrong moment. So a name
 //! is only given if its busy moments and those of the game go together far more often than chance would have it.
+//!
+//! Some are never idle. What such a one does all the time says nothing about a single moment, but what it does on top of
+//! that may, and so there are several steps of being busy.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -15,6 +18,10 @@ use crate::util::tenth;
 
 /// Whoever uses fewer cores than this disturbs nobody.
 const BUSY: f64 = 2.0;
+/// So many cores or more are a step. Each is looked at by itself.
+const STEPS: [f64; 6] = [BUSY, 3.0, 5.0, 8.0, 12.0, 18.0];
+/// With this share of all cores in use whoever wants one has to wait for it.
+const PACKED: f64 = 0.9;
 /// Hitches that follow each other within so many seconds have one reason between them.
 const APART: f64 = 10.0;
 /// One reason is no pattern, and neither are two.
@@ -23,42 +30,61 @@ const OFTEN: u32 = 3;
 const CHANCE: f64 = 0.01;
 /// This share of its memory, and the card has to move things out before others get in.
 const FULL: f64 = 0.95;
+
 /// Tells from one look to the next who has used how much.
 #[derive(Default)]
 pub struct Crowd {
     used: HashMap<String, u64>,
+    total: u64,
     at: Option<Instant>,
+    threads: usize,
+}
+
+/// What everybody has done since the last look.
+#[derive(Default)]
+pub struct Others {
+    /// So many cores each has used, by name. Empty at the first look, for nobody knows yet.
+    pub cores: Vec<(String, f64)>,
+    /// The share of all cores that was in use.
+    pub load: f64,
 }
 
 impl Crowd {
-    /// So many cores everybody has used since the last look, by name. At the first look nobody knows.
-    pub fn look(&mut self, app: &App) -> Vec<(String, f64)> {
+    pub fn look(&mut self, app: &App) -> Others {
+        if self.threads == 0 {
+            self.threads = host::threads(&app.paths).max(1);
+        }
         let now = Instant::now();
-        let used: HashMap<String, u64> = everybody(app).into_iter().collect();
+        let (all, total) = everybody(app);
         let since = self
             .at
             .replace(now)
             .map_or(0.0, |t| (now - t).as_secs_f64());
-        let old = std::mem::replace(&mut self.used, used);
+        let old = std::mem::replace(&mut self.used, all.into_iter().collect());
+        let before = std::mem::replace(&mut self.total, total);
         if since < 0.2 {
-            return Vec::new();
+            return Others::default();
         }
-        let cores = |(n, us): (&String, &u64)| {
+        let cores = |us: u64| us as f64 / 1e6 / since;
+        let more = |(n, us): (&String, &u64)| {
             let more = us.checked_sub(*old.get(n)?)?;
-            Some((n.clone(), more as f64 / 1e6 / since))
+            Some((n.clone(), cores(more)))
         };
-        self.used.iter().filter_map(cores).collect()
+        Others {
+            cores: self.used.iter().filter_map(more).collect(),
+            load: cores(total.saturating_sub(before)) / self.threads as f64,
+        }
     }
 
     /// Nobody plays, so nobody asks.
     pub fn rest(&mut self) {
-        self.used.clear();
-        self.at = None;
+        *self = Crowd::default();
     }
 }
 
-/// The processor time of everybody so far, in microseconds. The names are for people, in the middle of a sentence.
-fn everybody(app: &App) -> Vec<(String, u64)> {
+/// The processor time of everybody so far, in microseconds, and that of all of them together. The names are for people, in
+/// the middle of a sentence.
+fn everybody(app: &App) -> (Vec<(String, u64)>, u64) {
     let group = |p: &str| host::used(&app.paths.at("/sys/fs/cgroup").join(p)).unwrap_or(0);
     let containers = app.docker.used(&app.paths).into_iter();
     let mut all: Vec<(String, u64)> = containers.map(|(n, us)| (format!("»{n}«"), us)).collect();
@@ -69,19 +95,20 @@ fn everybody(app: &App) -> Vec<(String, u64)> {
     }
     let (vm, work) = (group("machine"), group("polyseat-unraid-workloads"));
     let known = vm + work + group("docker") + group("polyseat-unraid-canary");
+    let total = group("");
     all.extend([
         ("die VM".into(), vm),
         ("der Dev-Container".into(), work),
         // Backups, checks of the disks, and whatever the server does for others.
-        ("der Server selbst".into(), group("").saturating_sub(known)),
+        ("der Server selbst".into(), total.saturating_sub(known)),
     ]);
-    all
+    (all, total)
 }
 
 /// The busiest one but the seat itself, if it takes enough to be worth a word.
-pub fn busiest<'a>(all: &'a [(String, f64)], seat: &str) -> Option<&'a (String, f64)> {
-    all.iter()
-        .filter(|(n, cores)| n != seat && *cores >= BUSY)
+pub fn busiest<'a>(others: &'a Others, seat: &str) -> Option<&'a (String, f64)> {
+    let all = others.cores.iter();
+    all.filter(|(n, cores)| n != seat && *cores >= BUSY)
         .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
@@ -90,7 +117,8 @@ pub fn busiest<'a>(all: &'a [(String, f64)], seat: &str) -> Option<&'a (String, 
 #[serde(default)]
 pub struct Why {
     /// `who`: somebody else, whose name is in `n`. `own`: the game itself had much to do. `vram`: the card's memory was full.
-    /// Empty: somebody has looked, and nothing did.
+    /// `cpu`: all cores had work, then or most of the time, and most of it was for `n`. Empty: somebody has looked, and
+    /// nothing did.
     pub k: String,
     pub n: String,
     /// So many of the hitches came while it was so, and that was for so many seconds.
@@ -102,9 +130,11 @@ pub struct Why {
 
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
 enum What {
-    Who(String),
+    /// Somebody, and the step.
+    Who(String, usize),
     Own,
     Vram,
+    Cpu,
 }
 
 /// Puts the hitches of a game beside what else went on. All times are those of the pictures.
@@ -119,6 +149,8 @@ pub struct Watch {
     /// The cores the game needs when nothing special happens.
     usual: f64,
     found: HashMap<What, Found>,
+    /// Who has worked how much while all cores had work: cores by seconds.
+    most: HashMap<String, f64>,
 }
 
 #[derive(Default)]
@@ -136,7 +168,7 @@ pub struct Look<'a> {
     pub hits: u32,
     /// The seat's own name among the others.
     pub seat: &'a str,
-    pub all: &'a [(String, f64)],
+    pub others: &'a Others,
     /// The share of the card's memory that is taken.
     pub vram: f64,
 }
@@ -144,7 +176,8 @@ pub struct Look<'a> {
 impl Watch {
     pub fn add(&mut self, l: &Look<'_>) {
         // Without anything to compare with there is nothing to be found.
-        if l.all.is_empty() || l.seconds <= 0.0 {
+        let all = &l.others.cores;
+        if all.is_empty() || l.seconds <= 0.0 {
             return;
         }
         let moment = l.hits > 0 && (self.hits == 0 || self.calm >= APART);
@@ -156,9 +189,12 @@ impl Watch {
         } else {
             self.calm + l.seconds
         };
-        let own = l.all.iter().find(|(n, _)| n == l.seat).map(|x| x.1);
-        let busy = l.all.iter().filter(|(n, c)| n != l.seat && *c >= BUSY);
-        let mut now: Vec<(What, f64)> = busy.map(|(n, c)| (What::Who(n.clone()), *c)).collect();
+        let own = all.iter().find(|(n, _)| n == l.seat).map(|x| x.1);
+        let mut now: Vec<(What, f64)> = Vec::new();
+        for (n, cores) in all.iter().filter(|(n, _)| n != l.seat) {
+            let steps = STEPS.iter().take_while(|s| cores >= s).count();
+            now.extend((0..steps).map(|step| (What::Who(n.clone(), step), *cores)));
+        }
         if let Some(own) = own {
             if self.usual == 0.0 {
                 self.usual = own;
@@ -171,6 +207,12 @@ impl Watch {
         }
         if l.vram >= FULL {
             now.push((What::Vram, 0.0));
+        }
+        if l.others.load >= PACKED {
+            now.push((What::Cpu, 0.0));
+            for (n, cores) in all {
+                *self.most.entry(n.clone()).or_default() += cores * l.seconds;
+            }
         }
         for (what, cores) in now {
             let f = self.found.entry(what).or_default();
@@ -193,25 +235,34 @@ impl Watch {
                 && chance * (self.found.len() as f64) < CHANCE
         };
         let found = self.found.iter().filter(|(_, f)| stands_out(f));
-        // Two of them can have the same moments. The one with more of them is it, and then the one that needed less time.
-        let best = found.max_by(|(_, a), (_, b)| {
+        // Two of them can have the same moments. The one with more of them is it, then whoever has a name, and then the one
+        // that needed less time.
+        let best = found.max_by(|(x, a), (y, b)| {
+            let by_name = || (**x != What::Cpu).cmp(&(**y != What::Cpu));
             let by_time = || b.seconds.total_cmp(&a.seconds);
-            a.hits.cmp(&b.hits).then_with(by_time)
+            a.hits.cmp(&b.hits).then_with(by_name).then_with(by_time)
         });
-        let Some((what, f)) = best else {
+        // If all cores have work most of the time, no moment stands out. That is not nothing, though.
+        let packed = || {
+            let cpu = self.found.get_key_value(&What::Cpu);
+            cpu.filter(|(_, f)| f.seconds * 2.0 >= self.seconds)
+        };
+        let Some((what, f)) = best.or_else(packed) else {
             return Some(Why::default());
         };
-        let (k, n) = match what {
-            What::Who(n) => ("who", n.as_str()),
-            What::Own => ("own", ""),
-            What::Vram => ("vram", ""),
+        let most = self.most.iter().max_by(|a, b| a.1.total_cmp(b.1));
+        let (k, n, work) = match what {
+            What::Who(n, _) => ("who", n.as_str(), f.work),
+            What::Own => ("own", "", f.work),
+            What::Vram => ("vram", "", 0.0),
+            What::Cpu => most.map_or(("cpu", "", 0.0), |(n, w)| ("cpu", n.as_str(), *w)),
         };
         Some(Why {
             k: k.into(),
             n: n.into(),
             hits: f.hits,
             s: f.seconds.round() as u32,
-            cores: tenth(f.work / f.seconds),
+            cores: tenth(work / f.seconds),
         })
     }
 }
@@ -246,17 +297,23 @@ fn chance(n: u32, share: f64, k: u32) -> f64 {
 mod tests {
     use super::*;
 
+    /// On a server with 28 threads.
+    fn others(who: Vec<(&str, f64)>) -> Others {
+        let load = who.iter().map(|w| w.1).sum::<f64>() / 28.0;
+        let cores = who.into_iter().map(|(n, c)| (n.into(), c)).collect();
+        Others { cores, load }
+    }
+
     /// An hour of looks of three seconds each. `at` says for each how often the game stutters and who works how much.
     fn hour(at: impl Fn(u32) -> (u32, Vec<(&'static str, f64)>, f64)) -> Option<Why> {
         let mut w = Watch::default();
         for i in 0..1200 {
             let (hits, who, vram) = at(i);
-            let all: Vec<(String, f64)> = who.into_iter().map(|(n, c)| (n.into(), c)).collect();
             w.add(&Look {
                 seconds: 3.0,
                 hits,
                 seat: "Seat 1",
-                all: &all,
+                others: &others(who),
                 vram,
             });
         }
@@ -314,20 +371,81 @@ mod tests {
             let starts: Vec<u64> = (0..60).map(|_| random() % 1200).collect();
             let hits: Vec<u64> = (0..12).map(|_| random() % 1200).collect();
             for i in 0..1200_u64 {
+                // The harder one works, the more steps there are to stumble on.
                 let busy = |s: &u64| (i + 1200 - s) % 100 < 10;
-                let one = |(n, s): (usize, &u64)| (n.to_string(), if busy(s) { 4.0 } else { 0.0 });
-                let all: Vec<(String, f64)> = starts.iter().enumerate().map(one).collect();
+                let much = |n: usize, s: &u64| if busy(s) { 2.0 + n as f64 / 3.0 } else { 0.0 };
+                let one = |(n, s): (usize, &u64)| (n.to_string(), much(n, s));
+                let cores = starts.iter().enumerate().map(one).collect();
                 w.add(&Look {
                     seconds: 3.0,
                     hits: u32::from(hits.contains(&i)),
                     seat: "Seat 1",
-                    all: &all,
+                    others: &Others { cores, load: 0.5 },
                     vram: 0.0,
                 });
             }
             blamed += u32::from(w.why().is_some_and(|y| !y.k.is_empty()));
         }
         assert!(blamed <= 4, "{blamed} of 200");
+    }
+
+    #[test]
+    fn whoever_is_never_idle_can_still_stand_out() {
+        // As it was on a real server: for five minutes it does one thing or another with one to three cores, and six times
+        // it wants seven for two seconds. Somebody else has thirteen to fourteen all the time. A second is a look.
+        let mut w = Watch::default();
+        for i in 0..300 {
+            let burst = i < 78 && i % 13 >= 11;
+            let own = [1.1, 2.4, 1.3, 2.6, 2.2][i % 5];
+            let who = vec![
+                ("Seat 1", 0.9),
+                ("der Dev-Container", 13.0 + (i % 7) as f64 / 6.0),
+                ("der Server selbst", if burst { 7.2 } else { own }),
+            ];
+            w.add(&Look {
+                seconds: 1.0,
+                hits: u32::from(burst && i % 13 == 11),
+                seat: "Seat 1",
+                others: &others(who),
+                vram: 0.0,
+            });
+        }
+        let want = Why {
+            k: "who".into(),
+            n: "der Server selbst".into(),
+            hits: 6,
+            s: 12,
+            cores: 7.2,
+        };
+        assert_eq!(w.why(), Some(want));
+    }
+
+    #[test]
+    fn all_cores_have_work() {
+        // Three do a little more than usual at the same time, and nobody has done much. Together it is too much.
+        let who = |i: u32, more: f64| {
+            let c = if i % 60 < 2 { 9.0 } else { more };
+            vec![("Seat 1", 7.0), ("a", c), ("b", c), ("c", c + 0.5)]
+        };
+        let at = |more: f64| move |i: u32| (u32::from(i % 60 == 1), who(i, more), 0.5);
+        let why = hour(at(8.9)).unwrap();
+        assert_eq!((why.k.as_str(), why.n.as_str()), ("cpu", "c"));
+        assert_eq!((why.hits, why.s, why.cores), (20, 3600, 9.4));
+        // It is so most of the time: no moment stands out, but the reader should know. Not if it is so now and then.
+        let idle = |i: u32| if i % 5 < 2 { 1.0 } else { 9.0 };
+        let some = |i: u32, n| {
+            (
+                u32::from(i % 97 == 50),
+                vec![("a", idle(i)), ("b", 9.0), ("c", n)],
+                0.5,
+            )
+        };
+        assert_eq!(hour(|i| some(i, 9.0)).unwrap().k, "cpu");
+        assert_eq!(hour(|i| some(i, 5.0)), Some(Why::default()));
+        // Whoever has a name is the better answer, if it explains as much.
+        let one = |i: u32| if i % 60 < 2 { 22.0 } else { 0.5 };
+        let why = hour(|i| (u32::from(i % 60 == 1), vec![("a", one(i)), ("b", 5.0)], 0.5));
+        assert_eq!(why.unwrap().n, "a");
     }
 
     #[test]
@@ -365,8 +483,8 @@ mod tests {
         assert_eq!(hour(|_| (0, vec![("Seat 1", 8.0)], 0.0)), None);
         // Nobody knows who else was there.
         assert_eq!(hour(|i| (u32::from(i % 60 == 1), vec![], 0.0)), None);
-        let all = [("Seat 1".into(), 9.0), ("a".into(), 3.0), ("b".into(), 1.5)];
+        let all = others(vec![("Seat 1", 9.0), ("a", 3.0), ("b", 1.5)]);
         assert_eq!(busiest(&all, "Seat 1").unwrap().0, "a");
-        assert_eq!(busiest(&all[2..], "Seat 1"), None);
+        assert_eq!(busiest(&others(vec![("b", 1.5)]), "Seat 1"), None);
     }
 }

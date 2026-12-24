@@ -143,6 +143,11 @@ impl Cpu {
     }
 }
 
+/// So many things can run at once.
+pub fn threads(paths: &Paths) -> usize {
+    stat(paths).len()
+}
+
 /// thread number, busy ticks, all ticks
 fn stat(paths: &Paths) -> Vec<(usize, u64, u64)> {
     let text = read(&paths.at("/proc/stat"), 1 << 20).unwrap_or_default();

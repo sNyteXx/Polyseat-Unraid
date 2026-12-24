@@ -280,15 +280,20 @@ other seats, the virtual machine, the workloads daemon, and the rest of the serv
 von 31 Rucklern kamen, während »name« rechnete*. With sixty containers one of them is always busy at the wrong moment,
 so a name is only given if
 
-- it was busy, with two cores or more, when the game stuttered on at least three occasions. Hitches within ten seconds
-  are one occasion,
+- it was busy when the game stuttered on at least three occasions. Hitches within ten seconds are one occasion,
 - a third of all hitches came then,
 - and it is less than 1 % probable that chance alone would bring anybody together with the hitches like that, given how
   much of the time each of them was busy.
 
-The game itself is looked at in the same way (busy is half as much again as usual, and two cores more), and so is the
-card's memory (95 % full). If nothing stands out, a report with three such occasions says that, too. All of this is what
-came together, and not what caused what. It is about processor time only: a disk that is busy goes unnoticed.
+Busy begins with two cores. Some are never idle, though, and what such a one does all the time says nothing about a single
+moment. So there are steps of 2, 3, 5, 8, 12 and 18 cores, and each is looked at by itself: a server that always needs one
+or two cores stands out as soon as it wants seven whenever the game stutters.
+
+The game itself is looked at in the same way (busy is half as much again as usual, and two cores more), and so are the
+card's memory (95 % full) and all cores together (90 % in use). If they are in use for half of the time or more, no moment
+can stand out, and a report says just that: *Der Prozessor war die meiste Zeit voll*, and who had most of it. If nothing
+stands out, a report with three such occasions says that, too. All of this is what came together, and not what caused
+what. It is about processor time only: a disk that is busy goes unnoticed.
 
 ## Where it gets things
 
@@ -387,7 +392,8 @@ a page is open, and `x` the places of the hitches among them. `k` is another num
 `by` is whoever else uses two cores or more, and how many.
 
 A report in `plays` has in `why` what stood out when the game stuttered: `k` is `who` (its name in `n`), `own` (the game
-itself), `vram`, or empty if nothing did. `hits` of the hitches came in the `s` seconds that it was so.
+itself), `vram`, `cpu` (all cores had work, and `n` had most of it), or empty if nothing did. `hits` of the hitches came in
+the `s` seconds that it was so.
 
 Texts are German and for the owner's eyes. What the controller says in English is matched by pieces of its sentences
 (`crates/board/src/words.rs`), and what polyseatd does with a seat by its label; what is not known there is passed on as it

@@ -14,7 +14,7 @@ use seatio::{Drawn, Recorder};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Note};
-use crate::crowd::{self, Crowd, Look, Watch, Why};
+use crate::crowd::{self, Crowd, Look, Others, Watch, Why};
 use crate::frames::{Line, Stats};
 use crate::hub::Hub;
 use crate::play::State;
@@ -425,7 +425,7 @@ pub fn watch(app: &Arc<App>) {
             crowd.look(app)
         } else {
             crowd.rest();
-            Vec::new()
+            Others::default()
         };
         let mut live = BTreeMap::new();
         for v in &views {
@@ -445,7 +445,7 @@ pub fn watch(app: &Arc<App>) {
 }
 
 impl Follow {
-    fn look(&mut self, app: &Arc<App>, v: &SeatView, on: bool, others: &[(String, f64)]) -> Live {
+    fn look(&mut self, app: &Arc<App>, v: &SeatView, on: bool, others: &Others) -> Live {
         let nothing = |why| Live {
             why,
             ..Live::default()
@@ -524,7 +524,7 @@ impl Follow {
         app: &Arc<App>,
         v: &SeatView,
         drawn: Vec<Drawn>,
-        others: &[(String, f64)],
+        others: &Others,
     ) -> Option<Front> {
         let since = v.game.as_ref().map_or(0, |g| g.since);
         if let Some(p) = &mut self.play {
@@ -603,13 +603,7 @@ impl Follow {
     }
 
     /// The part of a play that somebody wants to have by itself.
-    fn test(
-        &mut self,
-        app: &Arc<App>,
-        v: &SeatView,
-        front: Option<&Front>,
-        others: &[(String, f64)],
-    ) {
+    fn test(&mut self, app: &Arc<App>, v: &SeatView, front: Option<&Front>, others: &Others) {
         self.k += u64::from(front.is_some());
         let now = Instant::now();
         if let Some(seconds) = lock(&app.plays.wishes).remove(&v.n) {
@@ -698,14 +692,14 @@ impl Take {
     }
 
     /// Puts what the program has drawn beside what everybody else has done meanwhile.
-    fn compare(&mut self, app: &App, v: &SeatView, front: &Front, others: &[(String, f64)]) {
+    fn compare(&mut self, app: &App, v: &SeatView, front: &Front, others: &Others) {
         let g = lock(&app.card);
         let nvidia = app.play.look().gpu != "intel" && g.ok && g.total > 0.0;
         self.watch.add(&Look {
             seconds: front.times.iter().copied().map(f64::from).sum::<f64>() / 1000.0,
             hits: front.hits.len() as u32,
             seat: &v.label,
-            all: others,
+            others,
             vram: if nvidia { g.vram / g.total } else { 0.0 },
         });
     }
@@ -772,6 +766,9 @@ fn words(r: &Report) -> (String, String) {
     };
     let why = match &r.why {
         Some(w) if w.k == "who" => format!(" Auffällig oft rechnete dabei {}.", w.n),
+        Some(w) if w.k == "cpu" => {
+            format!(" Der Prozessor war oft voll, am meisten rechnete {}.", w.n)
+        }
         _ => String::new(),
     };
     (
