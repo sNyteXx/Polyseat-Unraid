@@ -25,6 +25,9 @@ pub struct Config {
     /// The owner's own script that hands the card to a virtual machine and takes it back. Only ever set in this file:
     /// a program to run is nothing a web page may choose.
     pub vm_script: String,
+    /// The seats are not to tell how long the pictures of a game take.
+    pub unmeasured: bool,
+    pub last: Option<Last>,
 }
 
 impl Config {
@@ -32,6 +35,19 @@ impl Config {
     pub fn helped(&self, d: &Device) -> bool {
         d.open == Open::Helper && self.keys.iter().any(|k| k.device == d.id)
     }
+}
+
+/// What somebody has played last, and on which device.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Last {
+    pub device: String,
+    pub seat: String,
+    /// The entry of the seat. Its number changes with its cover, so the name is there, too.
+    pub app: u32,
+    pub name: String,
+    /// When the game began.
+    pub at: i64,
 }
 
 /// Something with a screen and Moonlight on it.
@@ -79,6 +95,8 @@ pub struct Notify {
     pub end: bool,
     pub ready: bool,
     pub broken: bool,
+    /// How a game ran, when it is over.
+    pub report: bool,
     /// Gigabytes left at which the warning comes.
     pub ram_gb: f64,
 }
@@ -91,6 +109,7 @@ impl Default for Notify {
             end: true,
             ready: true,
             broken: true,
+            report: true,
             ram_gb: 7.0,
         }
     }
@@ -285,7 +304,10 @@ mod tests {
             r#"{"devices":[{"id":"x","name":"X"}],"future":1}"#,
         )
         .unwrap();
-        assert!(Store::load(&dir).get(|c| c.devices[0].open == Open::Hand && c.notify.ram));
+        assert!(Store::load(&dir).get(|c| c.devices[0].open == Open::Hand
+            && c.notify.ram
+            && !c.unmeasured
+            && c.last.is_none()));
         fs::write(dir.join("board.json"), "{broken").unwrap();
         assert!(Store::load(&dir).get(|c| c.devices.is_empty()));
         assert!(dir.join("board.json.bad").exists());

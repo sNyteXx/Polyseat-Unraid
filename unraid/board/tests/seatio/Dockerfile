@@ -19,6 +19,7 @@ RUN cd /src \
 FROM archlinux:latest
 # sway carries a file capability that a container without SYS_NICE may not even start it with.
 RUN pacman -Syu --noconfirm --needed sway foot xorg-xwayland xterm ttf-dejavu util-linux iproute2 \
+      mangohud vulkan-swrast vulkan-tools \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* \
  && setcap -r /usr/bin/sway \
  && useradd -m -u 1000 player

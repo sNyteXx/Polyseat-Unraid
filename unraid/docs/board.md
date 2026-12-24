@@ -13,6 +13,11 @@ the Shield, and the board sends it there. It works **in the home network only**.
   comes up all the same, and can send it off again at once.
 - **Move the picture, or show it twice.** While somebody plays, another device takes over and the game goes on. The board
   asks first what becomes of the picture where it is: it ends there, or it stays on both. Another game asks, too.
+- **Go on where it ended.** One tap on *Weiter*, or on *Weiterspielen* behind the app's icon, and the game that was
+  played last opens on the device it was played on last.
+- **See how a game runs:** its frame rate, every single picture as a line that runs along, what stutters, and a report
+  when it is over. A minute can be measured by itself, and reports can be put beside each other. In the *Cockpit* the
+  phone stands next to the screen and shows nothing but that.
 - **End the picture on a device** from the phone, without ending the game.
 - **Pair.** A device that wants to pair is announced on the phone, and the PIN is typed there.
 - **Warn before memory ends the session**, at a limit the owner chooses (7 GB at first; the controller ends a session at
@@ -208,8 +213,9 @@ no shell takes its command apart.
 
 ## What the board does in a seat by itself
 
-Three things, in every seat that runs, and nothing of it is a setting. The third is the size and the rate of the picture
-when several devices watch, or one of them stays behind (see above).
+Four things, in every seat that runs. The third is the size and the rate of the picture when several devices watch, or
+one of them stays behind (see above), and the fourth is how a game runs, which has a chapter of its own below. Only that
+one can be turned off.
 
 **A program somebody added to Steam themselves gets an entry.** Polyseat asks Steam for the games it has installed, and
 such a program is not among them: Steam keeps it in a file of its own (`shortcuts.vdf`) and tells nobody. It was in no
@@ -232,6 +238,42 @@ right. The board changes that for a workspace whose windows stand side by side a
 somebody arranged, a workspace where a program has the whole screen, and Steam's own. *Super+B* and then opening something
 puts that beside the window in front.
 
+## How a game runs
+
+Every game in a seat has MangoHud in it anyway, because Polyseat limits its frame rate with it. MangoHud can also write
+down how long each picture took. While somebody watches a seat, the board has it do so and reads along. Nothing of that
+is to be seen in the game.
+
+- The switch is MangoHud's own settings file in the seat, `~/.config/MangoHud/MangoHud.conf`, which Polyseat writes
+  whenever a device connects. It says `no_display=1` there. The board puts six lines in its place: everything
+  transparent, and one log per program in the seat's `/dev/shm`, which is memory. The limit of the frame rate stays as
+  it is. If it is not the file that Polyseat writes, somebody has settings of their own: the board leaves them alone
+  and says so.
+- It costs the game 1 to 3 µs of processor time for each picture, so 0.02 to 0.04 % at 120 a second. What has been read
+  is given back at once, and the log goes when its program ends.
+- **Off** is under *System*, *FPS messen*. The programs stop writing within seconds.
+
+What the numbers mean:
+
+| | |
+|---|---|
+| Schnitt | pictures by time, not the average of many frame rates |
+| 1 % Low, 0,1 % Low | the frame rate that 99 of 100 and 999 of 1000 pictures reach, counted as MangoHud does |
+| Ruckler | a picture that took two and a half times as long as those before it, and at least 10 ms longer. Several within a quarter of a second are one |
+| Längstes Bild | its time in milliseconds. What takes more than two seconds is a pause and counts nowhere |
+
+A window that nobody can see gets one picture a second and does not count either. If several programs draw, a launcher
+and its game for instance, the report is about the one that has drawn the longest.
+
+**A report** is kept for whatever was played for a minute or longer, the newest 60 of them. After five minutes there is
+a notification as well, if the board is not open just then. With the picture away or nothing drawn for five minutes, a
+play is over even if the game goes on. *60 Sekunden messen* leaves five seconds to take the controller and then makes a
+report on that minute alone, which is what makes several versions of a game comparable: the same place, the same time,
+the same device. *Vergleichen* puts two to six of them side by side. It names a winner only where the slow moments
+differ by more than 5 %, and it says when the reports are not about the same size of picture or the same limit.
+
+Temperature, power, load and memory of the card are in a report only if the session runs on the NVIDIA card.
+
 ## Where it gets things
 
 | What | From |
@@ -246,6 +288,8 @@ puts that beside the window in front.
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
+| How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
+| What was played last, and where | the seats, once a game has been seen for a minute |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
 polyseatd runs only during a play session. The board does not, so it shows the machine at any time and can start one. It
@@ -283,6 +327,7 @@ that has become free is opened. While Unraid writes its files anew, what works s
 | `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
 | `/boot/config/plugins/polyseat-unraid/board/adb/<address>.pem` | the board's own ADB keys, one for each device it opens that way (0600) |
 | `/boot/config/plugins/polyseat-unraid/board/covers/` | the owner's own covers, see above |
+| `/boot/config/plugins/polyseat-unraid/board/plays/<id>.json` | the reports, 2 to 4 KB each (0600) |
 | `/boot/config/plugins/polyseat-unraid/assign.json` | read only: which seat has which keyboard, mouse or controller |
 | `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
 | `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
@@ -302,6 +347,7 @@ connection, HTTP/1.1 over TLS, `Authorization: Bearer KEY`.
 | `POST /api/do`, body `{"do": …}` | 200, or 409 with `error` (why not), or with a question: `ask` is its text and `ways` the answers, each with a label `t` and with what to add to the same request in `with` |
 | `GET /api/shot?seat=&w=` | a JPEG of the seat's screen |
 | `GET /api/art?seat=&id=&v=` | the cover of an entry. It needs no key but the entry's `art` from the state as `v`, because a page loads its pictures without a header |
+| `GET /api/play?id=` | one report with its line: `s` seconds from point to point, `avg` the frame rate, `low` that of the slowest picture |
 | WebSocket `/api/remote?seat=`, protocols `board` and the key | touchpad and keyboard |
 
 Without a good key the answer is 401. After ten wrong codes in a row, or when a device is taken off the list, no open
@@ -316,7 +362,11 @@ curl https://<address>:8443/api/join -d '{"code":"K7QF-3MXN","name":"Home Assist
 `version` is a hash of the app's files: an open page loads itself again when the server brings another one.
 
 Sections of the state: `host`, `cpu`, `gpu`, `mem`, `top`, `pools`, `hist`, `play`, `seats`, `games`, `pair`, `devices`,
-`job`, `alerts`, `set`. `tests/stage.mjs` has an example of each.
+`job`, `alerts`, `set`, `fps`, `plays`, `last`. `tests/stage.mjs` has an example of each.
+
+`fps` has the numbers of each seat, or `why` there are none: `off`, `idle` (nobody watches), `own` (somebody else's
+MangoHud) or `wait` (nothing is drawn). `t` are the pictures since the last look in tenths of a millisecond, only while
+a page is open, and `x` the places of the hitches among them. `k` is another number with every look that found some.
 
 Texts are German and for the owner's eyes. What the controller says in English is matched by pieces of its sentences
 (`crates/board/src/words.rs`), and what polyseatd does with a seat by its label; what is not known there is passed on as it
@@ -329,12 +379,15 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `play_extend`, `sleep` | `minutes`. The answer of the first has the new end in `until`, and `last` when the 24 h are used up. `sleep` with 0 ends the timer |
 | `mode` | `to`: `polyseat`, `vm` or `frei` |
 | `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves |
+| `resume` | `device`?: the game in `last` once more, where it was or there. `force` and `other` as with `go` |
 | `leave` | `seat`, `device`?: the picture ends there, the game goes on |
 | `cancel`, `dismiss` | the job that runs, or the one that failed |
 | `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `kill_game` | `seat` |
 | `fit` | `seat`, `device`?: the picture takes the size of that device |
 | `focus`, `close_window` | `seat`, `id` of the window |
 | `launch` | `seat`, `app` |
+| `measure` | `seat`, `seconds` (10 to 600): a report on these alone, five seconds from now. 0 calls it off |
+| `play_forget` | `id` of a report |
 | `pair` | `seat`, `pin`, `name`; `pair_discard` and `unpair` with `seat`, `id` |
 | `device_save` | `id`?, `name`, `kind`, `clients`, `by` (`hand`, `adb`, `helper`, `home`), `addr` or `service`; `device_remove` and `device_test` with `id` |
 | `subscribe`, `unsubscribe`, `push_test` | notifications of the device that asks: `endpoint`, `p256dh`, `auth` of its browser with the first |
@@ -342,7 +395,7 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
 | `helper_page` | the same for an Android device: what `invite` answers, but for the page `/tablet` and good for a helper only |
-| `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
+| `settings`, `home_services` | `fps` (measure or not), `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
 
 What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended,
 and the next one can begin only after it. `cancel` ends the waiting and nothing else: what was asked of the controller
@@ -378,7 +431,8 @@ no browser sends.
 unraid/board/
   crates/httpc    HTTP/1.1 client over TCP, TLS (rustls) and Unix sockets
   crates/push     Web Push: VAPID, aes128gcm, for the push services of the browsers only
-  crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes
+  crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes and how
+                  long its pictures take
   crates/adb      ADB client over TCP: opens and leaves Moonlight on Android TV
   crates/board    the service: HTTP server, access, values, jobs
   helper/         what runs elsewhere: the helpers for Windows (PowerShell) and Android (Java), and in the seat what gives

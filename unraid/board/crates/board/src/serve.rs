@@ -104,6 +104,7 @@ pub fn one(app: &Arc<App>, mut c: Conn) {
         }
         ("POST", "/api/do", _) => act::act(app, &who, &r.body),
         ("GET", "/api/shot", _) => shot(app, &r),
+        ("GET", "/api/play", _) => play(app, &r),
         (_, p, Who::Root) if p.starts_with("/local/") => local(app, &r),
         ("GET" | "HEAD", _, _) => {
             web::file(&r).unwrap_or_else(|| Reply::error(404, "Hier ist nichts"))
@@ -180,6 +181,15 @@ fn shot(app: &App, r: &Request) -> Reply {
     {
         Ok(jpeg) => Reply::new(200, "image/jpeg", jpeg).with("Cache-Control", "no-store"),
         Err(e) => Reply::error(503, &e),
+    }
+}
+
+/// One report with the line that is not in the list.
+fn play(app: &App, r: &Request) -> Reply {
+    let id = r.param("id").and_then(|i| i.parse().ok());
+    match id.and_then(|i| app.plays.get(i)) {
+        Some(report) => Reply::json(200, &json!(report)),
+        None => Reply::error(404, "Diese Auswertung gibt es nicht mehr"),
     }
 }
 

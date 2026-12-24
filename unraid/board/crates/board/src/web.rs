@@ -24,6 +24,7 @@ const FILES: &[Page] = files! {
     "/" "index.html" "text/html; charset=utf-8",
     "/board.css" "board.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
+    "/fps.js" "fps.js" "text/javascript; charset=utf-8",
     "/chip.js" "chip.js" "text/javascript; charset=utf-8",
     "/remote.js" "remote.js" "text/javascript; charset=utf-8",
     "/sw.js" "sw.js" "text/javascript; charset=utf-8",

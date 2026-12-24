@@ -1,6 +1,6 @@
 'use strict';
 /* Keeps the app's own files for the moment the way to the server is gone, and shows the board's notifications. */
-const CACHE = 'board-1', SHELL = ['/', '/board.css', '/chip.js', '/app.js', '/remote.js', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/saira.woff2'];
+const CACHE = 'board-1', SHELL = ['/', '/board.css', '/chip.js', '/app.js', '/fps.js', '/remote.js', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/saira.woff2'];
 
 addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 addEventListener('activate', e => e.waitUntil((async () => { for (const k of await caches.keys()) if (k !== CACHE && k !== 'pass') await caches.delete(k); await self.clients.claim(); })()));

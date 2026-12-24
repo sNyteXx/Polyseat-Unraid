@@ -125,9 +125,9 @@ setInterval(() => Remote.send('p'), 1800);
 
 // ------------------------------------------------------------------ start
 (() => {
-  const p = new URLSearchParams(location.search).get('p'), from = history.state?.tab;
+  const asked = new URLSearchParams(location.search), p = asked.get('p'), from = history.state?.tab;
   code(); history.replaceState(from ? { tab: from } : null, '', '/'); if (from) show(from);
-  if (p) arrive(p);
+  if (p) arrive(p, asked.get('d'));
   listen(); awake(); draw();
   // How wide a name is depends on both.
   addEventListener('resize', paint); document.fonts?.ready.then(paint);

@@ -2,7 +2,7 @@
 // written down and answered the way the real service answers it. The numbers are invented.
 //
 //   node stage.mjs [port] [scene]      open the address it prints in a browser
-//   scenes: idle free vm running both job hand failed pair alerts recover empty busy many
+//   scenes: idle free vm running both job hand failed pair alerts recover empty busy many fresh unmeasured measuring
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
@@ -39,6 +39,25 @@ const JOB = (at, more = {}) => {
   const steps = [['Pakete prüfen', 6], ['GPU übernehmen', 34], ['Container-Dienst starten', 38], ['Polyseat starten', 3], ['Seat 1 hochfahren', 14], ['Moonlight am Shield öffnen', 5], ['Auf das Bild warten', 8]];
   return { id: 7, kind: 'go', title: 'GTA VI am Shield', steps: steps.map(([t, e], i) => ({ t, e, s: i < at ? 'done' : i === at ? 'now' : 'wait', at: i <= at ? now() - 12 : 0 })), hint: '', error: '', stays: false, done: false, since: now() - 30, dev: 'shield', seat: 'seat1', ...more };
 };
+/* The pictures of one second of a game, in tenths of a millisecond: even at its limit, but some come late. Always the same ones. */
+const pictures = (cap, n) => {
+  const t = [], x = []; let left = 10000, i = 0; const noise = k => Math.sin(n * 91.7 + k * 12.9898) * 43758.5453 % 1;
+  while (left > 0) { const late = n % 4 === 1 && i === 31, ms = Math.round(late ? 380 + 160 * Math.abs(noise(7)) : 10000 / cap * (1 + 0.16 * noise(i) + 0.05 * Math.sin((n * cap + i) / 40))); if (late) x.push(t.length); t.push(ms); left -= ms; i++; }
+  return { t, x };
+};
+const still = (why, more = {}) => ({ why, n: '', g: null, since: 0, fps: 0, avg: 0, low: 0, hits: 0, worst: 0, cap: 0, k: 0, t: [], x: [], test: null, ...more });
+const played = (s, cap = 120) => still('', { n: s.game.n, g: s.game.g, since: s.game.since + 40, fps: 97.4, avg: 96.8, low: 61.3, hits: 12, worst: 84, cap, k: 1, ...pictures(100, 1) });
+/* Reports, the newest first: the same game three ways, and two evenings. */
+const play = (end, min, n, avg, low, hits, more = {}) => ({
+  id: end - Math.round(min * 60) - 3, end, seat: 'seat1', n, g: id('GTA VI'), p: 'gta6', dev: ['Tablet'], w: 2960, h: 1848, cap: 120, test: false, s: Math.round(min * 60), avg, low, low1: +(low * 0.7).toFixed(1), hits, worst: hits ? 40 + hits * 3 : 19,
+  temp: [63.8, 71], watt: [221.4, 249], load: [93.1, 99], vram: [12.4, 13.1], cores: [6.2, 9.8], ...more,
+});
+const PLAYS = () => [
+  play(now() - 700, 1, 'GTA VI (Vulkan)', 104.2, 78.4, 1, { test: true }), play(now() - 1300, 1, 'GTA VI (DX11)', 88.7, 52.9, 9, { test: true, watt: [239.5, 250] }), play(now() - 1900, 1, 'GTA VI', 96.1, 60.8, 3, { test: true }),
+  play(now() - 9400, 97, 'GTA VI', 94.6, 58.2, 31, { dev: ['Tablet', 'Shield'] }), play(now() - 93000, 42, 'Astro Bot', 59.9, 57.1, 0, { g: id('Astro Bot'), p: 'astro', dev: ['Shield'], w: 3840, h: 2160, cap: 60, temp: null, watt: null, load: null, vram: null }),
+];
+/* The line of a report: how it went, and its slowest moments. */
+const curve = r => { const n = Math.min(200, Math.max(10, r.s)), at = i => r.avg * (1 + 0.07 * Math.sin(i / 9) + 0.03 * Math.sin(i * 1.7)); return { s: r.s / n, avg: Array.from({ length: n }, (_, i) => Math.round(Math.min(r.cap, at(i)))), low: Array.from({ length: n }, (_, i) => Math.round(i % 23 === 11 && r.hits ? 22 : Math.min(r.low * 1.1, at(i)) * (0.93 + 0.05 * Math.sin(i)))) }; };
 
 export function scene(name) {
   const play = { state: 'idle', gpu: '', since: null, until: null, sleep: null, extend: true, reason: '', last: { at: now() - 9000, clean: true, reason: 'stop-requested', t: 'Von Hand beendet.' } };
@@ -56,7 +75,8 @@ export function scene(name) {
       { id: 'surface', n: 'Surface', kind: 'laptop', by: 'helper', ready: false, proven: false, clients: ['Surface'], seats: ['seat1'], mode: '', addr: '', service: '', helper: { n: '', todo: [] } },
       { id: 'tablet', n: 'Tablet', kind: 'tablet', by: 'hand', ready: false, proven: false, clients: ['TabS9-Ultra'], seats: ['seat1'], mode: '2960x1848@240Hz', addr: '', service: '', helper: null },
     ],
-    set: { notify: { pair: true, ram: true, end: true, ready: true, broken: true, ram_gb: 7 }, key: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', home: { url: '', set: false }, keys: [{ id: ME, name: 'Mein Handy', added: now() - 9e6, seen: now() - 30, helper: false, notify: false }, { id: 'c0ffee000002', name: 'Tablet', added: now() - 8e6, seen: now() - 3e5, helper: false, notify: true }, { id: 'c0ffee000003', name: 'Helfer am Surface', added: now() - 7e6, seen: now() - 40, helper: true, notify: false }] },
+    plays: PLAYS(), last: { dev: 'tablet', seat: 'seat1', app: id('GTA VI'), n: 'GTA VI', at: now() - 15300 },
+    set: { fps: true, notify: { pair: true, ram: true, end: true, ready: true, broken: true, report: true, ram_gb: 7 }, key: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', home: { url: '', set: false }, keys: [{ id: ME, name: 'Mein Handy', added: now() - 9e6, seen: now() - 30, helper: false, notify: false }, { id: 'c0ffee000002', name: 'Tablet', added: now() - 8e6, seen: now() - 3e5, helper: false, notify: true }, { id: 'c0ffee000003', name: 'Helfer am Surface', added: now() - 7e6, seen: now() - 40, helper: true, notify: false }] },
   };
   for (let i = 0; i < 60; i++) { const play = i > 22 && i < 47; s.hist.gt.push(i === 13 ? null : Math.round(play ? 66 - 22 * Math.exp(-(i - 22) / 4) + Math.sin(i) : 44 + 4 * Math.sin(i / 5))); s.hist.gl.push(i === 13 ? null : Math.round(play ? 93 + 5 * Math.sin(i * 2) : i % 11 > 7 ? 60 : 4)); s.hist.ct.push(Math.round(play ? 71 + 3 * Math.sin(i * 1.7) : 50 + 3 * Math.sin(i))); s.hist.cl.push(Math.round(play ? 42 + 9 * Math.sin(i * 1.3) : 9 + 4 * Math.sin(i * 2))); s.hist.rf.push(+(play ? 14 - 5 * Math.sin((i - 22) / 9) : 31 + Math.sin(i / 7)).toFixed(1)); }
   const running = () => {
@@ -75,7 +95,10 @@ export function scene(name) {
     empty() { s.devices = []; s.seats = [seat(1)]; for (const g of Object.values(s.games)) g.clients = []; s.host.vm = false; }, busy() { play.state = 'busy'; },
     // More devices than there is room for, one of them paired without a name, and a container with a long one.
     many() { s.devices.push({ id: 'unbenannt', n: 'Unbenannt', kind: 'pc', by: 'hand', ready: false, proven: false, clients: ['roth'], seats: ['seat2'], mode: '', addr: '', service: '', helper: null }); s.games.seat2.clients.push({ n: 'roth', id: 'c9', on: true }); s.top[1].n = 'modell-server-gross-q25'; },
+    // A visitor who has never played, and somebody who does not want to be measured.
+    fresh() { s.plays = []; s.last = null; }, unmeasured() { running(); s.set.fps = false; }, measuring() { running(); },
   })[name]?.();
+  s.fps = Object.fromEntries(s.seats.map(x => [x.n, !s.set.fps ? still('off') : x.streams.length && x.game ? played(x) : still('idle')])); if (name === 'measuring') s.fps.seat1.test = { wait: 0, left: 31 };
   return s;
 }
 
@@ -104,6 +127,15 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
   const st = { state: scene(name), calls: [], keys: [], joined: [], answers: {}, version: '0.1.0', good: [KEY] }, open = new Set();
   const say = patch => { for (const r of open) r.write(`data: ${JSON.stringify(patch)}\n\n`); };
   st.set = patch => { Object.assign(st.state, patch); say(patch); };
+  /* One more second of what is played, and of what is measured. */
+  st.tick = () => {
+    const { fps } = st.state; let all = {};
+    for (const [n, f] of Object.entries(fps)) if (!f.why) {
+      const p = pictures(100, f.k + 1), sum = p.t.reduce((a, b) => a + b); Object.assign(f, p, { k: f.k + 1, fps: +(p.t.length / sum * 1e4).toFixed(1), hits: f.hits + p.x.length });
+      if (f.test?.wait) f.test.wait--; else if (f.test) { f.test.left--; if (f.test.left <= 0) { const asked = f.test.asked || 60; f.test = null; all = { plays: st.state.plays = [play(now(), asked / 60, f.n, 97.3, 62.4, 2, { id: now(), test: true, seat: n, g: f.g }), ...st.state.plays] }; } }
+    }
+    st.set({ fps, ...all });
+  };
   const server = createServer((q, r) => {
     const u = new URL(q.url, 'http://x'), json = (code, v) => { r.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); r.end(JSON.stringify(v)); };
     const f = FILES.get(u.pathname);
@@ -126,6 +158,7 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
       if (!g || g.art !== u.searchParams.get('v') || own === false || !own && PLAIN.includes(g.n)) return json(404, { error: 'Kein Bild' });
       r.writeHead(200, { 'Content-Type': own ? 'image/png' : 'image/svg+xml' }); return r.end(own || tile(g.n, 240, 360));
     }
+    if (u.pathname === '/api/play') { const p = st.state.plays.find(x => String(x.id) === u.searchParams.get('id')); return p ? json(200, { ...p, line: curve(p) }) : json(404, { error: 'Diese Auswertung gibt es nicht mehr' }); }
     if (u.pathname === '/api/shot') {
       const s = st.state.seats.find(x => x.n === u.searchParams.get('seat')), w = s?.windows.find(x => x.f); st.shots = (st.shots || 0) + 1; if (s?.state !== 'running') return json(503, { error: 'Der Seat läuft nicht' });
       r.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }); return r.end(tile(w?.t || 'Desktop', 960, 540));
@@ -144,6 +177,10 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
         if (d.do === 'helper_line') return json(200, { line: `irm '${HOME}/helper/windows.ps1?code=${CODE}' | iex`, until: now() + 600 });
         if (d.do === 'play_extend') { st.state.play.until += d.minutes * 60; st.set({ play: st.state.play }); return json(200, { until: st.state.play.until }); }
         if (d.do === 'sleep') { st.state.play.sleep = d.minutes ? now() + d.minutes * 60 : null; st.set({ play: st.state.play }); return json(200, { sleep: st.state.play.sleep }); }
+        if (d.do === 'measure') { st.state.fps[d.seat].test = d.seconds ? { wait: 5, left: d.seconds } : null; st.set({ fps: st.state.fps }); }
+        if (d.do === 'play_forget') st.set({ plays: st.state.plays.filter(p => p.id !== d.id) });
+        if (d.do === 'settings' && d.fps !== undefined) st.set({ set: { ...st.state.set, fps: d.fps } });
+        if (d.do === 'resume') { st.set({ job: JOB(0, { dev: d.device || st.state.last.dev }) }); return json(200, { job: 7 }); }
         if (['go', 'mode', 'play_start', 'play_stop', 'seat_restart', 'play_recover'].includes(d.do)) { st.set({ job: JOB(0, d.do === 'go' ? {} : { kind: 'start', title: 'Polyseat starten', dev: '' }) }); return json(200, { job: 7 }); }
         json(200, { ok: true });
       }); return;
@@ -151,7 +188,7 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
     json(404, { error: 'Hier ist nichts' });
   });
   server.on('upgrade', (q, s) => { if (q.headers['sec-websocket-protocol'] !== `board, ${st.good[0]}`) return s.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); const send = socket(q, s, t => { const m = JSON.parse(t); if (m[0] !== 'p') st.keys.push(m); if (m[0] === 't' && m[1].includes('€')) send('{"cannot":"€"}'); }); setTimeout(() => send(st.remote || '{"ok":true}'), 30); });
-  const beat = live && setInterval(() => { const c = st.state.cpu; c.t = c.t.map(x => Math.max(0, Math.min(100, Math.round(x + (Math.random() - 0.5) * 14)))); c.load = Math.round(c.t.reduce((a, b) => a + b) / c.t.length); say({ cpu: c }); }, 1000);
+  const beat = live && setInterval(() => { const c = st.state.cpu; c.t = c.t.map(x => Math.max(0, Math.min(100, Math.round(x + (Math.random() - 0.5) * 14)))); c.load = Math.round(c.t.reduce((a, b) => a + b) / c.t.length); say({ cpu: c }); st.tick(); }, 1000);
   const quiet = !live && setInterval(() => { for (const r of open) r.write('event: beat\ndata: 1\n\n'); }, 4000);
   return new Promise(done => server.listen(port, '127.0.0.1', () => { st.port = server.address().port; st.url = `http://127.0.0.1:${st.port}/`; st.close = () => { clearInterval(beat); clearInterval(quiet); for (const r of open) r.destroy(); server.closeAllConnections(); server.close(); }; st.cut = () => { for (const r of open) r.destroy(); }; done(st); }));
 }

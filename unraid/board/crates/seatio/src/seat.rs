@@ -159,6 +159,11 @@ impl Seat {
         process::group(home).is_ok_and(|group| process::is_below(&group, &self.group))
     }
 
+    /// The player, numbered as on the host.
+    pub(crate) fn player(&self) -> io::Result<u32> {
+        process::user(self.home.as_fd()).map_err(|e| self.gone_or(e))
+    }
+
     pub(crate) fn runtime_dir(&self) -> String {
         format!("/run/user/{}", self.uid)
     }

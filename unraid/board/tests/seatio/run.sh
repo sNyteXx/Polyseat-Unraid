@@ -20,6 +20,9 @@ if [[ $built != "$sources" ]]; then
 fi
 if [[ ${1:-} == --image ]]; then exit; fi
 
+# What holds the frame rate in every seat, as Polyseat has it.
+fps=$(realpath ../../../../internal/seat/assets/fps.sh)
+
 cd ../..
 export CC_x86_64_unknown_linux_musl=${CC_x86_64_unknown_linux_musl:-gcc}
 live=$(cargo test --locked --package seatio --target "$target" --test live --no-run \
@@ -50,6 +53,7 @@ one() {
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
     --volume "$here/seat.sh:/usr/local/bin/seat.sh:ro" \
     --volume "$here/seat.config:/etc/seat.config:ro" \
+    --volume "$fps:/usr/local/lib/polyseat-fps:ro" \
     --volume "$live:/usr/local/bin/live:ro" \
     "$image" seat.sh timeout --verbose 60 live --ignored --exact "$1" >"$logs/$1" 2>&1 || result=FAILED
   echo "$1 ... $result ($((SECONDS - start)) s)"

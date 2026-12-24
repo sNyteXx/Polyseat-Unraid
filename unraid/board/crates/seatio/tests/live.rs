@@ -18,10 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use seatio::{Button, Camera, Ended, Kind, Output, Paths, Remote, Seat, Window, key_code};
+use seatio::{
+    Button, Camera, Drawn, Ended, Kind, Output, Paths, Recorder, Remote, Seat, Window, key_code,
+};
 
 const CGROUP: &str = "/cg/polyseat";
 const PAYLOAD: &str = "/cg/polyseat/daemon/lxc.payload.seat1";
+const SETTINGS: &str = "/home/player/.config/MangoHud/MangoHud.conf";
 const SOON: Duration = Duration::from_secs(5);
 
 fn ms(n: u64) -> Duration {
@@ -1056,6 +1059,111 @@ fn the_witness_sees_a_keymap_that_comes_late() {
         "{}",
         keeper.all()
     );
+}
+
+// ---- frame times
+
+/// What is drawn within a second, once something is.
+fn second(seat: &Seat, recorder: &mut Recorder) -> Drawn {
+    let mut all = until("a picture", || recorder.look(seat).unwrap().pop());
+    let start = Instant::now();
+    while start.elapsed() < ms(1000) {
+        sleep(ms(50));
+        for more in recorder.look(seat).unwrap() {
+            assert_eq!((&more.program, &more.run), (&all.program, &all.run));
+            all.times.extend(more.times);
+        }
+    }
+    all
+}
+
+fn median(drawn: &Drawn) -> f32 {
+    let mut times = drawn.times.clone();
+    times.sort_by(f32::total_cmp);
+    times[times.len() / 2]
+}
+
+/// How many colours there are where MangoHud would write.
+fn colours(seat: &Seat) -> usize {
+    let picture = decode(&Camera::connect(seat).unwrap().shot(1280, 95).unwrap());
+    let mut all: Vec<_> = (0..120 * 60)
+        .map(|n| picture.at(n % 120, n / 120))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all.len()
+}
+
+/// With the real MangoHud and the real polyseat-fps.
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn every_picture_of_a_program_is_timed() {
+    let seat = seat();
+    let fps = |n: u32| {
+        // As it is when a device connects.
+        seat.exec(&format!("sh /usr/local/lib/polyseat-fps {n}"))
+            .unwrap();
+        until("the settings of Polyseat", || {
+            let t = seat.timing().unwrap()?;
+            (t.limit == n && !t.on).then_some(())
+        });
+    };
+    let record = |on: bool| {
+        seat.record(on).unwrap();
+        until("the other settings", || {
+            seat.timing().unwrap().filter(|t| t.on == on)
+        });
+    };
+    assert_eq!(seat.timing().unwrap(), None);
+    fps(60);
+    seat.exec("MANGOHUD=1 exec vkcube --wsi wayland").unwrap();
+    until("the cube", || {
+        seat.windows().unwrap().into_iter().find(|w| w.focused)
+    });
+    let mut recorder = Recorder::default();
+    sleep(ms(1500));
+    assert_eq!(recorder.look(&seat).unwrap(), []);
+    let quiet = colours(&seat);
+
+    record(true);
+    let first = second(&seat, &mut recorder);
+    assert_eq!(first.program, "vkcube");
+    assert!((45..=75).contains(&first.times.len()), "{first:?}");
+    assert!((median(&first) - 16.67).abs() < 1.0, "{first:?}");
+    assert_eq!(colours(&seat), quiet);
+
+    // The next device wants another frame rate and knows nothing of this.
+    fps(30);
+    until("silence", || {
+        sleep(ms(300));
+        recorder.look(&seat).unwrap().is_empty().then_some(())
+    });
+    record(true);
+    let next = second(&seat, &mut recorder);
+    assert!(next.run > first.run, "{} after {}", next.run, first.run);
+    assert!((median(&next) - 33.33).abs() < 2.0, "{next:?}");
+
+    record(false);
+    until("silence", || {
+        sleep(ms(300));
+        recorder.look(&seat).unwrap().is_empty().then_some(())
+    });
+    sleep(ms(1000));
+    assert_eq!(recorder.look(&seat).unwrap(), []);
+    // Nothing of it is left in the memory of the seat.
+    let left: Vec<_> = std::fs::read_dir(format!("/proc/{}/root/dev/shm", seat.pid))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().contains("vkcube"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // MangoHud can be seen in that corner, if one lets it.
+    seat.exec(&format!("sed -i /no_display/d {SETTINGS}"))
+        .unwrap();
+    until("the overlay", || {
+        (colours(&seat) > quiet + 50).then_some(())
+    });
 }
 
 // ---- pictures

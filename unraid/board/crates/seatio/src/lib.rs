@@ -16,6 +16,7 @@ mod below;
 mod camera;
 #[cfg(test)]
 mod fake;
+mod frames;
 mod game;
 mod keymap;
 mod keysym;
@@ -29,6 +30,7 @@ mod vdf;
 mod wire;
 
 pub use camera::{Camera, Shot};
+pub use frames::{Drawn, Recorder, Timing};
 pub use game::{Ended, Game, Kind};
 pub use remote::{Button, Remote, key_code};
 pub use seat::{Paths, Seat};
@@ -43,5 +45,6 @@ mod tests {
         sendable::<crate::Seat>();
         sendable::<crate::Remote>();
         sendable::<crate::Camera>();
+        sendable::<crate::Recorder>();
     }
 }

@@ -17,6 +17,7 @@
     { "src": "/icon-mask.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
+    { "name": "Weiterspielen", "short_name": "Weiter", "url": "/?p=go" },
     { "name": "Seats", "url": "/?p=seats" },
     { "name": "Gerät koppeln", "url": "/?p=pair" },
     { "name": "System", "url": "/?p=system" }

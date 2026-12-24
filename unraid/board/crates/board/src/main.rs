@@ -11,6 +11,7 @@ mod conn;
 mod daemon;
 mod devices;
 mod door;
+mod frames;
 mod games;
 mod gpu;
 mod host;
@@ -18,8 +19,10 @@ mod http;
 mod hub;
 mod inputs;
 mod jobs;
+mod last;
 mod log;
 mod play;
+mod plays;
 mod remote;
 mod screens;
 mod seats;
@@ -230,6 +233,7 @@ fn serve(a: Args) {
     // The phones' streams end by themselves, a remote lets go of its keys.
     app.hub.stop();
     std::thread::sleep(Duration::from_millis(300));
+    app.plays.finish(Duration::from_millis(900));
     exit(0);
 }
 

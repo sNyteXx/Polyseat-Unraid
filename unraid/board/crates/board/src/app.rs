@@ -17,6 +17,7 @@ use crate::host::Paths;
 use crate::hub::Hub;
 use crate::jobs::Jobs;
 use crate::play::Play;
+use crate::plays::Plays;
 use crate::remote::Cameras;
 use crate::seats::Seats;
 use crate::util;
@@ -37,6 +38,7 @@ pub struct App {
     pub jobs: Jobs,
     pub alerts: Alerts,
     pub cameras: Cameras,
+    pub plays: Plays,
     pub pairs: Mutex<Vec<Pairing>>,
     /// The last look at the card.
     pub card: Mutex<GpuView>,
@@ -98,6 +100,8 @@ struct HelperView {
 #[derive(Serialize)]
 struct Settings<'a> {
     notify: &'a crate::config::Notify,
+    /// The frame rates of games are measured.
+    fps: bool,
     /// What a browser needs to subscribe.
     key: String,
     keys: &'a [KeyView],
@@ -129,6 +133,7 @@ impl App {
             jobs: Jobs::default(),
             alerts: Alerts::load(&paths),
             cameras: Cameras::default(),
+            plays: Plays::load(paths.state.join("plays")),
             pairs: Mutex::default(),
             card: Mutex::default(),
             movers: Arc::default(),
@@ -268,6 +273,7 @@ impl App {
                 "set",
                 &Settings {
                     notify: &c.notify,
+                    fps: !c.unmeasured,
                     key,
                     keys: &keys,
                     home,

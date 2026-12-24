@@ -120,15 +120,26 @@ pub(crate) fn inside(home: BorrowedFd<'_>) -> io::Result<(u32, i32)> {
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "a process without a user"))
 }
 
+/// The user a process runs as, the way this process sees them.
+pub(crate) fn user(home: BorrowedFd<'_>) -> io::Result<u32> {
+    parse_user(&read(home, "status")?)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "a process without a user"))
+}
+
+fn field<'a>(status: &'a [u8], name: &[u8]) -> Option<impl Iterator<Item = &'a [u8]>> {
+    status
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(name))
+        .map(words)
+}
+
+fn parse_user(status: &[u8]) -> Option<u32> {
+    number(field(status, b"Uid:")?.next()?)
+}
+
 fn parse_inside(status: &[u8], map: &[u8]) -> Option<(u32, i32)> {
-    let field = |name: &[u8]| {
-        status
-            .split(|b| *b == b'\n')
-            .find_map(|line| line.strip_prefix(name))
-            .map(words)
-    };
-    let user: u32 = number(field(b"Uid:")?.next()?)?;
-    let pid: i32 = number(field(b"NSpid:")?.last()?)?;
+    let user = parse_user(status)?;
+    let pid: i32 = number(field(status, b"NSpid:")?.last()?)?;
     let user = map.split(|b| *b == b'\n').find_map(|line| {
         let mut line = words(line);
         let (inner, outer, count): (u32, u32, u32) = (

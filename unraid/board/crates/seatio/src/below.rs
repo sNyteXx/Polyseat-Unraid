@@ -73,6 +73,36 @@ pub(crate) fn file(root: BorrowedFd<'_>, path: &str) -> io::Result<File> {
     File::open(link(fd.as_fd()))
 }
 
+/// A regular file right in this directory that belongs to `user` and has no other name, for reading
+/// and for giving its room back. A link is not followed: the player must not be able to lead this
+/// process, which may do everything, to a file of the seat's root.
+pub(crate) fn owned(dir: BorrowedFd<'_>, name: &str, user: u32) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    if name.contains('/') || name == ".." {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let name = CString::new(name)?;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the name ends in a zero byte, and the kernel makes the descriptor for us.
+    let fd = unsafe {
+        match libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) {
+            -1 => return Err(Error::last_os_error()),
+            fd => OwnedFd::from_raw_fd(fd),
+        }
+    };
+    let about = File::from(fd.try_clone()?).metadata()?;
+    if !about.is_file() || about.uid() != user || about.nlink() != 1 {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "not a file of the player",
+        ));
+    }
+    File::options()
+        .read(true)
+        .write(true)
+        .open(link(std::os::fd::AsFd::as_fd(&fd)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

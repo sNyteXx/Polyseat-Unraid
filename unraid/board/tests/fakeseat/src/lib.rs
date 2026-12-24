@@ -165,6 +165,17 @@ impl Seat {
         self.told(&json!(["exec", command]))
     }
 
+    pub fn timing(&self) -> io::Result<Option<Timing>> {
+        let v = self.now()?;
+        let t = &v["timing"];
+        Ok(t["on"].as_bool().map(|on| Timing { on, limit: t["limit"].as_u64().unwrap_or(0) as u32 }))
+    }
+
+    /// The test has to say that it is so.
+    pub fn record(&self, on: bool) -> io::Result<()> {
+        self.told(&json!(["record", on]))
+    }
+
     pub fn output(&self) -> io::Result<Option<Output>> {
         let v = self.now()?;
         let n = |i: usize| v["output"][i].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -192,6 +203,39 @@ impl Seat {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         Err(io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    pub on: bool,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    pub program: String,
+    pub run: String,
+    pub times: Vec<f32>,
+}
+
+/// What the programs draw stands in `ROOT/seatio/NAME.frames`, one JSON line each: the program, and the times.
+#[derive(Default)]
+pub struct Recorder(usize);
+
+impl Recorder {
+    pub fn look(&mut self, seat: &Seat) -> io::Result<Vec<Drawn>> {
+        seat.now()?;
+        let text = fs::read_to_string(seat.root.join(format!("seatio/{}.frames", seat.name))).unwrap_or_default();
+        let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let new = lines.get(self.0..).unwrap_or_default();
+        self.0 = lines.len();
+        let one = |l: &Value| Drawn {
+            program: l[0].as_str().unwrap_or("").into(),
+            run: String::new(),
+            times: l[1].as_array().into_iter().flatten().filter_map(|t| t.as_f64()).map(|t| t as f32).collect(),
+        };
+        Ok(new.iter().map(one).collect())
     }
 }
 

@@ -17,7 +17,7 @@ use crate::jobs::{self, No};
 use crate::play::State;
 use crate::screens::{self, Go, Other};
 use crate::util::{self, lock};
-use crate::{watch, web};
+use crate::{last, watch, web};
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +42,13 @@ enum Do {
         #[serde(default)]
         force: bool,
         /// What becomes of the picture where it is now.
+        other: Option<Other>,
+    },
+    /// The game that was played last, where it was played last or on another device.
+    Resume {
+        device: Option<String>,
+        #[serde(default)]
+        force: bool,
         other: Option<Other>,
     },
     /// Ends the picture on a device. The game goes on.
@@ -86,6 +93,14 @@ enum Do {
     Fit {
         seat: String,
         device: Option<String>,
+    },
+    /// A report on the next seconds of a game alone. Zero calls it off.
+    Measure {
+        seat: String,
+        seconds: u32,
+    },
+    PlayForget {
+        id: i64,
     },
     Pair {
         seat: String,
@@ -145,6 +160,7 @@ enum Do {
     },
     Settings {
         notify: Option<Notify>,
+        fps: Option<bool>,
         home_url: Option<String>,
         /// Written, never read back.
         home_token: Option<String>,
@@ -208,6 +224,24 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                 other,
             },
         )),
+        Do::Resume {
+            device,
+            force,
+            other,
+        } => {
+            let (last, entry) =
+                last::find(app).ok_or("Das Board hat noch nicht gesehen, was du spielst")?;
+            job(screens::go(
+                app,
+                Go {
+                    device: device.unwrap_or(last.device),
+                    seat: last.seat,
+                    app: Some(entry),
+                    force,
+                    other,
+                },
+            ))
+        }
         Do::Leave { seat, device } => job(screens::leave(app, &seat, device)),
         Do::Cancel => {
             app.jobs.cancel();
@@ -280,6 +314,24 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
         Do::Fit { seat, device } => {
             jobs::free(app)?;
             screens::fit(app, &seat, device)?;
+            ok()
+        }
+        Do::Measure { seat, seconds } => {
+            if seconds != 0 && !(10..=600).contains(&seconds) {
+                return Err("Zwischen zehn Sekunden und zehn Minuten".into());
+            }
+            let v = app.seats.view(&seat).ok_or("Diesen Seat gibt es nicht")?;
+            if v.streams.is_empty() && seconds != 0 {
+                return Err("Gerade schaut niemand zu".into());
+            }
+            app.plays.measure(&seat, seconds);
+            ok()
+        }
+        Do::PlayForget { id } => {
+            if !app.plays.forget(id) {
+                return Err("Diese Auswertung gibt es nicht mehr".into());
+            }
+            app.plays.show(&app.hub);
             ok()
         }
         Do::Pair { seat, pin, name } => pair(app, &seat, &pin, &name),
@@ -395,6 +447,7 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
         }
         Do::Settings {
             notify,
+            fps,
             home_url,
             home_token,
         } => {
@@ -413,6 +466,9 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                         ram_gb: n.ram_gb.clamp(FLOOR.0 + 0.5, 40.0),
                         ..n
                     };
+                }
+                if let Some(on) = fps {
+                    c.unmeasured = !on;
                 }
                 if let Some(u) = home_url {
                     // The token goes to that address in clear text. Whoever names a new one has to know the token, or
@@ -699,8 +755,18 @@ mod tests {
         assert!(know(
             r#"{"do":"go","device":"tv","seat":"seat1","app":1,"force":true,"other":"stay"}"#
         ));
+        assert!(
+            know(r#"{"do":"resume"}"#)
+                && know(r#"{"do":"resume","device":"tv","force":true,"other":"leave"}"#)
+        );
+        assert!(
+            know(r#"{"do":"measure","seat":"seat1","seconds":60}"#)
+                && know(r#"{"do":"play_forget","id":1766600000}"#)
+        );
         for bad in [
             r#"{"do":"exec","command":"id"}"#,
+            r#"{"do":"play_forget","id":"../board"}"#,
+            r#"{"do":"measure","seat":"seat1","seconds":-1}"#,
             r#"{"do":"focus","seat":"seat1","id":1,"command":"x"}"#,
             r#"{"do":"focus","seat":"seat1","id":"1"}"#,
             "{}",

@@ -1,7 +1,8 @@
 'use strict';
 /*
  * The board on the phone. The service sends every change over one event stream, this file draws it, and what the person
- * wants goes back as a name from the service's own list of actions. remote.js has the live picture and the touchpad.
+ * wants goes back as a name from the service's own list of actions. fps.js has how a game runs, remote.js the live picture and the
+ * touchpad.
  */
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -49,6 +50,7 @@ const put = (name, text) => { const e = $(`[data-b="${name}"]`), t = String(text
 
 const ICONS = {
   chip: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 7V3.5M14 7V3.5M10 20.5V17M14 20.5V17M7 10H3.5M7 14H3.5M20.5 10H17M20.5 14H17"/>',
+  play: '<path d="M8.5 5.6v12.8L18.5 12 8.5 5.6Z" fill="currentColor"/>', gauge: '<path d="M4.6 18a9 9 0 1 1 14.8 0M12 13.5l4-5"/>',
   seat: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
   pad: '<path d="M7 7.5h10a5 5 0 0 1 4.9 6l-.6 2.9a2.6 2.6 0 0 1-4.6 1L15 15.5H9l-1.7 1.9a2.6 2.6 0 0 1-4.6-1L2.1 13.5A5 5 0 0 1 7 7.5Z"/><path d="M8 10v3M6.5 11.5h3M15.5 10.5v.01M17.5 12.5v.01"/>',
   sys: '<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>', restart: '<path d="M20 11.5a8 8 0 1 0-2.3 5.9M20 5.5v6h-6"/>', power: '<path d="M12 3v8M7.2 6.4a8 8 0 1 0 9.6 0"/>',
@@ -158,7 +160,7 @@ function news(text) {
   }
   if (kind) return;
   clearTimeout(late); late = 0;
-  const first = U.link !== 'on', had = S.job, keys = S.set?.keys; U.link = 'on'; Object.assign(S, data);
+  const first = U.link !== 'on', had = S.job, keys = S.set?.keys; U.link = 'on'; Object.assign(S, data); if (data.fps) Track.feed();
   if (S.job && !S.job.done) U.saw = S.job.id;
   if (S.job?.done && had && !had.done && S.job.id === U.saw) finished(S.job);
   if (S.job?.error && had && !had.error && S.job.id === U.saw) failed(S.job);
@@ -277,15 +279,15 @@ function startView() {
   if (!s) return h`<p class="none">Polyseat ist auf diesem Server noch nicht eingerichtet. Das geht in Unraid unter Einstellungen.</p>`;
   if (S.gpu?.owner === 'vm') return h`<p class="none">Zum Spielen auf einem Seat halte »Polyseat« gedrückt. Die virtuelle Maschine fährt dann erst herunter.</p>`;
   const seg = seats().length > 1 && h`<div class="mini" role="group" aria-label="Seat">${seats().map(x => h`<button data-act="seat" data-v="${x.n}" aria-pressed="${x === s}" aria-label="${x.label}">${num(x)}</button>`)}</div>`;
-  return h`<div class="head2"><h2>Startet auf ${s.label}</h2>${seg}</div>
+  return h`${lastTile()}<div class="head2"><h2>Startet auf ${s.label}</h2>${seg}</div>
     <div class="games">${games(s).map(x => h`<button data-key="${s.n}-${x.id}" data-act="game" data-v="${x.id}" aria-pressed="${x === g}">${cover(s, x)}<span>${x.n}</span></button>`)}</div>${sendRow(s, g)}`;
 }
 function runView() {
   const p = S.play, rows = seats().filter(s => s.state !== 'absent').map(s => {
     const d = on(s) && !s.streams.length && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
-    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
+    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && !rate(s) && ic('go')}</button>${rate(s) > 0 && h`<button class="live" data-act="live" data-v="${s.n}" aria-label="${rate(s)} FPS, ansehen"><b>${rate(s)}</b><small>FPS</small></button>`}${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
   });
-  return h`${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
+  return h`${!seats().some(s => s.streams.length || s.game) && lastTile()}${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
 }
 const LONG = { starting: 'Fährt hoch', stopping: 'Fährt runter', building: 'Wird gebaut', error: 'Fehler', absent: 'Noch nicht gebaut' };
 function mid() {
@@ -353,7 +355,7 @@ function seatsPage() {
   if (!s) { part('stack', h`<div class="rest">${restView()}</div>`); return; }
   const w = where(s);
   part('ssub', up ? h`${w[0].toUpperCase() + w.slice(1)}${s.mem != null && `, ${de(s.mem, 1)}\u00a0GB RAM`}` : LONG[s.state] || (s.updates > 0 ? `Aus, ${s.updates} Updates warten` : 'Aus'));
-  part('views', [['win', 'windows', 'Fenster'], ['games', 'grid', 'Spiele'], ['pad', 'touch', 'Touchpad']].map(([k, c, n]) => h`<button data-act="view" data-v="${k}" aria-pressed="${v === k}">${ic(c, 19)}<span>${n}</span></button>`));
+  part('views', [['win', 'windows', 'Fenster'], ['games', 'grid', 'Spiele'], ['pad', 'touch', 'Touchpad'], ['fps', 'gauge', 'FPS']].map(([k, c, n]) => h`<button data-act="view" data-v="${k}" aria-pressed="${v === k}">${ic(c, 19)}<span>${n}</span></button>`));
   if (v === 'win') {
     const list = up ? stackOf(s) : [], shown = list.length ? list : up ? [{ id: 0, t: 'Desktop', a: '', g: null }] : [];
     // The order in the page stays, only the numbers change: a moved element would jump instead of gliding.
@@ -361,6 +363,7 @@ function seatsPage() {
     part('stack', h`${byId.map(([x, i]) => { const n = named(s, x), e = x.g != null && entry(s, x.g), shot = Live.pics.get(`${s.n}/${x.id}`); return h`<div class="win${!i && ' first'}" role="button" tabindex="0" data-key="${s.n}-${x.id}" data-win="${x.id}" style="--i:${i};--n:${shown.length - 1};z-index:${20 - i}" aria-label="${i ? `${n} nach vorne holen` : `${n}, vorne, groß ansehen`}"><div><b>${n}</b>${x.id !== 0 && h`<button class="x" data-act="shut" data-v="${x.id}" aria-label="${n} schließen">${ic('close', 17)}</button>`}</div>${shot ? h`<span class="pic"><img class="shot" src="${shot}" alt=""></span>` : cover(s, e || { n, art: '' })}</div>`; })}${!up && h`<div class="rest" data-key="rest">${restView(s)}</div>`}`);
   }
   if (v === 'games') { const run = s.game?.g ?? entryOf(s)?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
+  if (v === 'fps') fpsView(s);
   const list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
   part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && s.streams.includes(d.id)}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>${up && s.streams.length > 0 && h`<button class="end" data-act="leave" data-v="${s.n}" aria-label="Bild beenden"${busy() && h` disabled`}>${ic('close', 19)}</button>`}` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
@@ -433,7 +436,7 @@ document.addEventListener('pointermove', e => {
 });
 document.addEventListener('pointerup', () => setTimeout(() => $$('[data-chart].on').forEach(x => x.classList.remove('on')), 1500));
 const flip = (on, act, v, t, sub) => h`<button class="sw" role="switch" aria-checked="${!!on}" data-act="${act}" data-v="${v}"><span>${t}${sub && h`<small>${sub}</small>`}</span><i></i></button>`;
-const NOTIFY = [['pair', 'Ein Gerät möchte koppeln'], ['ram', 'RAM oder Platz wird knapp'], ['end', 'Session oder Seat endet bald', '5 bis 15 Minuten vorher'], ['ready', 'Etwas ist fertig oder braucht dich', 'wenn das Board gerade zu ist'], ['broken', 'Eine Session ist abgebrochen']];
+const NOTIFY = [['pair', 'Ein Gerät möchte koppeln'], ['ram', 'RAM oder Platz wird knapp'], ['end', 'Session oder Seat endet bald', '5 bis 15 Minuten vorher'], ['ready', 'Etwas ist fertig oder braucht dich', 'wenn das Board gerade zu ist'], ['report', 'So lief dein Spiel', 'nach mehr als 5 Minuten'], ['broken', 'Eine Session ist abgebrochen']];
 /* This device, as the service knows it. */
 const myself = () => S.set?.keys?.find(k => k.id === U.me), date = t => new Date(t * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' });
 const seen = k => now() - k.seen < 1200 ? 'gerade da' : `zuletzt ${date(k.seen) === date(now()) ? 'heute' : `am ${date(k.seen)}`}`;
@@ -453,7 +456,7 @@ function system() {
     <h2>Meldungen</h2><div>${flip(mine, 'phone', '', 'Auf diesem Gerät', !('PushManager' in window) ? 'Dieser Browser kann das nicht' : mine ? 'angemeldet' : 'einmal einschalten und erlauben')}${NOTIFY.map(([k, t, sub]) => [flip(n[k], 'notify', k, t, k === 'ram' ? `unter ${de(n.ram_gb || 7, n.ram_gb % 1 ? 1 : 0)} GB RAM oder 12 GB Platz, solange Polyseat läuft` : sub), k === 'ram' && n.ram && h`<input type="range" data-act="ramgb" min="4.5" max="24" step="0.5" value="${n.ram_gb || 7}" aria-label="Warnen ab so viel freiem RAM">`])}</div>
     ${mine && h`<button class="pill quiet" data-act="pushtest">Testmeldung schicken</button>`}
     <h2>Wer das Board benutzen darf</h2><ul class="list">${(S.set?.keys || []).map(k => h`<li data-key="${k.id}"><button data-act="sheet" data-v="key" data-id="${k.id}">${ic(k.helper ? 'laptop' : 'touch')}<span><b>${k.name}</b><small>${k.id === U.me ? 'dieses Gerät' : seen(k)}${k.notify && ', bekommt Meldungen'}</small></span>${ic('go')}</button></li>`)}</ul><button class="pill quiet" data-act="invite">Weiteres Gerät verbinden</button>
-    <h2>Board</h2><div>${flip(keep.awake, 'awake', '', 'Bildschirm anlassen', 'solange das Board offen ist')}<button class="sw" data-act="sheet" data-v="home"><span>Home Assistant<small>${S.set?.home?.set ? 'verbunden, öffnet Moonlight auf dem Tablet' : 'kann Moonlight auf dem Tablet öffnen'}</small></span>${ic('go')}</button>${U.install && h`<button class="sw" data-act="install"><span>Als App installieren<small>mit eigenem Symbol und ohne Browserleiste</small></span>${ic('go')}</button>`}</div>
+    <h2>Board</h2><div>${flip(keep.awake, 'awake', '', 'Bildschirm anlassen', 'solange das Board offen ist')}${flip(S.set?.fps, 'fps', '', 'FPS messen', 'im Spiel ist davon nichts zu sehen')}<button class="sw" data-act="sheet" data-v="home"><span>Home Assistant<small>${S.set?.home?.set ? 'verbunden, öffnet Moonlight auf dem Tablet' : 'kann Moonlight auf dem Tablet öffnen'}</small></span>${ic('go')}</button>${U.install && h`<button class="sw" data-act="install"><span>Als App installieren<small>mit eigenem Symbol und ohne Browserleiste</small></span>${ic('go')}</button>`}</div>
     <p class="note2">Board ${i.version || ''}</p>`);
 }
 
@@ -630,8 +633,11 @@ let lock = null;
 async function awake() { try { if (keep.awake && !document.hidden) lock = await navigator.wakeLock?.request('screen'); else { await lock?.release(); lock = null; } } catch { /* the battery says no */ } }
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); U.install = e; paint(); });
 addEventListener('appinstalled', () => { U.install = null; paint(); });
-/* Where a notification or a shortcut leads. */
-function arrive(p) { const t = { pair: 'geraete', geraete: 'geraete', seats: 'seats', system: 'system', start: 'start' }[p]; if (t && t !== U.tab) tab(t); }
+/* Where a notification or a shortcut leads. Some of it has to wait until the service has said what there is. */
+function arrive(p, d) {
+  if (p === 'go' || p === 'plays') U.later = { p, d, until: Date.now() + 20000 }; if (p === 'plays') U.view = 'fps';
+  const t = { pair: 'geraete', geraete: 'geraete', seats: 'seats', plays: 'seats', system: 'system', start: 'start' }[p]; if (t && t !== U.tab) tab(t); else paint();
+}
 
 // ------------------------------------------------------------------ painting
 const TABS = [['start', 'chip', 'Board'], ['seats', 'seat', 'Seats'], ['geraete', 'pad', 'Geräte'], ['system', 'sys', 'System']];
@@ -643,7 +649,7 @@ function draw() {
   if (at === 'seats') seatsPage(); else if (at === 'geraete') geraete(); else if (at === 'system') system();
   part('tabs', TABS.map(([k, i, n]) => h`<button data-act="tab" data-v="${k}" aria-current="${at === k ? 'page' : 'false'}">${ic(i)}<span>${n}</span>${k === 'geraete' && S.pair?.length > 0 && h`<u></u>`}</button>`));
   part('strip', busy() ? h`<button data-act="tab" data-v="start"><b>${S.job.hint || S.job.steps.find(s => s.s === 'now')?.t || S.job.title}</b>${safeBars(S.job)}</button>` : '');
-  drawSheet(); $$('.send, .to .seg').forEach(fit); Live.want(); Remote.want();
+  drawSheet(); if (cockpit.open) cockpitView(); $$('.send, .to .seg, .views').forEach(fit); Live.want(); Remote.want(); Track.run(); measured(); follow();
 }
 /* A name says more than the picture beside it: where one would be cut, the pictures go. */
 function fit(row) { row.classList.remove('tight'); row.classList.toggle('tight', $$('span', row).some(e => e.scrollWidth > e.clientWidth)); }

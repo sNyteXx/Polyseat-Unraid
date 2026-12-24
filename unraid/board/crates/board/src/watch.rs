@@ -11,7 +11,7 @@ use crate::app::{App, Note, Pairing};
 use crate::host::{self, Cpu, CpuView, GB, History, MINUTE, MemView};
 use crate::play::{State, flocked};
 use crate::util::{self, lock, tenth};
-use crate::{games, jobs, screens};
+use crate::{games, jobs, last, plays, screens};
 
 const fn s(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -42,6 +42,7 @@ pub fn start(app: &Arc<App>) {
         } {}
     });
     go("pairs", |app, _| pairs(app));
+    go("frames", |app, _| plays::watch(app));
     go("slow", slow);
 }
 
@@ -218,6 +219,7 @@ pub fn seats(app: &App) {
     app.adopt_devices();
     app.hub.put("seats", &app.seats.views());
     app.hub.put("games", &app.seats.offers());
+    last::tend(app);
     app.show_devices();
 }
 
