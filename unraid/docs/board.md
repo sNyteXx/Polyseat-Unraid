@@ -147,6 +147,31 @@ A game that is started while a seat is already on a screen is started inside the
 the variables of `apps.json` (the frame rate cap is in them), in the entry's folder, one preparation after the other, and
 no shell takes its command apart.
 
+## What the board does in a seat by itself
+
+Two things, in every seat that runs, and nothing of it is a setting.
+
+**A program somebody added to Steam themselves gets an entry.** Polyseat asks Steam for the games it has installed, and
+such a program is not among them: Steam keeps it in a file of its own (`shortcuts.vdf`) and tells nobody. It was in no
+menu but Steam's. `helper/shortcuts.py` runs in the seat as the player, when the seat starts and when that file or
+Moonlight's list has changed, and writes a desktop entry for each (`steam-shortcut-<number>.desktop` in
+`~/.local/share/applications`). The seat's menu has it at once. Polyseat takes it from there into Moonlight's list, and so
+onto the board, as soon as nobody streams. When the program is taken out of Steam or hidden there, its entry goes.
+
+- What has an entry by another way gets none: a script for the menu that names the program's number, or an entry of the
+  same name, whatever stands in brackets behind it.
+- Such an entry starts `~/.local/share/polyseat-board/steam-game NUMBER`, which puts Steam onto the screen and has it start
+  the program, with Steam's controller settings. If Steam came up for another screen, at 60 Hz for instance, it starts
+  anew at the rate of this one, but never while a game runs.
+- The cover is the one chosen for it in Steam, or its icon there, and only the name without either. The board shows the
+  owner's own one as it does for every entry.
+
+**Windows stand behind each other, each as wide as the screen, with a tab for a finger.** sway puts them side by side:
+beside a terminal, a launcher like Lutris gets half of the screen or a third, and what does not fit is cut off at the
+right. The board changes that for a workspace whose windows stand side by side as sway put them. It leaves alone what
+somebody arranged, a workspace where a program has the whole screen, and Steam's own. *Super+B* and then opening something
+puts that beside the window in front.
+
 ## Where it gets things
 
 | What | From |
@@ -280,7 +305,8 @@ unraid/board/
   crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes
   crates/adb      ADB client over TCP: opens and leaves Moonlight on Android TV
   crates/board    the service: HTTP server, access, values, jobs
-  helper/         the Windows helper (PowerShell)
+  helper/         what runs elsewhere: the Windows helper (PowerShell), and in the seat what gives Steam's own additions
+                  their entries (Python)
   web/            the app: plain HTML, CSS and JS, no build step
   tests/          see below
 ```
@@ -317,9 +343,10 @@ From `unraid/board/`:
 | `bash tests/seatio/run.sh` | `seatio` against a real sway, in Docker |
 | `bash tests/real.sh` | the program as the package gets it with a real sway, in Docker, and what it costs there |
 | `bash helper/test.sh` | the Windows helper in PowerShell's container |
+| `python3 helper/shortcuts-test.py` | the entries for what was added to Steam, in a home that is a directory |
 
-CI runs `cargo test`, `service.sh`, `controller.sh` and `helper/test.sh` (`phone-board` in `unraid-preflight-lint.yml`).
-All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` tests the page itself too if `CHROME` and
+CI runs `cargo test`, `service.sh`, `controller.sh` and both tests in `helper/` (`phone-board` in
+`unraid-preflight-lint.yml`). All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` tests the page itself too if `CHROME` and
 `PLAYWRIGHT` say where they are.
 
 ## What only the real thing can show

@@ -68,6 +68,10 @@ in lists that the board made itself.
 
 It cannot change the controller's settings, touch the runtime or the workloads daemon, update or remove the plugin.
 
+**What it does in a seat without being asked.** It arranges windows, and it runs a script of its own there that turns
+Steam's list of programs added by hand into entries for the menu. Both go through the seat's own sway, as the player, who
+could do the same. The host reads no more for it than the times and lengths of three kinds of files, below the seat's root.
+
 **What goes out.**
 
 - Notifications to the push services of Google, Mozilla, Microsoft and Apple and to no other host. They are encrypted

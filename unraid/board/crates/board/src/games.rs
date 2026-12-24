@@ -13,7 +13,7 @@ use crate::daemon::DATA;
 use crate::host::Paths;
 use crate::util;
 
-const APPS: &str = "/home/player/.config/sunshine/apps.json";
+pub const APPS: &str = "/home/player/.config/sunshine/apps.json";
 const STATE: &str = "/home/player/.config/sunshine/sunshine_state.json";
 /// Where Sunshine looks for a cover that is only a file name.
 const ASSETS: &str = "/usr/share/sunshine";
@@ -187,7 +187,7 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
         let id = Some(number(&format!("{name}{hash}")))
             .filter(|id| !taken(*id))
             .unwrap_or_else(|| number(&format!("{name}{hash}{i}")));
-        let steam = starts(app).find_map(|c| c.rsplit_once("rungameid/")?.1.parse().ok());
+        let steam = starts(app).find_map(steam);
         games.push(Game {
             id,
             art: shown.get(..12).unwrap_or("").into(),
@@ -227,6 +227,15 @@ fn starts(app: &Value) -> impl Iterator<Item = &str> {
         .chain([&app["cmd"]])
         .filter_map(Value::as_str)
         .filter(|c| !c.is_empty())
+}
+
+/// The number Steam's processes carry for what a command starts. A program somebody added to Steam themselves is started by
+/// a longer one, which has that in its upper half; see shortcuts.rs.
+fn steam(command: &str) -> Option<u64> {
+    let marks = ["steam://rungameid/", "/polyseat-board/steam-game "];
+    let number = |mark| command.rsplit_once(mark)?.1.parse::<u64>().ok();
+    let id = marks.into_iter().find_map(number)?;
+    Some(if id > u32::MAX.into() { id >> 32 } else { id })
 }
 
 /// The variables Sunshine gives to everything it starts. One by one: a later one may use an earlier one.
@@ -698,6 +707,24 @@ mod tests {
             .unwrap();
         assert_ne!(second, stamp(&p, "seat1"));
         fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn numbers_of_steam() {
+        let start = "setsid /usr/local/bin/polyseat-game run /home/player/.local/share/polyseat-board/steam-game 11717081734582370304";
+        for (command, number) in [
+            ("setsid steam steam://rungameid/2139460", Some(2_139_460)),
+            (
+                "steam steam://rungameid/11717081734582370304",
+                Some(2_728_095_682),
+            ),
+            (start, Some(2_728_095_682)),
+            ("setsid polyseat-game run lutris lutris:rungameid/3", None),
+            ("steam steam://rungameid/", None),
+            ("steam steam://open/bigpicture", None),
+        ] {
+            assert_eq!(steam(command), number, "{command}");
+        }
     }
 
     #[test]

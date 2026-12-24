@@ -23,6 +23,7 @@ mod play;
 mod remote;
 mod seats;
 mod serve;
+mod shortcuts;
 mod util;
 mod watch;
 mod web;

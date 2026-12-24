@@ -43,6 +43,8 @@ pub struct Window {
     pub focused: bool,
     /// Whether any of it is on the screen right now.
     pub visible: bool,
+    /// On a workspace where windows share the width of the screen. See [`Seat::tabs`].
+    pub beside: bool,
 }
 
 /// The seat's only screen, as large as the client that streams it asked for.
@@ -57,7 +59,7 @@ impl Seat {
     /// All windows, in the order of sway's own tree. No more than a hundred.
     pub fn windows(&self) -> io::Result<Vec<Window>> {
         let mut windows = Vec::new();
-        collect(&self.ask(TREE, "")?, -1, &mut windows);
+        collect(&self.ask(TREE, "")?, -1, false, &mut windows);
         Ok(windows)
     }
 
@@ -71,6 +73,17 @@ impl Seat {
     /// Steam lives in the window of gamescope: closing that one ends Steam and every game in it.
     pub fn close(&self, id: i64) -> io::Result<()> {
         self.command(&format!("[con_id={id}] kill"))
+    }
+
+    /// Puts the windows of a workspace behind each other, every one as wide as the screen, with a tab
+    /// to get to it. What is opened later becomes a tab as well. `id` is any window that is `beside`.
+    ///
+    /// sway puts them side by side, and what needs more room than its share is cut off at the right.
+    /// The tabs get the height that a finger needs.
+    pub fn tabs(&self, id: i64) -> io::Result<()> {
+        self.command(&format!(
+            "titlebar_padding 14 11; [con_id={id}] layout tabbed"
+        ))
     }
 
     /// Runs a shell command as the player, in the session: `sh -c`, with every character as it is
@@ -241,15 +254,30 @@ pub(crate) fn tidy(name: &str) -> String {
     out
 }
 
+/// Whether the windows of a workspace stand side by side, or the next one would. Not if anything there
+/// is arranged already, by whoever plays or by [`Seat::tabs`]: then there is a node between it and its
+/// windows. Nor while something has the whole screen, nor where Steam lives.
+fn side_by_side(workspace: &Value) -> bool {
+    let plain = |node: &Value| {
+        small(node.get("pid")).is_some()
+            && small(node.get("fullscreen_mode")).unwrap_or(0) == 0
+            && text(node, "app_id") != "gamescope"
+    };
+    let windows = list(workspace, "nodes");
+    matches!(text(workspace, "layout"), "splith" | "splitv")
+        && !windows.is_empty()
+        && windows.iter().all(plain)
+}
+
 /// Every node with a process of its own is a window; the others only arrange them.
-fn collect(node: &Value, workspace: i32, windows: &mut Vec<Window>) {
+fn collect(node: &Value, workspace: i32, beside: bool, windows: &mut Vec<Window>) {
     if windows.len() >= WINDOWS {
         return;
     }
-    let workspace = if text(node, "type") == "workspace" {
-        small(node.get("num")).unwrap_or(-1)
+    let (workspace, tiled) = if text(node, "type") == "workspace" {
+        (small(node.get("num")).unwrap_or(-1), side_by_side(node))
     } else {
-        workspace
+        (workspace, false)
     };
     if let (Some(pid), Some(id)) = (
         small(node.get("pid")),
@@ -273,14 +301,15 @@ fn collect(node: &Value, workspace: i32, windows: &mut Vec<Window>) {
                 .get("visible")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            beside,
         });
     }
     // The depth is bounded: the parser refuses more than 128 levels.
-    for child in list(node, "nodes")
-        .iter()
-        .chain(list(node, "floating_nodes"))
-    {
-        collect(child, workspace, windows);
+    for child in list(node, "nodes") {
+        collect(child, workspace, tiled, windows);
+    }
+    for child in list(node, "floating_nodes") {
+        collect(child, workspace, false, windows);
     }
 }
 
@@ -423,7 +452,7 @@ mod tests {
             ]
         });
         let mut windows = Vec::new();
-        collect(&tree, -1, &mut windows);
+        collect(&tree, -1, false, &mut windows);
         let short: Vec<_> = windows
             .iter()
             .map(|w| {
@@ -450,6 +479,32 @@ mod tests {
     }
 
     #[test]
+    fn windows_that_share_the_width() {
+        let window = |id: i64, app: &str, full: i64| json!({"id": id, "type": "con", "pid": 40 + id, "app_id": app, "fullscreen_mode": full});
+        let beside = |layout: &str, nodes: &[Value]| {
+            let floating = json!([window(9, "float", 0)]);
+            let tree = json!({"type": "root", "nodes": [{"id": 1, "type": "workspace", "num": 1, "layout": layout, "nodes": nodes, "floating_nodes": floating}]});
+            let mut windows = Vec::new();
+            collect(&tree, -1, false, &mut windows);
+            let found = windows.iter().filter(|w| w.beside).map(|w| w.id);
+            found.collect::<Vec<_>>()
+        };
+        let (foot, lutris) = (window(5, "foot", 0), window(7, "net.lutris.Lutris", 0));
+        assert_eq!(beside("splith", &[foot.clone(), lutris.clone()]), [5, 7]);
+        assert_eq!(beside("splitv", std::slice::from_ref(&foot)), [5]);
+        // Behind each other already, by the layout of the workspace or, as sway does it, by a node in between.
+        assert!(beside("tabbed", &[foot.clone(), lutris.clone()]).is_empty());
+        let tabs = json!({"id": 8, "type": "con", "layout": "tabbed", "nodes": [foot, lutris]});
+        assert!(beside("splith", std::slice::from_ref(&tabs)).is_empty());
+        // Somebody has arranged this.
+        assert!(beside("splith", &[tabs, window(6, "firefox", 0)]).is_empty());
+        // A game that has the screen, and Steam's own workspace.
+        assert!(beside("splith", &[window(5, "foot", 0), window(6, "game", 1)]).is_empty());
+        assert!(beside("splith", &[window(3, "gamescope", 0)]).is_empty());
+        assert!(beside("splith", &[]).is_empty());
+    }
+
+    #[test]
     fn a_tree_that_makes_no_sense() {
         for tree in [
             json!(null),
@@ -460,7 +515,7 @@ mod tests {
             json!({"nodes": [null, 1, "x", {"pid": null, "id": 3}]}),
         ] {
             let mut windows = Vec::new();
-            collect(&tree, -1, &mut windows);
+            collect(&tree, -1, false, &mut windows);
             assert!(windows.is_empty(), "{tree}");
         }
         let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
@@ -475,7 +530,7 @@ mod tests {
             json!({"nodes": vec![json!({"floating_nodes": vec![one; 60]}); 60]}),
         ] {
             let mut windows = Vec::new();
-            collect(&tree, -1, &mut windows);
+            collect(&tree, -1, false, &mut windows);
             assert_eq!(windows.len(), WINDOWS);
         }
     }
@@ -593,7 +648,7 @@ mod tests {
             let thread = small.spawn(move || {
                 let tree: Value = serde_json::from_str(&tree(depth)).ok()?;
                 let mut windows = Vec::new();
-                collect(&tree, -1, &mut windows);
+                collect(&tree, -1, false, &mut windows);
                 Some(windows.len())
             });
             thread.unwrap().join().unwrap()

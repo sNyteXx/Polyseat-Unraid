@@ -110,6 +110,8 @@ jobs:
         run: bash tests/controller.sh
       - name: The helper for Windows, in PowerShell's own container
         run: bash helper/test.sh
+      - name: The entries for what was added to Steam
+        run: python3 helper/shortcuts-test.py
       - name: The program as the plugin package takes it (static, and every crate with its licence text)
         run: |
           mkdir "$RUNNER_TEMP/board"

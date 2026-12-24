@@ -199,6 +199,7 @@ pub fn seats(app: &App) {
     };
     let devices = app.store.get(|c| c.devices.clone());
     let wishes = app.seats.refresh(&app.daemon, api.as_ref(), &devices);
+    app.seats.tend();
     for w in wishes {
         if devices.iter().any(|d| d.id == w.device && d.mode != w.mode) {
             let saved = app.store.edit(|c| {

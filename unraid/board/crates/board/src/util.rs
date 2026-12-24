@@ -241,8 +241,33 @@ pub fn parse_time(s: &str) -> Option<i64> {
     Some((era * 146_097 + doe - 719_468) * 86400 + clock - offset)
 }
 
-/// Opens a regular file below `root`, read-only. A symlink inside cannot lead outside: the seats are only half trusted.
+/// Opens a regular file below `root`, read-only.
 pub fn open_in(root: &File, path: &str) -> io::Result<File> {
+    let f = below(root, path, 0)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(f)
+}
+
+/// What is in a directory below `root`, in order. No more than `most`.
+pub fn names_in(root: &File, path: &str, most: usize) -> io::Result<Vec<String>> {
+    let dir = below(root, path, libc::O_DIRECTORY)?;
+    // Through the descriptor: its way is not looked up a second time.
+    let mut all: Vec<String> = fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .take(most)
+        .collect();
+    all.sort();
+    Ok(all)
+}
+
+/// A symlink inside cannot lead outside: the seats are only half trusted.
+fn below(root: &File, path: &str, flags: i32) -> io::Result<File> {
     #[repr(C)]
     struct OpenHow {
         flags: u64,
@@ -253,9 +278,9 @@ pub fn open_in(root: &File, path: &str) -> io::Result<File> {
     const RESOLVE_IN_ROOT: u64 = 0x10;
     let c = CString::new(path)?;
     // O_NONBLOCK so that a fifo planted under the name cannot hold us.
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NONBLOCK;
+    let all = flags | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NONBLOCK;
     let how = OpenHow {
-        flags: flags as u64,
+        flags: all as u64,
         mode: 0,
         resolve: RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS,
     };
@@ -273,14 +298,7 @@ pub fn open_in(root: &File, path: &str) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: a fresh descriptor nobody else owns.
-    let f = unsafe { File::from_raw_fd(fd as RawFd) };
-    if !f.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(f)
+    Ok(unsafe { File::from_raw_fd(fd as RawFd) })
 }
 
 /// A directory to open things below.

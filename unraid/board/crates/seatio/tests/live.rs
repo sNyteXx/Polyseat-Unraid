@@ -252,6 +252,40 @@ fn windows_come_to_the_front_and_go() {
 
 #[test]
 #[ignore = "needs the container of tests/seatio/run.sh"]
+fn windows_go_behind_each_other() {
+    let seat = seat();
+    let see = || {
+        let mut all = seat.windows().unwrap();
+        all.sort_by_key(|w| w.id);
+        let short = all.into_iter().map(|w| (w.app, w.visible, w.beside));
+        short.collect::<Vec<_>>()
+    };
+    let is = |app: &str, visible, beside| (app.to_string(), visible, beside);
+    let (_red, red) = show(&seat, "red");
+    let (_blue, blue) = show(&seat, "blue");
+    assert_eq!(see(), [is("red", true, true), is("blue", true, true)]);
+    seat.tabs(red.id).unwrap();
+    assert_eq!(see(), [is("red", false, false), is("blue", true, false)]);
+    // The next one becomes a tab by itself, and they all still come to the front.
+    let (_green, green) = show(&seat, "green");
+    let last = is("green", true, false);
+    assert_eq!(see()[1..], [is("blue", false, false), last]);
+    seat.focus(red.id).unwrap();
+    assert!(window(&seat, "red").visible && !window(&seat, "green").visible);
+    // With the last of them the workspace forgets it.
+    for old in [red.id, blue.id, green.id] {
+        seat.close(old).unwrap();
+    }
+    until("an empty workspace", || {
+        seat.windows().unwrap().is_empty().then_some(())
+    });
+    let (_new, new) = show(&seat, "new");
+    assert!(new.beside);
+    assert_eq!(seat.tabs(red.id).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
 fn commands_arrive_as_they_are() {
     let seat = seat();
     let all: String = (1..0x180).filter_map(char::from_u32).collect();

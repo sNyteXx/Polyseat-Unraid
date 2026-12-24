@@ -31,6 +31,7 @@ pub struct Window {
     pub workspace: i32,
     pub focused: bool,
     pub visible: bool,
+    pub beside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,9 +109,10 @@ impl Seat {
                 title: text(w, "title"),
                 app: text(w, "app"),
                 pid: 1,
-                workspace: 1,
+                workspace: w["workspace"].as_i64().map_or(1, |n| n as i32),
                 focused: w["focused"] == true,
                 visible: w["visible"] == true,
+                beside: w["beside"] == true,
             })
             .collect())
     }
@@ -121,6 +123,10 @@ impl Seat {
 
     pub fn close(&self, id: i64) -> io::Result<()> {
         self.told(&json!(["close", id]))
+    }
+
+    pub fn tabs(&self, id: i64) -> io::Result<()> {
+        self.told(&json!(["tabs", id]))
     }
 
     pub fn exec(&self, command: &str) -> io::Result<()> {

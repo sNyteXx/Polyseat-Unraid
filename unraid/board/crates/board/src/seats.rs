@@ -16,6 +16,7 @@ use crate::daemon::Daemon;
 use crate::games::{self, Client, Game, Shelf};
 use crate::host::{self, GB, Paths};
 use crate::inputs::{self, InputView};
+use crate::shortcuts;
 use crate::util::{self, cut, read, tenth};
 use crate::words;
 
@@ -132,7 +133,13 @@ struct Slot {
     lan: Option<IpAddr>,
     /// Since when polyseatd counts towards switching it off. None: it does not, or the board did not see it begin.
     rests: Option<i64>,
+    /// Windows that share the width of their workspace, one for each of those.
+    beside: Vec<(i32, i64)>,
+    /// The sway that was told last to look for programs that were added to Steam, and what there was to see then.
+    added: Option<(i32, shortcuts::Stamp)>,
+    /// What the log was told last: why the seat cannot be looked into, and what does not work in it.
     trouble: String,
+    refused: String,
 }
 
 pub struct Seats {
@@ -251,6 +258,42 @@ impl Seats {
             .map_or((None, None), |s| (s.near.or(s.lan), s.lan.or(s.near)))
     }
 
+    /// What the board does in a seat without being asked. Windows go behind each other: sway places them side by side, and
+    /// most programs are not made for a third of a screen. And what was added to Steam gets its entry.
+    pub fn tend(&self) {
+        // Two threads that see the same would do it twice.
+        let _one = util::lock(&self.looking);
+        let all: Vec<_> = util::lock(&self.all)
+            .iter()
+            .filter_map(|(n, s)| {
+                Some((n.clone(), s.run.clone()?, s.beside.clone(), s.added.clone()))
+            })
+            .collect();
+        for (name, run, beside, before) in all {
+            let mut wrong = Vec::new();
+            for (_, window) in beside {
+                match run.tabs(window) {
+                    // It went away in the meantime. The next look sees who is left.
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        wrong.push(format!("its windows cannot be arranged: {e}"));
+                    }
+                    _ => {}
+                }
+            }
+            let mut added = Some((run.pid, shortcuts::stamp(&self.paths, &name)));
+            if added != before
+                && let Err(e) = run.exec(&shortcuts::command())
+            {
+                wrong.push(format!("cannot look for what was added to Steam: {e}"));
+                added = before;
+            }
+            if let Some(slot) = util::lock(&self.all).get_mut(&name) {
+                slot.added = added;
+                say(&mut slot.refused, &name, &wrong.join("; "));
+            }
+        }
+    }
+
     pub fn remember(&self, peer: IpAddr, device: &str) {
         util::lock(&self.from).insert(peer, device.to_owned());
     }
@@ -317,7 +360,11 @@ impl Seats {
                         slot.shelf = Arc::new(shelf);
                         slot.stamp = stamp;
                     }
-                    Err(e) => slot.trouble(&name, &format!("its files are not readable: {e}")),
+                    Err(e) => say(
+                        &mut slot.trouble,
+                        &name,
+                        &format!("its files are not readable: {e}"),
+                    ),
                 }
             }
             if api.is_some() && slot.view.state == "running" {
@@ -328,7 +375,7 @@ impl Seats {
                         slot.rest(&was, standby, util::now());
                     }
                     Err(e) => {
-                        slot.trouble(&name, &e.to_string());
+                        say(&mut slot.trouble, &name, &e.to_string());
                         slot.rests = None;
                     }
                 }
@@ -336,6 +383,8 @@ impl Seats {
                 slot.run = None;
                 slot.used = None;
                 slot.rests = None;
+                slot.beside.clear();
+                slot.refused.clear();
             }
             new.insert(name, slot);
         }
@@ -403,8 +452,14 @@ impl Seats {
             h: o.height,
             hz: tenth(f64::from(o.millihertz) / 1000.0),
         });
-        v.windows = run
-            .windows()?
+        let windows = run.windows()?;
+        slot.beside = windows
+            .iter()
+            .filter(|w| w.beside)
+            .map(|w| (w.workspace, w.id))
+            .collect();
+        slot.beside.dedup_by_key(|(workspace, _)| *workspace);
+        v.windows = windows
             .into_iter()
             .map(|w| WindowView {
                 g: fits(&slot.shelf, &w.app, &w.title),
@@ -437,14 +492,6 @@ impl Seats {
 }
 
 impl Slot {
-    /// Said once, not every two seconds.
-    fn trouble(&mut self, name: &str, text: &str) {
-        if self.trouble != text {
-            crate::log!("{name}: {text}");
-            text.clone_into(&mut self.trouble);
-        }
-    }
-
     /// Follows polyseatd's clock for a seat nobody uses. It starts with the seat, or a minute after the last picture.
     fn rest(&mut self, was: &SeatView, limit: i64, now: i64) {
         let idle = |v: &SeatView| v.ready && v.busy.is_empty() && v.stream.is_none();
@@ -483,6 +530,16 @@ impl Slot {
         let (then, old) = self.used.replace((Instant::now(), us))?;
         let secs = then.elapsed().as_secs_f64();
         (secs > 0.2 && us >= old).then(|| tenth((us - old) as f64 / 1e6 / secs))
+    }
+}
+
+/// For the log, once and not every two seconds. Nothing: it works again.
+fn say(before: &mut String, name: &str, text: &str) {
+    if before != text {
+        if !text.is_empty() {
+            crate::log!("{name}: {text}");
+        }
+        text.clone_into(before);
     }
 }
 
