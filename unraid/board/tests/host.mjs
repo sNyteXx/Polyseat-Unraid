@@ -70,7 +70,7 @@ export async function television(address, hosts) {
 /* space: gigabytes of a file system of its own for the seats. It holds next to nothing, so it costs nothing.
    closed: the door is not expected to open by itself, so no device is connected either. */
 export async function host({ binary, ip, config = {}, sleep = null, before = null, space = null, closed = false }) {
-  const h = { root: mkdtempSync(join(tmpdir(), 'board-host-')), calls: [], smi: [], web: [], home: [], ip, closed: [] }, at = p => join(h.root, p);
+  const h = { root: mkdtempSync(join(tmpdir(), 'board-host-')), calls: [], smi: [], web: [], home: [], ip, closed: [], eyes: [] }, at = p => join(h.root, p);
   const put = (p, text, mode) => { const f = at(p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.new`, typeof text === 'object' && !Buffer.isBuffer(text) ? JSON.stringify(text) : text); if (mode) chmodSync(`${f}.new`, mode); renameSync(`${f}.new`, f); };
   const drop = p => rmSync(at(p), { force: true }); Object.assign(h, { at, put, drop });
   const RUN = 'var/run/polyseat-unraid', DATA = 'mnt/cache/polyseat', seatRoot = s => `${DATA}/incus/incus/storage-pools/default/containers/${s}/rootfs`;
@@ -200,7 +200,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
   h.pad = (seat, key = h.key) => { const s = new WebSocket(`${h.url.replace('https', 'wss')}/api/remote?seat=${seat}`, ['board', key]); s.got = []; s.onmessage = e => s.got.push(JSON.parse(e.data)); s.onerror = () => { s.failed = true; }; s.onclose = () => { s.closed = true; }; s.say = m => s.send(JSON.stringify(m)); h.closed.push(() => s.close()); return s; };
   /* The page's own way to hear things. seen: every state of a section, in order. */
   h.watch = async (key = h.key) => {
-    const w = { S: {}, seen: {}, hello: null, beats: 0 }, c = new AbortController(), r = await h.from(key)('/api/events', { signal: c.signal }); w.stop = () => c.abort(); w.status = r.status;
+    const w = { S: {}, seen: {}, hello: null, beats: 0 }, c = new AbortController(); h.eyes.push(w); const r = await h.from(key)('/api/events', { signal: c.signal }); w.stop = () => c.abort(); w.status = r.status;
     (async () => { let t = ''; const d = new TextDecoder(); try { for await (const x of r.body) { t += d.decode(x, { stream: true }); for (let i; (i = t.indexOf('\n\n')) >= 0; t = t.slice(i + 2)) { const m = t.slice(0, i), data = /^data: (.*)$/m.exec(m)?.[1]; if (/^event: hello/m.test(m)) w.hello = JSON.parse(data); else if (/^event: beat/m.test(m)) w.beats++; else if (data) { const j = JSON.parse(data); Object.assign(w.S, j); for (const k in j) (w.seen[k] ||= []).push(j[k]); } } } } catch { /* closed */ } w.ended = true; })();
     h.closed.push(w.stop); return w;
   };

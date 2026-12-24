@@ -915,22 +915,22 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     if !up || !v.ready {
         plan = plan.step("seat", format!("{} hochfahren", v.label), 14);
     }
+    // A game ends only once the other screen has let go. If the stream there goes on, so does the game.
+    if !here && let Some(s) = &v.stream {
+        let from = app
+            .device(&s.dev)
+            .map_or_else(|| "anderen Gerät".into(), |d| d.name);
+        plan = plan.step("leave", format!("Bild vom {from} lösen"), 4);
+    }
     if differs && let Some(old) = &running {
         plan = plan.step("quit", format!("„{old}“ beenden"), 8);
     }
-    if here {
-        plan = plan.step("launch", format!("„{what}“ starten"), 2);
+    plan = if here {
+        plan.step("launch", format!("„{what}“ starten"), 2)
     } else {
-        if let Some(s) = &v.stream {
-            let from = app
-                .device(&s.dev)
-                .map_or_else(|| "anderen Gerät".into(), |d| d.name);
-            plan = plan.step("leave", format!("Bild vom {from} lösen"), 4);
-        }
-        plan = plan
-            .step("open", format!("Moonlight am {} öffnen", d.name), 5)
-            .step("picture", "Auf das Bild warten", 8);
-    }
+        plan.step("open", format!("Moonlight am {} öffnen", d.name), 5)
+            .step("picture", "Auf das Bild warten", 8)
+    };
     plan.dev.clone_from(&d.id);
     plan.seat.clone_from(&v.n);
     begin(app, plan, move |run| {
@@ -976,11 +976,11 @@ fn to_screen(
             return launch(app, name, w);
         }
         if other || game || over(&v, w) {
-            leave(run, name, &v)?;
+            leave(run, name, &v, "")?;
             end_what_runs(run, &v)?;
         }
     }
-    leave(run, name, &v)?;
+    leave(run, name, &v, " Das Spiel läuft weiter.")?;
 
     // Taking over needs the entry Sunshine has open, by its own number for it, not the one somebody would like.
     let open = v.app.as_ref().and_then(|a| Some((a.id?, a.n.clone())));
@@ -1066,8 +1066,9 @@ fn to_screen(
     Ok(())
 }
 
-/// Sunshine lets nobody in while somebody streams, so the old picture has to go first. The game stays.
-fn leave(run: &Run, name: &str, v: &SeatView) -> Result<(), String> {
+/// Sunshine lets nobody in while somebody streams, so the old picture has to go first. Whoever has to end the stream by
+/// hand is told what becomes of the game.
+fn leave(run: &Run, name: &str, v: &SeatView, game: &str) -> Result<(), String> {
     let app = &run.app;
     if app.seats.watched(name)?.is_none() {
         return Ok(());
@@ -1088,9 +1089,7 @@ fn leave(run: &Run, name: &str, v: &SeatView) -> Result<(), String> {
         }
     }
     if limit > 40 {
-        run.hint(&format!(
-            "Beende den Stream am {title}. Das Spiel läuft weiter."
-        ));
+        run.hint(&format!("Beende den Stream am {title}.{game}"));
     }
     run.wait(
         limit,

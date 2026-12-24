@@ -118,6 +118,14 @@ the list of a Moonlight, but each makes a shortcut for every host it is paired w
 test) and says that the seat may not be paired there yet. Home Assistant always opens Moonlight, because nothing tells
 the board what is on that tablet: for Artemis write `com.limelight.noir` there by hand.
 
+By hand on an Android tablet, a shortcut on the home screen is the short way: hold a game in Moonlight and choose *Create
+shortcut*. One tap on it, as soon as the board says that the seat is ready, opens the seat with that game.
+
+A seat shows its picture on one device at a time, so before it moves to another one the old stream has to end. Where the
+board opens Moonlight, it ends the stream there, too. Where somebody opens it by hand, the board asks for that, waits for
+three minutes and then gives up, and nothing has changed. It could not do it from the server: Sunshine lets go of a device
+that is disabled (`/api/clients/update`), but if nobody else is watching, it ends what runs in the seat along with it.
+
 Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
 on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
 game was started from another one, and closes it in Sunshine before something else starts. Polyseat's own note about the
