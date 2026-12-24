@@ -59,6 +59,7 @@ const ICONS = {
   laptop: '<rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/>', pc: '<rect x="3" y="4.5" width="12.5" height="10" rx="1.6"/><path d="M6.5 18.5h6M9.3 14.5v4"/><rect x="18" y="4.5" width="4" height="14" rx="1.2"/>',
   windows: '<rect x="3.5" y="9" width="17" height="10.5" rx="2"/><path d="M6 6.2h12M8.5 3.6h7"/>', touch: '<rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 15h17M12 15v5"/>',
   grid: '<rect x="4" y="4" width="7" height="9.5" rx="1.6"/><rect x="13" y="4" width="7" height="9.5" rx="1.6"/><path d="M4 17.5h7M13 17.5h7"/>',
+  mouse: '<rect x="7" y="3.5" width="10" height="17" rx="5"/><path d="M12 7.2v3"/>',
   keys: '<rect x="2.5" y="6.5" width="19" height="11" rx="2"/><path d="M6 10.2v.01M9 10.2v.01M12 10.2v.01M15 10.2v.01M18 10.2v.01M8 14h8"/>', back: '<path d="M9.5 6H20v12H9.5L4 12l5.5-6ZM12.5 9.8l4.4 4.4M16.9 9.8l-4.4 4.4"/>',
   check: '<path d="M5 12.5 10 17.5 19.5 7"/>', go: '<path d="M9 5.5 15.5 12 9 18.5"/>', enter: '<path d="M19.5 6v5a3 3 0 0 1-3 3H5M9 9.5 4.5 14 9 18.5"/>', later: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4.2l2.6 1.6M9.5 3h5"/>',
   warn: '<path d="M12 4 21 19.5H3L12 4Z"/><path d="M12 10v4.5M12 17v.01"/>', bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15l1.5-2ZM10 21h4"/>', stop: '<circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/>',
@@ -386,6 +387,7 @@ async function front(id) {
 const NEW = 'Ein neues Gerät';
 /* And that is what it calls one that was paired without a name: Moonlight always says "roth" then. */
 const NAMELESS = 'Unbenannt';
+const INPUTS = { keyboard: ['keys', 'Tastatur'], mouse: ['mouse', 'Maus'], controller: ['pad', 'Controller'] };
 const BY = { hand: 'Moonlight öffnest du dort selbst', adb: 'Das Board öffnet Moonlight dort', helper: 'Das Board öffnet Moonlight dort', home: 'Home Assistant öffnet Moonlight dort' };
 function geraete() {
   const list = S.pair || [], p = list.find(x => x.id === U.pick) || list[0], s = p && seats().find(x => x.n === p.seat);
@@ -394,8 +396,8 @@ function geraete() {
       <div class="pin${U.pairing && ' wait'}" aria-label="${U.pin.length} von 4 Ziffern">${[0, 1, 2, 3].map(i => h`<b class="${i === U.pin.length && 'cur'}">${U.pin[i] || ''}</b>`)}</div>
       <div class="keys">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'no', '0', 'x'].map(k => k === 'no' ? h`<button data-act="discard" style="font-size:15px"${U.pairing && h` disabled`}>Ablehnen</button>` : h`<button data-act="key" data-v="${k}"${k === 'x' && h` aria-label="Löschen"`}${U.pairing && h` disabled`}>${k === 'x' ? ic('back', 26) : k}</button>`)}</div>`
     : h`<h1>Geräte</h1><div class="how">${ic('link')}<span>Neues Gerät? Öffne dort <b>Moonlight</b> und wähle einen Seat. Die PIN tippst du dann hier ein.${state() !== 'running' && ' Dafür muss Polyseat laufen.'}</span></div>`;
-  const pads = seats().flatMap(x => x.pads.map(n => h`<li><div class="line2">${ic(/tast|key/i.test(n) ? 'keys' : 'pad')}<span><b>${n}</b><small>angeschlossen am Server</small></span><div class="dots">${dots([x.n])}</div></div></li>`));
-  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${d.n === NAMELESS ? 'Tipp es an und gib ihm einen Namen' : d.by !== 'hand' && !d.ready ? 'Einrichtung noch nicht fertig' : BY[d.by]}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}${pads}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}`);
+  const pads = seats().flatMap(x => x.pads.map(p => h`<li><div class="line2">${ic(INPUTS[p.kind][0])}<span><b>${p.n}</b><small>${INPUTS[p.kind][1]}</small></span><div class="dots" aria-label="gehört zu ${x.label}">${dots([x.n])}</div></div></li>`));
+  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${d.n === NAMELESS ? 'Tipp es an und gib ihm einen Namen' : d.by !== 'hand' && !d.ready ? 'Einrichtung noch nicht fertig' : BY[d.by]}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}${pads.length > 0 && h`<h2>Am Server angeschlossen</h2><ul class="list">${pads}</ul>`}`);
 }
 const dots = mine => seats().map(s => h`<i class="${mine.includes(s.n) && 'yes'}">${num(s)}</i>`);
 async function key(k) {

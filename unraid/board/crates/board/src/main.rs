@@ -16,6 +16,7 @@ mod gpu;
 mod host;
 mod http;
 mod hub;
+mod inputs;
 mod jobs;
 mod log;
 mod play;

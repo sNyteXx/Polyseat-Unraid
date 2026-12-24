@@ -27,10 +27,12 @@ const GAMES = {
 };
 const PLAIN = ['Crimson Desert Mod Manager', 'Faugus'];
 const id = n => createHash('sha256').update(n).digest().readUInt32BE() >>> 1;
-const seat = (n, more = {}) => ({ n: `seat${n}`, label: `Seat ${n}`, state: 'off', ready: false, busy: '', pct: null, error: '', auto: n === 1, updates: n === 2 ? 3 : 0, app: null, stream: null, out: null, mem: null, cores: null, windows: [], game: null, off: null, pads: [], ...more });
+/* Plugged into the server, each once. The service has them from the owner's list, whether Polyseat runs or not. */
+const PADS = [{ n: 'Razer Huntsman Elite', kind: 'keyboard' }, { n: 'Razer Naga Pro', kind: 'mouse' }, { n: 'Steam Controller Puck', kind: 'controller' }];
+const seat = (n, more = {}) => ({ n: `seat${n}`, label: `Seat ${n}`, state: 'off', ready: false, busy: '', pct: null, error: '', auto: n === 1, updates: n === 2 ? 3 : 0, app: null, stream: null, out: null, mem: null, cores: null, windows: [], game: null, off: null, pads: n === 1 ? PADS : [], ...more });
 const live1 = () => seat(1, {
   state: 'running', ready: true, mem: 14.2, cores: 6.1, app: { n: 'GTA VI', id: id('GTA VI'), since: now() - 6000, w: 3840, h: 2160, fps: 60, hdr: true }, stream: { dev: 'shield', client: 'SHIELDAndroidTV' }, out: { w: 3840, h: 2160, hz: 120 },
-  game: { n: 'GTA VI', g: id('GTA VI'), since: now() - 5900 }, pads: ['Steam Controller Puck'],
+  game: { n: 'GTA VI', g: id('GTA VI'), since: now() - 5900 },
   windows: [{ id: 21, t: 'Steam', a: 'steam', f: false, v: false, g: id('Steam Big Picture') }, { id: 34, t: 'GTA VI', a: 'gamescope', f: true, v: true, g: id('GTA VI') }, { id: 27, t: 'GTA 6 Karte\u2028<script>alert(1)</script> — Mozilla Firefox', a: 'firefox', f: false, v: false, g: null }, { id: 40, t: 'Lutris', a: 'net.lutris.Lutris', f: false, v: false, g: id('Lutris') }],
 });
 const JOB = (at, more = {}) => {

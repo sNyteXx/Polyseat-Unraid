@@ -15,6 +15,7 @@ use crate::config::{Device, Open};
 use crate::daemon::Daemon;
 use crate::games::{self, Client, Game, Shelf};
 use crate::host::{self, GB, Paths};
+use crate::inputs::{self, InputView};
 use crate::util::{self, cut, read, tenth};
 use crate::words;
 
@@ -53,7 +54,8 @@ pub struct SeatView {
     pub game: Option<GameView>,
     /// When polyseatd switches it off because nobody watches.
     pub off: Option<i64>,
-    pub pads: Vec<String>,
+    /// Keyboards, mice and controllers plugged into this server that are its own.
+    pub pads: Vec<InputView>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Default, Debug)]
@@ -297,6 +299,7 @@ impl Seats {
             None => from_disk(&daemon.state_dir()),
         };
         let standby = daemon.standby();
+        let mut plugged = inputs::plugged(&self.paths);
         let _one = util::lock(&self.looking);
         let mut old = util::lock(&self.all).clone();
         let mut new = BTreeMap::new();
@@ -306,6 +309,7 @@ impl Seats {
             (slot.near, slot.lan) = (k.near, k.lan);
             let name = k.view.n.clone();
             let was = std::mem::replace(&mut slot.view, k.view);
+            slot.view.pads = plugged.remove(&name).unwrap_or_default();
             let stamp = games::stamp(&self.paths, &name);
             if stamp != slot.stamp {
                 match games::load(&self.paths, &name) {
@@ -627,13 +631,6 @@ fn from_api(api: &Value) -> Vec<Known> {
                     .filter_map(|a| a.as_str()?.parse().ok())
                     .find(|a: &IpAddr| a.is_ipv4() && !a.is_loopback())
             };
-            let pads = s["devices"]
-                .as_array()
-                .unwrap_or(&none)
-                .iter()
-                .filter_map(|d| d["name"].as_str())
-                .map(cut)
-                .collect();
             let state = text("state");
             let view = SeatView {
                 label: Some(cut(&text("label")))
@@ -655,7 +652,6 @@ fn from_api(api: &Value) -> Vec<Known> {
                     + s["updates"]["flatpaks"].as_i64().unwrap_or(0),
                 n: name,
                 state,
-                pads,
                 ..SeatView::default()
             };
             Some(Known {
@@ -929,7 +925,8 @@ mod tests {
             k[0].view.ready
                 && k[0].view.pct.is_none()
                 && k[0].view.updates == 4
-                && k[0].view.pads == ["Pad"]
+                // Its list of devices is the kernel's; see inputs.rs.
+                && k[0].view.pads.is_empty()
         );
         assert_eq!(
             (k[1].view.label.as_str(), k[1].view.pct, k[1].view.ready),
