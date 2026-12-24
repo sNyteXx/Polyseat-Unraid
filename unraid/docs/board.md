@@ -274,6 +274,22 @@ differ by more than 5 %, and it says when the reports are not about the same siz
 
 Temperature, power, load and memory of the card are in a report only if the session runs on the NVIDIA card.
 
+**Who else was busy.** On a server with many containers a game that stutters is not always to blame itself. While
+somebody plays, the board sees how much processor time everybody else has used since its last look: each container, the
+other seats, the virtual machine, the workloads daemon, and the rest of the server together. Then a report can say *24
+von 31 Rucklern kamen, während »name« rechnete*. With sixty containers one of them is always busy at the wrong moment,
+so a name is only given if
+
+- it was busy, with two cores or more, when the game stuttered on at least three occasions. Hitches within ten seconds
+  are one occasion,
+- a third of all hitches came then,
+- and it is less than 1 % probable that chance alone would bring anybody together with the hitches like that, given how
+  much of the time each of them was busy.
+
+The game itself is looked at in the same way (busy is half as much again as usual, and two cores more), and so is the
+card's memory (95 % full). If nothing stands out, a report with three such occasions says that, too. All of this is what
+came together, and not what caused what. It is about processor time only: a disk that is busy goes unnoticed.
+
 ## Where it gets things
 
 | What | From |
@@ -289,6 +305,7 @@ Temperature, power, load and memory of the card are in a report only if the sess
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
+| Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
 | What was played last, and where | the seats, once a game has been seen for a minute |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
@@ -367,6 +384,10 @@ Sections of the state: `host`, `cpu`, `gpu`, `mem`, `top`, `pools`, `hist`, `pla
 `fps` has the numbers of each seat, or `why` there are none: `off`, `idle` (nobody watches), `own` (somebody else's
 MangoHud) or `wait` (nothing is drawn). `t` are the pictures since the last look in tenths of a millisecond, only while
 a page is open, and `x` the places of the hitches among them. `k` is another number with every look that found some.
+`by` is whoever else uses two cores or more, and how many.
+
+A report in `plays` has in `why` what stood out when the game stuttered: `k` is `who` (its name in `n`), `own` (the game
+itself), `vram`, or empty if nothing did. `hits` of the hitches came in the `s` seconds that it was so.
 
 Texts are German and for the owner's eyes. What the controller says in English is matched by pieces of its sentences
 (`crates/board/src/words.rs`), and what polyseatd does with a seat by its label; what is not known there is passed on as it

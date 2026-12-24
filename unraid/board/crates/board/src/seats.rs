@@ -595,13 +595,7 @@ impl Slot {
 
     /// Processor cores in use since the last look.
     fn cores(&mut self, group: &Path) -> Option<f64> {
-        let text = read(&group.join("cpu.stat"), 4096)?;
-        let us: u64 = text
-            .lines()
-            .find_map(|l| l.strip_prefix("usage_usec "))?
-            .trim()
-            .parse()
-            .ok()?;
+        let us = host::used(group)?;
         let (then, old) = self.used.replace((Instant::now(), us))?;
         let secs = then.elapsed().as_secs_f64();
         (secs > 0.2 && us >= old).then(|| tenth((us - old) as f64 / 1e6 / secs))

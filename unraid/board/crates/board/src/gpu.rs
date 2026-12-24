@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::host::{Paths, group_memory};
+use crate::host::{self, Paths, group_memory};
 use crate::play::State;
 use crate::util::{self, read, tenth};
 
@@ -261,12 +261,21 @@ impl Docker {
 
     /// What every running container holds, by name, in bytes.
     pub fn memory(&self, paths: &Paths) -> Vec<(String, u64)> {
+        self.each(paths, group_memory)
+    }
+
+    /// The processor time every running container has used, by name, in microseconds.
+    pub fn used(&self, paths: &Paths) -> Vec<(String, u64)> {
+        self.each(paths, host::used)
+    }
+
+    fn each(&self, paths: &Paths, ask: impl Fn(&Path) -> Option<u64>) -> Vec<(String, u64)> {
         let Ok(dir) = fs::read_dir(paths.at("/sys/fs/cgroup/docker")) else {
             return Vec::new();
         };
         let held: Vec<(String, u64)> = dir
             .flatten()
-            .filter_map(|e| Some((e.file_name().into_string().ok()?, group_memory(&e.path())?)))
+            .filter_map(|e| Some((e.file_name().into_string().ok()?, ask(&e.path())?)))
             .collect();
         let mut names = util::lock(&self.names);
         if held.iter().any(|(id, _)| !names.contains_key(id)) {

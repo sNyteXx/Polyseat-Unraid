@@ -54,7 +54,7 @@ const canvas = () => h`<canvas data-keep data-key="line" role="img" aria-label="
 function liveView(s, f) {
   const g = S.gpu || {}, card = S.play?.gpu !== 'intel' && g.ok && [`${g.temp}\u00a0°C`, `${g.watt}\u00a0W`, `${de(g.vram, 1)}\u00a0GB VRAM`].join(', ');
   return h`<div class="now" data-key="now"><p><b>${f.fps > 0 ? Math.round(f.fps) : '–'}</b><i>FPS</i></p><dl>${NUMBERS(f).map(([t, v]) => h`<div><dt>${t}</dt><dd>${v}</dd></div>`)}</dl></div>${canvas()}
-    <p class="note2" data-key="about">${f.n} seit ${dur(now() - (s.game?.since || f.since))}${card && `, GPU ${card}`}. Eine Zacke nach oben ist ein Ruckler.</p>
+    <p class="note2" data-key="about">${f.n} seit ${dur(now() - (s.game?.since || f.since))}${card && `, GPU ${card}`}. Eine Zacke nach oben ist ein Ruckler.${f.by && ` Nebenbei rechnet ${f.by[0]} mit ${de(f.by[1], 1)}\u00a0Kernen.`}</p>
     ${f.test ? testing(f, true) : h`<div class="btns" data-key="do"><button class="pill" data-act="measure">60 Sekunden messen</button><button class="pill quiet" data-act="cockpit">Cockpit</button></div>`}`;
 }
 function quietView(s, f) {
@@ -98,6 +98,11 @@ document.addEventListener('pointermove', e => {
 });
 document.addEventListener('pointerup', () => setTimeout(() => $$('[data-curve].on').forEach(x => x.classList.remove('on')), 1500));
 
+/* What stood out whenever a game stuttered. It says what was to be seen and no more: whoever worked then need not be to blame. */
+function because(p) {
+  const w = p.why, [t, more] = !w ? [] : { who: [`während ${w.n} rechnete`, `Das waren zusammen ${dur(w.s)} mit rund ${de(w.cores, 1)}\u00a0Kernen.`], own: ['während das Spiel selbst viel rechnete', 'Meist lädt es dann oder baut Shader. Beim nächsten Mal ruckelt es dort oft weniger.'], vram: ['während der Grafikspeicher voll war', 'Kleinere Texturen helfen dann am meisten.'] }[w.k] || ['', 'Nichts anderes war auffällig oft beschäftigt, wenn es geruckelt hat.'];
+  return w && h`<p class="cause" data-key="cause"><b>${!t ? 'Am Server lag es wohl nicht' : w.hits >= p.hits ? `Alle ${p.hits} Ruckler kamen, ${t}` : `${w.hits} von ${p.hits} Rucklern kamen, ${t}`}</b><small>${more}</small></p>`;
+}
 SHEETS.play = x => {
   const p = report(x.id); if (!p) return h`<p>Diese Auswertung gibt es nicht mehr.</p>`;
   const tile = (v, unit, t) => h`<div><dd>${v}${unit && h`<i>${unit}</i>`}</dd><dt>${t}</dt></div>`, row = (t, v, unit, n = 0) => v && h`<li><span>${t}</span><b>${de(v[0], n)}&nbsp;${unit}</b><small>höchstens ${de(v[1], n)}</small></li>`;
@@ -105,7 +110,7 @@ SHEETS.play = x => {
   return h`<div class="top">${face(p)}<div><h1>${p.n}</h1><p class="sub">${when(p.end)[0].toUpperCase() + when(p.end).slice(1)}, ${lasted(p)}</p></div></div>
     <dl class="tiles">${tile(de(p.avg), 'FPS', 'im Schnitt')}${tile(de(p.low), 'FPS', '1\u00a0% Low')}${tile(de(p.low1), 'FPS', '0,1\u00a0% Low')}${tile(de(p.hits), '', 'Ruckler')}${tile(p.worst, 'ms', 'längstes Bild')}${p.s < 600 ? tile(p.s < 90 ? p.s : Math.round(p.s / 60), p.s < 90 ? 's' : 'min', p.test ? 'gemessen' : 'gespielt') : tile(de(p.hits / p.s * 600, 1), '', 'Ruckler je 10 min')}</dl>
     ${x.line ? curve({ ...p, line: x.line }) : h`<div class="chart" data-key="curve" style="height:131px"></div>`}
-    ${more.length > 0 && h`<ul class="facts">${more}</ul>`}<p class="note2">${about && `${about[0].toUpperCase() + about.slice(1)}. `}1&nbsp;% Low heißt: 99 von 100 Bildern waren mindestens so schnell.</p>
+    ${because(p)}${more.length > 0 && h`<ul class="facts">${more}</ul>`}<p class="note2">${about && `${about[0].toUpperCase() + about.slice(1)}. `}1&nbsp;% Low heißt: 99 von 100 Bildern waren mindestens so schnell.</p>
     <div class="btns"><button class="pill quiet" data-act="forget" data-v="${p.id}">Löschen</button>${plays().length > 1 && h`<button class="pill" data-act="against" data-v="${p.id}">Vergleichen</button>`}</div>`;
 };
 

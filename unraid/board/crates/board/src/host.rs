@@ -240,6 +240,13 @@ pub fn group_memory(dir: &Path) -> Option<u64> {
     Some(get("anon") + get("shmem") + get("kernel").saturating_sub(get("slab_reclaimable")))
 }
 
+/// The processor time a control group has used, in microseconds.
+pub fn used(dir: &Path) -> Option<u64> {
+    let text = read(&dir.join("cpu.stat"), 4096)?;
+    let line = text.lines().find_map(|l| l.strip_prefix("usage_usec "))?;
+    line.trim().parse().ok()
+}
+
 pub const SEATS: &str = "/sys/fs/cgroup/polyseat-unraid-canary/daemon";
 
 pub fn seat_group(paths: &Paths, seat: &str) -> PathBuf {

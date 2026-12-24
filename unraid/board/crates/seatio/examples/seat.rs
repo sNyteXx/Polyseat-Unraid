@@ -6,7 +6,7 @@ use std::error::Error;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use seatio::{Button, Camera, Paths, Remote, Seat, key_code};
+use seatio::{Button, Camera, Paths, Recorder, Remote, Seat, key_code};
 
 const USAGE: &str = "\
 usage: seat [--root DIR] [--cgroup DIR] SEAT COMMAND [ARGUMENTS]
@@ -22,7 +22,8 @@ usage: seat [--root DIR] [--cgroup DIR] SEAT COMMAND [ARGUMENTS]
   key NAME               presses and releases a key
   move DX DY | click     the pointer
   scroll NOTCHES         down is positive
-  shot FILE [WIDTH]      a picture of the screen as a JPEG file";
+  shot FILE [WIDTH]      a picture of the screen as a JPEG file
+  frames SECONDS         has every program write down how long its pictures take, for so long";
 
 fn main() {
     if let Err(e) = run() {
@@ -112,7 +113,46 @@ fn run() -> Result<(), Box<dyn Error>> {
                 again.elapsed()
             );
         }
+        "frames" => frames(&seat, next()?.parse()?)?,
         _ => return Err(USAGE.into()),
     }
+    Ok(())
+}
+
+fn frames(seat: &Seat, seconds: u32) -> Result<(), Box<dyn Error>> {
+    let before = seat
+        .timing()?
+        .ok_or("MangoHud has no settings yet, or not those of Polyseat")?;
+    println!("{before:?}");
+    if !before.on {
+        seat.record(true)?;
+    }
+    let mut recorder = Recorder::default();
+    for _ in 0..seconds {
+        sleep(Duration::from_secs(1));
+        let look = Instant::now();
+        let drawn = recorder.look(seat)?;
+        let took = look.elapsed();
+        for d in drawn {
+            let ms: f32 = d.times.iter().sum();
+            println!(
+                "{} {}: {} pictures, {:.1} a second, the longest {:.1} ms; read in {took:.1?}",
+                d.program,
+                d.run,
+                d.times.len(),
+                d.times.len() as f32 / ms * 1000.0,
+                d.times.iter().copied().fold(0.0, f32::max)
+            );
+        }
+    }
+    if !before.on {
+        seat.record(false)?;
+        // Until its programs have closed their files, and those are gone.
+        for _ in 0..4 {
+            sleep(Duration::from_secs(1));
+            recorder.look(seat)?;
+        }
+    }
+    println!("{:?}", seat.timing()?);
     Ok(())
 }

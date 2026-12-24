@@ -14,6 +14,7 @@ use seatio::{Drawn, Recorder};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Note};
+use crate::crowd::{self, Crowd, Look, Watch, Why};
 use crate::frames::{Line, Stats};
 use crate::hub::Hub;
 use crate::play::State;
@@ -67,6 +68,8 @@ pub struct Report {
     pub load: Option<(f64, f64)>,
     pub vram: Option<(f64, f64)>,
     pub cores: Option<(f64, f64)>,
+    /// What stood out whenever it stuttered. None: it hardly did, or nobody could tell.
+    pub why: Option<Why>,
     /// Only in the report itself and not in the list of them.
     #[serde(skip_serializing_if = "Line::is_empty")]
     pub line: Line,
@@ -217,6 +220,7 @@ struct Take {
     load: Mean,
     vram: Mean,
     cores: Mean,
+    watch: Watch,
 }
 
 /// What the program in front has drawn since the last look.
@@ -311,6 +315,11 @@ impl Take {
             load: self.load.get(),
             vram: self.vram.get(),
             cores: self.cores.get(),
+            // Those of a launcher in front of the game are not in the number the report has.
+            why: self.watch.why().map(|w| Why {
+                hits: w.hits.min(s.hits()),
+                ..w
+            }),
             line: s.line(),
         })
     }
@@ -338,6 +347,8 @@ struct Live {
     /// The pictures since the last look, in tenths of a millisecond, and the places of the hitches among them.
     t: Vec<u32>,
     x: Vec<usize>,
+    /// Who else works most at the moment, and with how many cores. None: nobody does to speak of.
+    by: Option<(String, f64)>,
     test: Option<TestView>,
 }
 
@@ -397,6 +408,7 @@ const LEFT: Duration = Duration::from_secs(300);
 
 pub fn watch(app: &Arc<App>) {
     let mut all: HashMap<String, Follow> = HashMap::new();
+    let mut crowd = Crowd::default();
     app.plays.show(&app.hub);
     loop {
         let on = app.store.get(|c| !c.unmeasured);
@@ -408,10 +420,17 @@ pub fn watch(app: &Arc<App>) {
             }
             there
         });
+        // Sixty files to read, so only while there is something to compare them with.
+        let others = if all.values().any(|f| f.play.is_some()) {
+            crowd.look(app)
+        } else {
+            crowd.rest();
+            Vec::new()
+        };
         let mut live = BTreeMap::new();
         for v in &views {
             let f = all.entry(v.n.clone()).or_default();
-            live.insert(&v.n, f.look(app, v, on));
+            live.insert(&v.n, f.look(app, v, on, &others));
         }
         app.hub.put("fps", &live);
         let busy = views.iter().any(|v| !v.streams.is_empty())
@@ -426,7 +445,7 @@ pub fn watch(app: &Arc<App>) {
 }
 
 impl Follow {
-    fn look(&mut self, app: &Arc<App>, v: &SeatView, on: bool) -> Live {
+    fn look(&mut self, app: &Arc<App>, v: &SeatView, on: bool, others: &[(String, f64)]) -> Live {
         let nothing = |why| Live {
             why,
             ..Live::default()
@@ -452,7 +471,7 @@ impl Follow {
         });
         // What nobody has seen does not count.
         let drawn = if playing { drawn } else { Vec::new() };
-        let front = self.count(app, v, drawn);
+        let front = self.count(app, v, drawn, others);
         let mut live = match (&self.play, on, playing) {
             (_, false, _) => nothing("off"),
             (Some(p), _, true) => self.live(app, p, front),
@@ -461,6 +480,9 @@ impl Follow {
             _ => nothing("wait"),
         };
         live.cap = self.cap;
+        if live.why.is_empty() {
+            live.by = crowd::busiest(others, &v.label).map(|(n, c)| (n.clone(), tenth(*c)));
+        }
         live.test = self.test.as_ref().map(|t| TestView {
             wait: t.from.saturating_duration_since(Instant::now()).as_secs(),
             left: t.seconds.saturating_sub(t.take.seconds() as u32),
@@ -497,7 +519,13 @@ impl Follow {
     }
 
     /// Puts what was drawn where it belongs, and ends what is over.
-    fn count(&mut self, app: &Arc<App>, v: &SeatView, drawn: Vec<Drawn>) -> Option<Front> {
+    fn count(
+        &mut self,
+        app: &Arc<App>,
+        v: &SeatView,
+        drawn: Vec<Drawn>,
+        others: &[(String, f64)],
+    ) -> Option<Front> {
         let since = v.game.as_ref().map_or(0, |g| g.since);
         if let Some(p) = &mut self.play {
             if p.take.since == 0 && since != 0 {
@@ -529,12 +557,13 @@ impl Follow {
                 p.idle = None;
                 let program = p.take.programs[f.i].0.clone();
                 p.take.about(app, v, &program, cap);
+                p.take.compare(app, v, f, others);
             } else {
                 p.idle.get_or_insert_with(Instant::now);
             }
             front
         });
-        self.test(app, v, front.as_ref());
+        self.test(app, v, front.as_ref(), others);
         let limit = match since {
             _ if after => OVER,
             0 => GONE,
@@ -574,7 +603,13 @@ impl Follow {
     }
 
     /// The part of a play that somebody wants to have by itself.
-    fn test(&mut self, app: &Arc<App>, v: &SeatView, front: Option<&Front>) {
+    fn test(
+        &mut self,
+        app: &Arc<App>,
+        v: &SeatView,
+        front: Option<&Front>,
+        others: &[(String, f64)],
+    ) {
         self.k += u64::from(front.is_some());
         let now = Instant::now();
         if let Some(seconds) = lock(&app.plays.wishes).remove(&v.n) {
@@ -604,12 +639,15 @@ impl Follow {
                 left -= f64::from(**ms);
                 more
             });
-            t.take.add(vec![Drawn {
+            let part = t.take.add(vec![Drawn {
                 program: program.clone(),
                 run: String::new(),
                 times: part.copied().collect(),
             }]);
             t.take.about(app, v, program, self.cap);
+            if let Some(part) = part {
+                t.take.compare(app, v, &part, others);
+            }
         }
         let done = t.take.seconds() >= f64::from(t.seconds) - 0.5;
         if done || t.fed.elapsed() >= GONE {
@@ -657,6 +695,19 @@ impl Take {
         if let Some(c) = v.cores {
             self.cores.add(c);
         }
+    }
+
+    /// Puts what the program has drawn beside what everybody else has done meanwhile.
+    fn compare(&mut self, app: &App, v: &SeatView, front: &Front, others: &[(String, f64)]) {
+        let g = lock(&app.card);
+        let nvidia = app.play.look().gpu != "intel" && g.ok && g.total > 0.0;
+        self.watch.add(&Look {
+            seconds: front.times.iter().copied().map(f64::from).sum::<f64>() / 1000.0,
+            hits: front.hits.len() as u32,
+            seat: &v.label,
+            all: others,
+            vram: if nvidia { g.vram / g.total } else { 0.0 },
+        });
     }
 }
 
@@ -719,10 +770,14 @@ fn words(r: &Report) -> (String, String) {
         1 => "ein Ruckler".into(),
         n => format!("{n} Ruckler"),
     };
+    let why = match &r.why {
+        Some(w) if w.k == "who" => format!(" Auffällig oft rechnete dabei {}.", w.n),
+        _ => String::new(),
+    };
     (
         format!("{} lief mit {} FPS", r.n, whole(r.avg)),
         format!(
-            "{time}{place}, in den langsamsten Momenten {} FPS, {hits}.",
+            "{time}{place}, in den langsamsten Momenten {} FPS, {hits}.{why}",
             whole(r.low)
         ),
     )
@@ -822,11 +877,16 @@ mod tests {
             dev: vec!["Tablet".into(), "Shield".into()],
             hits: 12,
             low: 61.4,
+            why: Some(Why {
+                k: "who".into(),
+                n: "»medien«".into(),
+                ..Why::default()
+            }),
             ..r
         };
         assert_eq!(
             words(&two).1,
-            "1:07 Stunden am Tablet und am Shield, in den langsamsten Momenten 61 FPS, 12 Ruckler."
+            "1:07 Stunden am Tablet und am Shield, in den langsamsten Momenten 61 FPS, 12 Ruckler. Auffällig oft rechnete dabei »medien«."
         );
     }
 

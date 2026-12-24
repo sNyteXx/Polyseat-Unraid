@@ -45,16 +45,16 @@ const pictures = (cap, n) => {
   while (left > 0) { const late = n % 4 === 1 && i === 31, ms = Math.round(late ? 380 + 160 * Math.abs(noise(7)) : 10000 / cap * (1 + 0.16 * noise(i) + 0.05 * Math.sin((n * cap + i) / 40))); if (late) x.push(t.length); t.push(ms); left -= ms; i++; }
   return { t, x };
 };
-const still = (why, more = {}) => ({ why, n: '', g: null, since: 0, fps: 0, avg: 0, low: 0, hits: 0, worst: 0, cap: 0, k: 0, t: [], x: [], test: null, ...more });
-const played = (s, cap = 120) => still('', { n: s.game.n, g: s.game.g, since: s.game.since + 40, fps: 97.4, avg: 96.8, low: 61.3, hits: 12, worst: 84, cap, k: 1, ...pictures(100, 1) });
+const still = (why, more = {}) => ({ why, n: '', g: null, since: 0, fps: 0, avg: 0, low: 0, hits: 0, worst: 0, cap: 0, k: 0, t: [], x: [], by: null, test: null, ...more });
+const played = (s, cap = 120) => still('', { n: s.game.n, g: s.game.g, since: s.game.since + 40, fps: 97.4, avg: 96.8, low: 61.3, hits: 12, worst: 84, cap, k: 1, ...pictures(100, 1), by: ['»fotos«', 3.4] });
 /* Reports, the newest first: the same game three ways, and two evenings. */
 const play = (end, min, n, avg, low, hits, more = {}) => ({
   id: end - Math.round(min * 60) - 3, end, seat: 'seat1', n, g: id('GTA VI'), p: 'gta6', dev: ['Tablet'], w: 2960, h: 1848, cap: 120, test: false, s: Math.round(min * 60), avg, low, low1: +(low * 0.7).toFixed(1), hits, worst: hits ? 40 + hits * 3 : 19,
-  temp: [63.8, 71], watt: [221.4, 249], load: [93.1, 99], vram: [12.4, 13.1], cores: [6.2, 9.8], ...more,
+  temp: [63.8, 71], watt: [221.4, 249], load: [93.1, 99], vram: [12.4, 13.1], cores: [6.2, 9.8], why: null, ...more,
 });
 const PLAYS = () => [
-  play(now() - 700, 1, 'GTA VI (Vulkan)', 104.2, 78.4, 1, { test: true }), play(now() - 1300, 1, 'GTA VI (DX11)', 88.7, 52.9, 9, { test: true, watt: [239.5, 250] }), play(now() - 1900, 1, 'GTA VI', 96.1, 60.8, 3, { test: true }),
-  play(now() - 9400, 97, 'GTA VI', 94.6, 58.2, 31, { dev: ['Tablet', 'Shield'] }), play(now() - 93000, 42, 'Astro Bot', 59.9, 57.1, 0, { g: id('Astro Bot'), p: 'astro', dev: ['Shield'], w: 3840, h: 2160, cap: 60, temp: null, watt: null, load: null, vram: null }),
+  play(now() - 700, 1, 'GTA VI (Vulkan)', 104.2, 78.4, 1, { test: true }), play(now() - 1300, 1, 'GTA VI (DX11)', 88.7, 52.9, 9, { test: true, watt: [239.5, 250], why: { k: 'own', n: '', hits: 7, s: 12, cores: 17.4 } }), play(now() - 1900, 1, 'GTA VI', 96.1, 60.8, 3, { test: true, why: { k: '', n: '', hits: 0, s: 0, cores: 0 } }),
+  play(now() - 9400, 97, 'GTA VI', 94.6, 58.2, 31, { dev: ['Tablet', 'Shield'], why: { k: 'who', n: '»modell-server«', hits: 24, s: 340, cores: 6.2 } }), play(now() - 93000, 42, 'Astro Bot', 59.9, 57.1, 0, { g: id('Astro Bot'), p: 'astro', dev: ['Shield'], w: 3840, h: 2160, cap: 60, temp: null, watt: null, load: null, vram: null }),
 ];
 /* The line of a report: how it went, and its slowest moments. */
 const curve = r => { const n = Math.min(200, Math.max(10, r.s)), at = i => r.avg * (1 + 0.07 * Math.sin(i / 9) + 0.03 * Math.sin(i * 1.7)); return { s: r.s / n, avg: Array.from({ length: n }, (_, i) => Math.round(Math.min(r.cap, at(i)))), low: Array.from({ length: n }, (_, i) => Math.round(i % 23 === 11 && r.hits ? 22 : Math.min(r.low * 1.1, at(i)) * (0.93 + 0.05 * Math.sin(i)))) }; };

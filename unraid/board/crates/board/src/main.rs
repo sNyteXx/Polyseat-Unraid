@@ -8,6 +8,7 @@ mod alerts;
 mod app;
 mod config;
 mod conn;
+mod crowd;
 mod daemon;
 mod devices;
 mod door;
