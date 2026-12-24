@@ -100,7 +100,7 @@ jobs:
       - name: Tests
         run: cargo test --locked
       - name: ShellCheck
-        run: shellcheck helper/test.sh tests/*.sh tests/seatio/*.sh
+        run: shellcheck helper/test.sh helper/android/*.sh tests/*.sh tests/seatio/*.sh
       - name: The service on a host that is a directory
         run: |
           # Its tests are root in a namespace of their own, with a network that leads nowhere.
@@ -110,6 +110,10 @@ jobs:
         run: bash tests/controller.sh
       - name: The helper for Windows, in PowerShell's own container
         run: bash helper/test.sh
+      - name: The helper for Android, as far as it needs no Android, and as a package
+        run: |
+          bash helper/android/test.sh
+          bash helper/android/build.sh "$RUNNER_TEMP/polyseat-helper.apk"
       - name: The entries for what was added to Steam
         run: python3 helper/shortcuts-test.py
       - name: The program as the plugin package takes it (static, and every crate with its licence text)

@@ -212,6 +212,33 @@ pub fn stamp(t: i64) -> String {
     )
 }
 
+/// The same the way HTTP has it: `Wed, 23 Dec 2026 20:15:07 GMT`.
+pub fn http_date(t: i64) -> String {
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+        [t.div_euclid(86400).rem_euclid(7) as usize];
+    let s = stamp(t);
+    let month = match &s[5..7] {
+        "01" => "Jan",
+        "02" => "Feb",
+        "03" => "Mar",
+        "04" => "Apr",
+        "05" => "May",
+        "06" => "Jun",
+        "07" => "Jul",
+        "08" => "Aug",
+        "09" => "Sep",
+        "10" => "Oct",
+        "11" => "Nov",
+        _ => "Dec",
+    };
+    format!(
+        "{day}, {} {month} {} {} GMT",
+        &s[8..10],
+        &s[..4],
+        &s[11..19]
+    )
+}
+
 /// Seconds since 1970 of `2026-12-23T20:15:07Z` or `2026-12-23T21:15:07.123+01:00`.
 pub fn parse_time(s: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
@@ -482,6 +509,15 @@ mod tests {
         assert_eq!(stamp(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(stamp(1_798_056_907), "2026-12-23T20:15:07Z");
         assert_eq!(stamp(-1), "1969-12-31T23:59:59Z");
+        // As `date -u -R` has them.
+        for (t, text) in [
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (951_782_400, "Tue, 29 Feb 2000 00:00:00 GMT"),
+            (1_798_056_907, "Wed, 23 Dec 2026 20:15:07 GMT"),
+            (1_814_400_000, "Thu, 01 Jul 2027 00:00:00 GMT"),
+        ] {
+            assert_eq!(http_date(t), text);
+        }
         for t in [0, 951_782_400, 1_798_056_907, 4_102_444_799] {
             assert_eq!(parse_time(&stamp(t)), Some(t));
         }

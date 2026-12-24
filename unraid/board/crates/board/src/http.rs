@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::conn::Conn;
+use crate::util;
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
@@ -243,6 +244,8 @@ fn head(status: u16) -> String {
     };
     let mut h = format!("HTTP/1.1 {status} {text}\r\n");
     if status != 101 {
+        // The helper on a tablet tells by it that an order was on its way for too long.
+        h.push_str(&format!("Date: {}\r\n", util::http_date(util::now())));
         h.push_str("Connection: close\r\n");
         h.push_str("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\n");
         h.push_str("Cross-Origin-Resource-Policy: same-origin\r\nX-Frame-Options: DENY\r\n");

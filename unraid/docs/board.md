@@ -363,6 +363,9 @@ A helper has a key of another kind, which is good for these three and nothing el
 | `POST /api/helper/done` | `{"id", "ok": true}`, with `"locked": true` if nobody sees it before the screen is unlocked, or `{"id", "ok": false, "error"}` |
 | `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what is missing there: `moonlight`, `overlay` and `battery`, which the sheet of the device shows for somebody to do, and `notify`, which it can do without. The one for Windows does not say this |
 
+Every answer has the board's time in it (`Date`). A tablet that sleeps may get an order long after it was sent, and the
+helper there does not carry it out if it is older than fifteen seconds: nobody waits for it any more.
+
 `GET /helper/windows.ps1?code=` is the Windows helper with the board's address and its key in it, once per code; with the
 key itself a helper gets it again. The one for Android is the same file for everybody, `GET /helper/android.apk`, and gets
 its key with `POST /api/helper/join`, body `{"code"}`: `{"key", "name"}`, with the name its device has on the board. The
@@ -416,11 +419,12 @@ From `unraid/board/`:
 | `bash tests/seatio/run.sh` | `seatio` against a real sway, in Docker |
 | `bash tests/real.sh` | the program as the package gets it with a real sway, in Docker, and what it costs there |
 | `bash helper/test.sh` | the Windows helper in PowerShell's container |
+| `bash helper/android/test.sh` | the Android helper as far as it needs no Android, with a JDK. `device-test.sh` beside it runs the whole app in an emulator |
 | `python3 helper/shortcuts-test.py` | the entries for what was added to Steam, in a home that is a directory |
 
-CI runs `cargo test`, `service.sh`, `controller.sh` and both tests in `helper/` (`phone-board` in
-`unraid-preflight-lint.yml`). All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` tests the page itself too if `CHROME` and
-`PLAYWRIGHT` say where they are.
+CI runs `cargo test`, `service.sh`, `controller.sh` and the three tests in `helper/` that need no emulator (`phone-board`
+in `unraid-preflight-lint.yml`), and builds the app for Android. All but `cargo test` and `real.sh` take a part of a test's
+name. `service.sh` tests the page itself too if `CHROME` and `PLAYWRIGHT` say where they are.
 
 ## What only the real thing can show
 
