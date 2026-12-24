@@ -424,7 +424,8 @@ From `unraid/board/`:
 
 CI runs `cargo test`, `service.sh`, `controller.sh` and the three tests in `helper/` that need no emulator (`phone-board`
 in `unraid-preflight-lint.yml`), and builds the app for Android. All but `cargo test` and `real.sh` take a part of a test's
-name. `service.sh` tests the page itself too if `CHROME` and `PLAYWRIGHT` say where they are.
+name. `service.sh` tests the page itself too if `CHROME` and `PLAYWRIGHT` say where they are, and what the app for Android
+says and understands if there is a JDK.
 
 ## What only the real thing can show
 

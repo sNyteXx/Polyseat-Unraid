@@ -94,6 +94,7 @@ The version is `android:versionCode` in `AndroidManifest.xml`. It is also the `v
 ## Test it after a change
 
 - `test.sh` needs a JDK and some seconds: links, orders, answers, pauses, and the loop against a board that is made up.
+  The board's own `tests/service.sh` lets the same loop talk with the real one.
 - `device-test.sh` needs an emulator that runs, python3, openssl, and about seven minutes: the whole app against a board
   and a Moonlight that are made up, with the screen off, in deep sleep, behind both kinds of lock, after a restart, an
   update and a crash, and with the network and the board gone for a while. For this it builds an app that trusts a

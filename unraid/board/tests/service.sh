@@ -18,6 +18,14 @@ rsync -a --delete "$board/tests/fakeseat/" "$work/crates/seatio/"
 export BOARD=${BOARD:-$target/service/debug/polyseat-board}
 bash "$board/tests/certs.sh" "$CERTS" "$HASH"
 export NODE_EXTRA_CA_CERTS=$CERTS/ca.pem
+# What the app for Android says and understands is tested too if there is a JDK. It needs no Android.
+if command -v javac > /dev/null; then
+  export TALK=$target/service-talk
+  mkdir -p "$TALK"
+  rm -f "$TALK/trust.p12"
+  javac -encoding UTF-8 -sourcepath "$board/helper/android/src" -d "$TALK" "$board/helper/android/test/real/Talk.java"
+  keytool -importcert -noprompt -alias ca -file "$CERTS/ca.pem" -keystore "$TALK/trust.p12" -storetype PKCS12 -storepass changeit 2> /dev/null
+fi
 # An address for each host at work, because the ports are always the same, one more for it to move to, and one of the
 # internet.
 # shellcheck disable=SC2016
