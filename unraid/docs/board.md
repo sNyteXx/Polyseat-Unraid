@@ -359,7 +359,7 @@ A helper has a key of another kind, which is good for these three and nothing el
 
 | Request | |
 |---|---|
-| `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}`, and from `v=2` on also `"cmd": "front"`: bring the stream to the front |
+| `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}`, and from `v=2` on also `"cmd": "front"`: bring the stream to the front. Only the newest question of a helper is told: one from before that is still open ends with 204 |
 | `POST /api/helper/done` | `{"id", "ok": true}`, with `"locked": true` if nobody sees it before the screen is unlocked, or `{"id", "ok": false, "error"}` |
 | `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what is missing there: `moonlight`, `overlay` and `battery`, which the sheet of the device shows for somebody to do, and `notify`, which it can do without. The one for Windows does not say this |
 

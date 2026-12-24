@@ -433,6 +433,8 @@ pub struct Helpers {
 #[derive(Default)]
 struct Helper {
     seen: Option<Instant>,
+    /// How often it has asked for work.
+    asked: u64,
     /// Which orders it understands, see `FRONT`.
     version: u32,
     about: About,
@@ -593,6 +595,9 @@ impl Helpers {
     }
 
     /// The helper's question: is there work? Waits a while before it says no.
+    ///
+    /// Only the newest question of a helper gets work. When a tablet wakes up or comes over another network, nobody hears
+    /// the answer to the question it asked before, and no packet ever says so.
     pub fn next(
         &self,
         id: &str,
@@ -602,14 +607,21 @@ impl Helpers {
     ) -> Option<Order> {
         let end = Instant::now() + wait.unwrap_or(POLL).min(LONGEST);
         let mut all = util::lock(&self.all);
+        let h = all.entry(id.to_owned()).or_default();
+        (h.seen, h.version, h.asked) = (Some(Instant::now()), version, h.asked + 1);
+        let mine = h.asked;
         loop {
             let h = all.entry(id.to_owned()).or_default();
-            (h.seen, h.version) = (Some(Instant::now()), version);
+            // Before anything is taken off the list: whoever has hung up leaves it to the next question.
+            if h.asked != mine || stop() {
+                return None;
+            }
+            h.seen = Some(Instant::now());
             if let Some(o) = h.waiting.pop_front() {
                 return Some(o);
             }
             let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || stop() {
+            if left.is_zero() {
                 return None;
             }
             all = self
@@ -671,6 +683,7 @@ impl Helpers {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn addresses() {
@@ -858,6 +871,52 @@ mod tests {
         let t = Instant::now();
         let none = h.next("surface", 1, Some(Duration::from_millis(80)), || false);
         assert!(none.is_none() && t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_the_newest_question_gets_work() {
+        let h = Arc::new(Helpers::default());
+        let hung_up = Arc::new(AtomicBool::new(false));
+        let asks = || {
+            let (h, gone) = (h.clone(), hung_up.clone());
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                let stop = || gone.load(Ordering::Relaxed);
+                let o = h.next("tab", 1, Some(Duration::from_secs(9)), stop);
+                (o.map(|o| o.id), t.elapsed() < Duration::from_secs(5))
+            })
+        };
+        let waits = |n| {
+            while util::lock(&h.all).get("tab").is_none_or(|h| h.asked < n) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let leave = || {
+            let h = h.clone();
+            std::thread::spawn(move || h.ask("tab", Order::plain("leave")))
+        };
+
+        // The tablet has slept, and its first question is still open.
+        let old = asks();
+        waits(1);
+        let new = asks();
+        waits(2);
+        assert_eq!(old.join().unwrap(), (None, true));
+        let told = leave();
+        assert_eq!(new.join().unwrap(), (Some("1".into()), true));
+        h.done("tab", "1", Ok(Told::Done));
+        assert_eq!(told.join().unwrap(), Ok(Told::Done));
+
+        // It hangs up a moment before the order comes.
+        let old = asks();
+        waits(3);
+        hung_up.store(true, Ordering::Relaxed);
+        let told = leave();
+        assert_eq!(old.join().unwrap(), (None, true));
+        hung_up.store(false, Ordering::Relaxed);
+        assert_eq!(asks().join().unwrap(), (Some("2".into()), true));
+        h.done("tab", "2", Ok(Told::Done));
+        assert_eq!(told.join().unwrap(), Ok(Told::Done));
     }
 
     #[test]
