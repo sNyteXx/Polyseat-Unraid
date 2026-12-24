@@ -21,6 +21,7 @@ mod hub;
 mod inputs;
 mod jobs;
 mod last;
+mod locks;
 mod log;
 mod play;
 mod plays;
@@ -197,6 +198,8 @@ fn signal(limit: Duration) -> Option<i32> {
 
 /// It needs a few megabytes. A picture, a page or a list is never more than some tens of them.
 const MEMORY: u64 = 512 << 20;
+/// Longer than any file takes to be written, even on a flash drive that is busy.
+const STANDSTILL: Duration = Duration::from_secs(60);
 
 fn serve(a: Args) {
     if let Some(l) = &a.log {
@@ -227,8 +230,17 @@ fn serve(a: Args) {
     let (inside, outside) = (app.clone(), app.clone());
     util::spawn("socket", move || serve::listen(&inside, &listener));
     util::spawn("door", move || door::keep(&outside, a.port));
-    // Children are collected where they were started.
-    while let None | Some(libc::SIGCHLD) = signal(Duration::from_secs(3600)) {}
+    // Children are collected where they were started. A service that has come to a standstill answers nobody ever again,
+    // and its supervisor cannot see that. So it ends itself, and a clean one takes its place.
+    let mut moved = Instant::now();
+    while let None | Some(libc::SIGCHLD) = signal(Duration::from_secs(5)) {
+        if app.moves() {
+            moved = Instant::now();
+        } else if moved.elapsed() > STANDSTILL {
+            log!("nothing has moved here for a minute");
+            std::process::abort();
+        }
+    }
     log!("polyseat-board ends");
     let _ = std::fs::remove_file(&socket);
     // The phones' streams end by themselves, a remote lets go of its keys.

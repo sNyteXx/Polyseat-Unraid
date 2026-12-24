@@ -183,8 +183,13 @@ impl Store {
         }
     }
 
+    /// `f` is brief and asks nobody else: everybody needs the settings, often while they hold a lock of their own.
     pub fn get<T>(&self, f: impl FnOnce(&Config) -> T) -> T {
         f(&util::lock(&self.now))
+    }
+
+    pub fn free(&self) -> bool {
+        util::free(&self.now)
     }
 
     /// Changes the settings and writes them. If they cannot be written, nothing is changed.

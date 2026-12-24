@@ -214,49 +214,55 @@ impl App {
 
     pub fn show_devices(&self) {
         let offers = self.seats.offers();
-        let list: Vec<DeviceView> = self.store.get(|c| {
-            c.devices
-                .iter()
-                .map(|d| DeviceView {
-                    id: d.id.clone(),
-                    n: d.name.clone(),
-                    kind: d.kind.clone(),
-                    by: match d.open {
-                        Open::Hand => "hand",
-                        Open::Adb { .. } => "adb",
-                        Open::Helper => "helper",
-                        Open::Home { .. } => "home",
-                    },
-                    ready: self.devices.ready(d, &c.home),
-                    proven: d.proven,
-                    clients: d.clients.clone(),
-                    seats: offers
-                        .iter()
-                        .filter(|(_, o)| o.clients.iter().any(|x| x.on && d.clients.contains(&x.n)))
-                        .map(|(n, _)| n.clone())
-                        .collect(),
-                    mode: d.mode.clone(),
-                    addr: if let Open::Adb { addr, .. } = &d.open {
-                        addr.clone()
-                    } else {
-                        String::new()
-                    },
-                    service: if let Open::Home { service, .. } = &d.open {
-                        service.clone()
-                    } else {
-                        String::new()
-                    },
-                    helper: c.helped(d).then(|| {
-                        let about = self.devices.helpers().about(&d.id);
-                        HelperView {
-                            n: about.who(),
-                            todo: about.todo(),
-                        }
-                    }),
-                })
-                .collect()
+        let (devices, home): (Vec<(Device, bool)>, _) = self.store.get(|c| {
+            let all = c.devices.iter().map(|d| (d.clone(), c.helped(d)));
+            (all.collect(), c.home.clone())
         });
+        let view = |(d, helped): (Device, bool)| DeviceView {
+            by: match d.open {
+                Open::Hand => "hand",
+                Open::Adb { .. } => "adb",
+                Open::Helper => "helper",
+                Open::Home { .. } => "home",
+            },
+            ready: self.devices.ready(&d, &home),
+            proven: d.proven,
+            seats: offers
+                .iter()
+                .filter(|(_, o)| o.clients.iter().any(|x| x.on && d.clients.contains(&x.n)))
+                .map(|(n, _)| n.clone())
+                .collect(),
+            helper: helped.then(|| {
+                let about = self.devices.helpers().about(&d.id);
+                HelperView {
+                    n: about.who(),
+                    todo: about.todo(),
+                }
+            }),
+            id: d.id,
+            n: d.name,
+            kind: d.kind,
+            clients: d.clients,
+            mode: d.mode,
+            addr: if let Open::Adb { addr, .. } = &d.open {
+                addr.clone()
+            } else {
+                String::new()
+            },
+            service: if let Open::Home { service, .. } = &d.open {
+                service.clone()
+            } else {
+                String::new()
+            },
+        };
+        let list: Vec<DeviceView> = devices.into_iter().map(view).collect();
         self.hub.put("devices", &list);
+    }
+
+    /// Whether the locks are to be had that nearly everything here needs. Nobody keeps one of them for longer than it takes
+    /// to write the settings.
+    pub fn moves(&self) -> bool {
+        self.store.free() && self.hub.free() && self.seats.free() && self.devices.helpers().free()
     }
 
     pub fn show_settings(&self) {

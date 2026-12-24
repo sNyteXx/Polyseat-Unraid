@@ -597,7 +597,11 @@ impl Helpers {
         all.get(id).map(|h| h.about.clone()).unwrap_or_default()
     }
 
-    /// The helper's question: is there work? Waits a while before it says no.
+    pub fn free(&self) -> bool {
+        util::free(&self.all)
+    }
+
+    /// The helper's question: is there work? Waits a while before it says no. `stop` says when that has become pointless.
     ///
     /// Only the newest question of a helper gets work. When a tablet wakes up or comes over another network, nobody hears
     /// the answer to the question it asked before, and no packet ever says so.
@@ -614,9 +618,13 @@ impl Helpers {
         (h.seen, h.version, h.asked) = (Some(Instant::now()), version, h.asked + 1);
         let mine = h.asked;
         loop {
+            // Before anything is taken off the list: whoever has hung up leaves it to the next question. Whoever answers
+            // that looks at the settings, and must not have to wait for somebody who wants this list meanwhile.
+            drop(all);
+            let over = stop();
+            all = util::lock(&self.all);
             let h = all.entry(id.to_owned()).or_default();
-            // Before anything is taken off the list: whoever has hung up leaves it to the next question.
-            if h.asked != mine || stop() {
+            if over || h.asked != mine {
                 return None;
             }
             h.seen = Some(Instant::now());
@@ -627,11 +635,7 @@ impl Helpers {
             if left.is_zero() {
                 return None;
             }
-            all = self
-                .news
-                .wait_timeout(all, left.min(Duration::from_secs(1)))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            all = util::doze(&self.news, all, left.min(Duration::from_secs(1)));
         }
     }
 
@@ -673,11 +677,7 @@ impl Helpers {
                 }
                 return Err("Der Helfer dort hat nicht geantwortet".into());
             }
-            all = self
-                .news
-                .wait_timeout(all, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            all = util::doze(&self.news, all, left);
         }
     }
 }

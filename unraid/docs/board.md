@@ -57,13 +57,14 @@ next to the controller, and `polyseatctl` starts and stops it. The web app is em
   directory). `polyseatctl` asks there for the board's state and for codes.
 - **It runs a fixed set of actions** (`crates/board/src/act.rs`). Nothing a client sends becomes a path, a command or an
   address without being looked up in a list the board made itself, or checked.
-- **It is small.** The release binary has 3.7 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
-  to the 2.5 MB of the program itself, with 10 or 11 threads, and its supervisor 0.1 MB. On the owner's server
+- **It is small.** The release binary has 4.3 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
+  to the 3.6 MB of the program itself, with 11 or 12 threads, and its supervisor 0.1 MB. On the owner's server
   `board-status` reports 4 to 5 MB in all. A live picture of a 4K seat needs a buffer of up to 33 MB, which goes away 10 s
   after the last look.
 - **It has an end.** All it reads from a seat has a limit: files, answers of sway, pictures, the numbers of games,
   windows and devices. Should one of them fail, the service itself may take 512 MB at most. Then it ends, and its
-  supervisor starts a clean one. What it starts, the controller above all, has no such limit.
+  supervisor starts a clean one. The same goes for a service in which nothing has moved for a minute, because its threads
+  wait for each other. What it starts, the controller above all, has no such limit.
 
 [security-analysis.md](security-analysis.md) says what this adds to the host.
 
@@ -477,6 +478,11 @@ Rules for all of them: Rust 2024 edition, the toolchain in `rust-toolchain.toml`
 stacks, few crates, no `unwrap` on anything that comes from outside. A panic ends the whole service, and the supervisor
 starts a clean one (`util::end_on_fault`); only the library that reads the pictures of a seat is kept apart
 (`util::contain`). Comments say why, not what.
+
+Whoever holds a lock is quick about it, and takes a second one only in the order that everybody else takes them in: the
+settings come after all others, and after them only the hub that has the state for the pages. In a debug build, which is
+what the tests run, two locks in both orders are a panic that names the two places, even if nobody had to wait
+(`locks.rs`).
 
 What to know about the libraries:
 

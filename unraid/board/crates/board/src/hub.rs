@@ -1,4 +1,5 @@
 //! What the board shows, in named sections. A phone gets everything once and then only the sections that changed.
+//! Anybody may come here with whatever locks they hold: with its own one held, the hub calls nobody.
 
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -108,16 +109,16 @@ impl Hub {
     }
 
     pub fn wait(&self, seen: u64, limit: Duration) -> Wake {
-        let (i, _) = self
-            .changed
-            .wait_timeout_while(util::lock(&self.inner), limit, |i| {
-                !i.stop && i.version <= seen
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match (i.stop, i.version > seen) {
-            (true, _) => Wake::Stop,
-            (_, true) => Wake::Changed,
-            _ => Wake::Idle,
+        let end = Instant::now() + limit;
+        let mut i = util::lock(&self.inner);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match (i.stop, i.version > seen) {
+                (true, _) => return Wake::Stop,
+                (_, true) => return Wake::Changed,
+                _ if left.is_zero() => return Wake::Idle,
+                _ => i = util::doze(&self.changed, i, left),
+            }
         }
     }
 
@@ -168,22 +169,25 @@ impl Hub {
             } else {
                 goal - gone
             };
-            i = self
-                .looked
-                .wait_timeout(i, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            i = util::doze(&self.looked, i, left);
         }
     }
 
     /// Sleeps, but not past the end of the service. False: it ends.
     pub fn pause(&self, time: Duration) -> bool {
-        let i = util::lock(&self.inner);
-        let (i, _) = self
-            .changed
-            .wait_timeout_while(i, time, |i| !i.stop)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !i.stop
+        let end = Instant::now() + time;
+        let mut i = util::lock(&self.inner);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if i.stop || left.is_zero() {
+                return !i.stop;
+            }
+            i = util::doze(&self.changed, i, left);
+        }
+    }
+
+    pub fn free(&self) -> bool {
+        util::free(&self.inner)
     }
 
     pub fn stop(&self) {

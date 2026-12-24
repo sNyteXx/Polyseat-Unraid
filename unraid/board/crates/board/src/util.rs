@@ -9,8 +9,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub use crate::locks::{doze, free, lock};
 
 /// Threads here do small things. Only the pages one touches cost memory.
 pub const STACK: usize = 256 * 1024;
@@ -73,11 +74,6 @@ pub fn limit_memory(bytes: u64) {
     if let Err(e) = address_space(|l| l.rlim_cur = bytes.min(l.rlim_max)) {
         crate::log!("no limit for this service's memory: {e}");
     }
-}
-
-/// A panic aborts the process, so a poisoned lock cannot be seen; this only saves the ceremony.
-pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// False if the system has no thread for it.

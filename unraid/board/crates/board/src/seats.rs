@@ -195,6 +195,10 @@ impl Seats {
             .collect()
     }
 
+    pub fn free(&self) -> bool {
+        util::free(&self.all)
+    }
+
     pub fn views(&self) -> Vec<SeatView> {
         util::lock(&self.all)
             .values()

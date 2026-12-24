@@ -152,7 +152,8 @@ fn card(app: &Arc<App>, shared: &Shared) {
     let mut history = History::default();
     let mut last: Option<Instant> = None;
     loop {
-        let v = look_at_card(app, &lock(&shared.sharing).clone());
+        let sharing = lock(&shared.sharing).clone();
+        let v = look_at_card(app, &sharing);
         if last.is_none_or(|t| t.elapsed() >= MINUTE - s(1)) {
             last = Some(Instant::now());
             history.push(
