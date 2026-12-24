@@ -1,0 +1,226 @@
+//! A seat that is a file. What it shows stands in `ROOT/seatio/NAME.json`, what is done to it is written to
+//! `ROOT/seatio/NAME.log`, one JSON line each. Both belong to tests/host.mjs.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::net::IpAddr;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Default)]
+pub struct Paths {
+    pub root: PathBuf,
+    pub cgroup: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct Seat {
+    pub name: String,
+    pub pid: i32,
+    pub uid: u32,
+    root: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub id: i64,
+    pub title: String,
+    pub app: String,
+    pub pid: i32,
+    pub workspace: i32,
+    pub focused: bool,
+    pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Output {
+    pub width: u32,
+    pub height: u32,
+    pub millihertz: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Steam { appid: u32 },
+    Scope { unit: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Game {
+    pub kind: Kind,
+    pub name: String,
+    pub pids: Vec<i32>,
+    pub since: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ended {
+    pub name: Option<String>,
+    pub killed: usize,
+    pub left: usize,
+}
+
+fn gone() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "the session has ended")
+}
+
+impl Seat {
+    pub fn find(paths: &Paths, name: &str) -> io::Result<Option<Seat>> {
+        let seat = Seat { name: name.into(), pid: 0, uid: 1000, root: paths.root.clone() };
+        Ok(seat.now().ok().and_then(|v| v["run"].as_i64()).map(|run| Seat { pid: run as i32, ..seat }))
+    }
+
+    fn now(&self) -> io::Result<Value> {
+        let b = fs::read(self.root.join(format!("seatio/{}.json", self.name)))?;
+        let v: Value = serde_json::from_slice(&b)?;
+        if self.pid != 0 && v["run"].as_i64() != Some(self.pid.into()) { Err(gone()) } else { Ok(v) }
+    }
+
+    fn told(&self, what: &Value) -> io::Result<()> {
+        self.now()?;
+        let mut f = File::options().create(true).append(true).open(self.root.join(format!("seatio/{}.log", self.name)))?;
+        f.write_all(format!("{what}\n").as_bytes())
+    }
+
+    pub fn alive(&self) -> bool {
+        self.now().is_ok()
+    }
+
+    pub fn open(&self, path: &str) -> io::Result<File> {
+        self.now()?;
+        File::open(self.root.join(format!("mnt/cache/polyseat/incus/incus/storage-pools/default/containers/{}/rootfs{path}", self.name)))
+    }
+
+    pub fn stream(&self) -> io::Result<Option<Option<IpAddr>>> {
+        // "?" is somebody whose address cannot be told.
+        Ok(self.now()?["peer"].as_str().map(|p| p.parse().ok()))
+    }
+
+    pub fn windows(&self) -> io::Result<Vec<Window>> {
+        let v = self.now()?;
+        let text = |w: &Value, k: &str| w[k].as_str().unwrap_or("").to_owned();
+        let all = v["windows"].as_array().cloned().unwrap_or_default();
+        Ok(all
+            .iter()
+            .map(|w| Window {
+                id: w["id"].as_i64().unwrap_or(0),
+                title: text(w, "title"),
+                app: text(w, "app"),
+                pid: 1,
+                workspace: 1,
+                focused: w["focused"] == true,
+                visible: w["visible"] == true,
+            })
+            .collect())
+    }
+
+    pub fn focus(&self, id: i64) -> io::Result<()> {
+        self.told(&json!(["focus", id]))
+    }
+
+    pub fn close(&self, id: i64) -> io::Result<()> {
+        self.told(&json!(["close", id]))
+    }
+
+    pub fn exec(&self, command: &str) -> io::Result<()> {
+        self.told(&json!(["exec", command]))
+    }
+
+    pub fn output(&self) -> io::Result<Option<Output>> {
+        let v = self.now()?;
+        let n = |i: usize| v["output"][i].as_u64().and_then(|n| u32::try_from(n).ok());
+        Ok(n(0).zip(n(1)).zip(n(2)).map(|((width, height), millihertz)| Output { width, height, millihertz }))
+    }
+
+    pub fn game(&self) -> io::Result<Option<Game>> {
+        let v = self.now()?;
+        let g = &v["game"];
+        Ok(g["name"].as_str().map(|name| Game {
+            kind: g["appid"].as_u64().map_or_else(|| Kind::Scope { unit: "x.scope".into() }, |n| Kind::Steam { appid: n as u32 }),
+            name: name.into(),
+            pids: vec![1],
+            since: g["since"].as_u64().unwrap_or(0),
+        }))
+    }
+
+    pub fn end_game(&self) -> io::Result<Ended> {
+        self.told(&json!(["end_game"]))?;
+        // The real one returns when the game is gone.
+        for _ in 0..50 {
+            if self.game()?.is_none() {
+                return Ok(Ended::default());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+pub struct Remote(Seat);
+
+impl Remote {
+    pub fn connect(seat: &Seat) -> io::Result<Remote> {
+        seat.told(&json!(["remote"]))?;
+        Ok(Remote(seat.clone()))
+    }
+    pub fn motion(&mut self, dx: f64, dy: f64) -> io::Result<()> {
+        self.0.told(&json!(["motion", dx, dy]))
+    }
+    pub fn button(&mut self, button: Button, down: bool) -> io::Result<()> {
+        self.0.told(&json!(["button", format!("{button:?}"), down]))
+    }
+    pub fn scroll(&mut self, dx: f64, dy: f64) -> io::Result<()> {
+        self.0.told(&json!(["scroll", dx, dy]))
+    }
+    pub fn key(&mut self, evdev: u32, down: bool) -> io::Result<()> {
+        if self.0.now()?["nokeys"] == true {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.0.told(&json!(["key", evdev, down]))
+    }
+    pub fn text(&mut self, text: &str) -> io::Result<Vec<char>> {
+        self.0.told(&json!(["text", text]))?;
+        Ok(text.chars().filter(|c| *c == '€').collect())
+    }
+    pub fn release(&mut self) -> io::Result<()> {
+        self.0.told(&json!(["release"]))
+    }
+}
+
+pub fn key_code(name: &str) -> Option<u32> {
+    [("Escape", 1), ("Enter", 28), ("Ctrl", 29)].iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+pub struct Shot {
+    pub width: u32,
+    pub height: u32,
+    pub jpeg: Vec<u8>,
+}
+
+pub struct Camera(Seat);
+
+impl Camera {
+    pub fn connect(seat: &Seat) -> io::Result<Camera> {
+        seat.told(&json!(["camera"]))?;
+        Ok(Camera(seat.clone()))
+    }
+
+    pub fn shot(&mut self, max_width: u32, quality: u8) -> io::Result<Shot> {
+        self.0.now()?;
+        let (width, height) = (max_width.min(1920), max_width.min(1920) * 9 / 16);
+        let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| [(x * 255 / width) as u8, (y * 255 / height) as u8, 90])).collect();
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, quality)
+            .encode(&pixels, width as u16, height as u16, jpeg_encoder::ColorType::Rgb)
+            .map_err(io::Error::other)?;
+        Ok(Shot { width, height, jpeg })
+    }
+}

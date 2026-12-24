@@ -1,0 +1,16 @@
+[package]
+name = "seatio"
+description = "One running Polyseat seat, seen and driven from the host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jpeg-encoder.workspace = true
+libc.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,71 @@
+//! One connection to the board: with TLS from the home network, or from root on this server through the Unix socket.
+
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use httpc::{Socket, Timed};
+use rustls::{ServerConnection, StreamOwned};
+
+/// How long one piece of an answer may take. A phone that is gone must not keep a thread.
+const SAY: Duration = Duration::from_secs(20);
+const LINGER: Duration = Duration::from_secs(1);
+
+pub enum Conn {
+    Local(Timed),
+    Net(Box<StreamOwned<ServerConnection, Timed>>),
+}
+
+impl Conn {
+    pub fn local(s: UnixStream) -> Conn {
+        Conn::Local(Timed {
+            socket: Socket::Unix(s),
+            deadline: Instant::now(),
+        })
+    }
+
+    fn line(&mut self) -> &mut Timed {
+        match self {
+            Conn::Local(t) => t,
+            Conn::Net(t) => &mut t.sock,
+        }
+    }
+
+    /// What is read from now on has to come within this time, all of it.
+    pub fn limit(&mut self, time: Duration) {
+        self.line().deadline = Instant::now() + time;
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Conn::Local(t) => t.read(buf),
+            Conn::Net(t) => t.read(buf),
+        }
+    }
+
+    pub fn say(&mut self, data: &[u8]) -> io::Result<()> {
+        self.limit(SAY);
+        match self {
+            Conn::Local(t) => t.write_all(data),
+            // Without the flush an error would only show at the next write.
+            Conn::Net(t) => t.write_all(data).and_then(|()| t.flush()),
+        }
+    }
+
+    /// Nothing follows. Closing while the other side still writes would take the answer away from it, so it gets a
+    /// moment to finish.
+    pub fn end(&mut self) {
+        if let Conn::Net(t) = self {
+            t.conn.send_close_notify();
+            let _ = t.flush();
+        }
+        let _ = match &self.line().socket {
+            Socket::Tcp(s) => s.shutdown(Shutdown::Write),
+            Socket::Unix(s) => s.shutdown(Shutdown::Write),
+        };
+        self.limit(LINGER);
+        let mut b = [0u8; 4096];
+        while matches!(self.read(&mut b), Ok(1..)) {}
+    }
+}

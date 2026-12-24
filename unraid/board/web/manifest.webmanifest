@@ -1,0 +1,24 @@
+{
+  "id": "/",
+  "name": "Polyseat",
+  "short_name": "Polyseat",
+  "description": "Infoboard und Fernbedienung für Polyseat auf Unraid",
+  "lang": "de",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0a0c",
+  "theme_color": "#0b0a0c",
+  "categories": ["utilities", "games"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-mask.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Seats", "url": "/?p=seats" },
+    { "name": "Gerät koppeln", "url": "/?p=pair" },
+    { "name": "System", "url": "/?p=system" }
+  ]
+}

@@ -1,0 +1,1012 @@
+//! What takes a while: bringing Polyseat up, sending a seat to a screen, handing the card to the virtual machine. One at
+//! a time, step by step, and every phone sees the same steps.
+
+use std::fmt;
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::app::{App, Note};
+use crate::config::{Device, Open};
+use crate::devices::Goal;
+use crate::games::{self, Game};
+use crate::play::{self, State, Tail, start_mark, stop_mark};
+use crate::seats::SeatView;
+use crate::util::{self, lock, read};
+use crate::watch;
+use crate::words::{self, DIRTY};
+
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    Wait,
+    Now,
+    Done,
+    Fail,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Step {
+    #[serde(skip)]
+    key: &'static str,
+    pub t: String,
+    pub s: Stage,
+    /// Seconds it usually takes. The board draws its progress by it.
+    pub e: u32,
+    /// When it began.
+    pub at: i64,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct JobView {
+    pub id: u64,
+    /// go, start, stop, repair, seat, vm, free
+    pub kind: &'static str,
+    pub title: String,
+    pub steps: Vec<Step>,
+    /// What the person has to do now.
+    pub hint: String,
+    pub error: String,
+    pub done: bool,
+    pub since: i64,
+    pub dev: String,
+    pub seat: String,
+}
+
+#[derive(Default)]
+pub struct Jobs {
+    now: Mutex<Option<(JobView, Arc<AtomicBool>)>>,
+    count: AtomicU64,
+}
+
+/// Why something was not begun.
+#[derive(Debug, PartialEq)]
+pub enum No {
+    Because(String),
+    /// It can be done if the person says yes to this.
+    Ask(String),
+}
+
+impl fmt::Display for No {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (No::Because(t) | No::Ask(t)) = self;
+        f.write_str(t)
+    }
+}
+
+impl From<String> for No {
+    fn from(t: String) -> No {
+        No::Because(t)
+    }
+}
+
+impl From<&str> for No {
+    fn from(t: &str) -> No {
+        No::Because(t.into())
+    }
+}
+
+struct Plan {
+    kind: &'static str,
+    title: String,
+    steps: Vec<(&'static str, String, u32)>,
+    dev: String,
+    seat: String,
+}
+
+impl Plan {
+    fn new(kind: &'static str, title: impl Into<String>) -> Plan {
+        Plan {
+            kind,
+            title: title.into(),
+            steps: Vec::new(),
+            dev: String::new(),
+            seat: String::new(),
+        }
+    }
+
+    fn step(mut self, key: &'static str, text: impl Into<String>, seconds: u32) -> Plan {
+        self.steps.push((key, text.into(), seconds));
+        self
+    }
+
+    /// The times are from the owner's log: the longest part is other programs letting go of the card.
+    fn session(self) -> Plan {
+        self.step("check", "Pakete prüfen", 6)
+            .step("card", "GPU übernehmen", 34)
+            .step("base", "Container-Dienst starten", 38)
+            .step("daemon", "Polyseat starten", 3)
+    }
+
+    fn end(self) -> Plan {
+        self.step("end", "Seats beenden", 5)
+            .step("tidy", "Aufräumen", 4)
+            .step("back", "GPU zurückgeben", 3)
+    }
+}
+
+pub struct Run {
+    pub app: Arc<App>,
+    id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+const TICK: Duration = Duration::from_millis(400);
+
+impl Run {
+    fn change(&self, f: impl FnOnce(&mut JobView)) {
+        let mut now = lock(&self.app.jobs.now);
+        if let Some((v, _)) = now.as_mut().filter(|(v, _)| v.id == self.id) {
+            f(v);
+            self.app.hub.put("job", &*v);
+        }
+    }
+
+    /// This step begins, everything before it is done. A step that was not planned goes unseen.
+    fn step(&self, key: &str) {
+        self.change(|v| {
+            let Some(i) = v.steps.iter().position(|s| s.key == key) else {
+                return;
+            };
+            for s in &mut v.steps[..i] {
+                s.s = Stage::Done;
+            }
+            if v.steps[i].s != Stage::Now {
+                v.steps[i].s = Stage::Now;
+                v.steps[i].at = util::now();
+            }
+            v.hint.clear();
+        });
+    }
+
+    fn hint(&self, text: &str) {
+        self.change(|v| text.clone_into(&mut v.hint));
+    }
+
+    /// Asks again and again until there is an answer.
+    fn wait<T>(
+        &self,
+        limit: u64,
+        late: &str,
+        mut f: impl FnMut() -> Option<Result<T, String>>,
+    ) -> Result<T, String> {
+        let end = Instant::now() + Duration::from_secs(limit);
+        loop {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("Abgebrochen".into());
+            }
+            if let Some(r) = f() {
+                return r;
+            }
+            if Instant::now() > end {
+                return Err(late.into());
+            }
+            if !self.app.hub.pause(TICK) {
+                return Err("Das Board wird beendet".into());
+            }
+        }
+    }
+
+    /// Runs something that cannot be interrupted beside the job, so that the job can still show progress or be cancelled.
+    fn beside(
+        &self,
+        f: impl FnOnce(&App) -> Result<(), String> + Send + 'static,
+    ) -> Arc<Mutex<Option<Result<(), String>>>> {
+        let out = Arc::new(Mutex::new(None));
+        let (app, to) = (self.app.clone(), out.clone());
+        if !util::spawn("beside", move || {
+            let r = f(&app);
+            *lock(&to) = Some(r);
+        }) {
+            *lock(&out) = Some(Err("Dem Server fehlt gerade der Platz dafür".into()));
+        }
+        out
+    }
+}
+
+impl Jobs {
+    /// Stops waiting. What was already asked of the controller or a device goes on.
+    pub fn cancel(&self) {
+        if let Some((_, c)) = &*lock(&self.now) {
+            c.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Takes a finished job off the board.
+    pub fn dismiss(&self, app: &App) {
+        let mut now = lock(&self.now);
+        if now
+            .as_ref()
+            .is_some_and(|(v, _)| v.done || !v.error.is_empty())
+        {
+            *now = None;
+            app.hub.put("job", &Value::Null);
+        }
+    }
+
+    fn busy(&self) -> Option<String> {
+        lock(&self.now)
+            .as_ref()
+            .filter(|(v, _)| !v.done && v.error.is_empty())
+            .map(|(v, _)| v.title.clone())
+    }
+}
+
+fn begin(
+    app: &Arc<App>,
+    plan: Plan,
+    work: impl FnOnce(&Run) -> Result<(), String> + Send + 'static,
+) -> Result<u64, No> {
+    let mut now = lock(&app.jobs.now);
+    if let Some((v, _)) = now.as_ref().filter(|(v, _)| !v.done && v.error.is_empty()) {
+        return Err(No::Because(format!("Es läuft noch: {}", v.title)));
+    }
+    let id = app.jobs.count.fetch_add(1, Ordering::SeqCst) + 1;
+    let steps = plan
+        .steps
+        .into_iter()
+        .map(|(key, t, e)| Step {
+            key,
+            t,
+            s: Stage::Wait,
+            e,
+            at: 0,
+        })
+        .collect();
+    let view = JobView {
+        id,
+        kind: plan.kind,
+        title: plan.title,
+        steps,
+        hint: String::new(),
+        error: String::new(),
+        done: false,
+        since: util::now(),
+        dev: plan.dev,
+        seat: plan.seat,
+    };
+    crate::log!("job {id}: {}", view.title);
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.hub.put("job", &view);
+    *now = Some((view, cancel.clone()));
+    drop(now);
+    let run = Run {
+        app: app.clone(),
+        id,
+        cancel,
+    };
+    let started = util::spawn("job", move || {
+        let result = work(&run);
+        finish(&run, result);
+    });
+    if !started {
+        lock(&app.jobs.now).take();
+        return Err("Dem Server fehlt gerade der Platz dafür".into());
+    }
+    Ok(id)
+}
+
+fn finish(run: &Run, result: Result<(), String>) {
+    let app = &run.app;
+    app.quiet.store(false, Ordering::SeqCst);
+    let mut note = None;
+    let unseen = !app.hub.watched();
+    run.change(|v| {
+        v.hint.clear();
+        match &result {
+            Ok(()) => {
+                v.steps.iter_mut().for_each(|s| s.s = Stage::Done);
+                v.done = true;
+            }
+            Err(e) => {
+                v.steps
+                    .iter_mut()
+                    .filter(|s| s.s == Stage::Now)
+                    .for_each(|s| s.s = Stage::Fail);
+                v.error.clone_from(e);
+            }
+        }
+        if unseen && v.kind != "stop" {
+            let (t, b) = match &result {
+                Ok(()) => (v.title.clone(), "Fertig.".to_owned()),
+                Err(e) => (format!("{}: nicht geklappt", v.title), e.clone()),
+            };
+            note = Some(Note {
+                k: "job",
+                t,
+                b,
+                u: "start",
+                a: vec![],
+                ttl: 600,
+                urgent: true,
+            });
+        }
+    });
+    match &result {
+        Ok(()) => crate::log!("job {} is done", run.id),
+        Err(e) => crate::log!("job {} failed: {e}", run.id),
+    }
+    if let Some(n) = note.filter(|_| app.store.get(|c| c.notify.ready)) {
+        app.page(n);
+    }
+    app.hub.nudge();
+}
+
+// ------------------------------------------------------------------ session
+
+/// Brings a play session up, or joins one that is already on its way.
+fn session(run: &Run) -> Result<(), String> {
+    let app = &run.app;
+    let mut state = app.play.look().state;
+    if matches!(state, State::Stopping | State::Busy) {
+        run.step("check");
+        run.hint("Polyseat räumt noch auf");
+        state = run.wait(
+            240,
+            "Polyseat ist noch mit etwas anderem beschäftigt",
+            || {
+                let s = app.play.look().state;
+                (!matches!(s, State::Stopping | State::Busy)).then_some(Ok(s))
+            },
+        )?;
+        run.hint("");
+    }
+    match state {
+        State::Running => return Ok(()),
+        State::Recover => return Err(DIRTY.into()),
+        _ => {}
+    }
+    let mut tail = Tail::new(&app.paths);
+    run.step("check");
+    let mut started = None;
+    if state == State::Idle {
+        app.hand_over();
+        started = Some(run.beside(|app| app.play.start(false)));
+    }
+    let mut gone = None;
+    let (mut cause, mut last) = (None, None);
+    let up = run.wait(480, "Polyseat kam nicht rechtzeitig hoch", || {
+        // How it stands first and the log second: the reason for the one is in the other by then.
+        let result = started.as_ref().and_then(|s| lock(s).clone());
+        let state = app.play.look().state;
+        let said = tail.lines();
+        for n in said.iter().filter_map(|l| start_mark(l)) {
+            run.step(["check", "card", "base", "daemon", "daemon"][n.min(4)]);
+        }
+        cause = cause.or_else(|| words::cause(said.iter().map(String::as_str)));
+        if let Some(c) = said.iter().rev().find_map(|l| words::complaint(l)) {
+            last = Some(c.to_owned());
+        }
+        if let Some(Err(e)) = result {
+            return Some(Err(e));
+        }
+        match state {
+            State::Running => Some(Ok(())),
+            State::Recover => Some(Err(cause.map_or_else(
+                || DIRTY.into(),
+                |c| format!("{}. Bitte erst aufräumen.", c.trim_end_matches('.')),
+            ))),
+            // Launched, and nothing holds the lock anymore: it ended before it was up.
+            State::Idle if started.is_none() || result.is_some() => {
+                let since: &mut Instant = gone.get_or_insert_with(Instant::now);
+                (since.elapsed() > Duration::from_secs(6))
+                    .then(|| Err(cause.map_or_else(|| ended(app, last.take()), str::to_owned)))
+            }
+            _ => {
+                gone = None;
+                None
+            }
+        }
+    });
+    app.quiet.store(false, Ordering::SeqCst);
+    up
+}
+
+/// `said` is what the controller complained about last, if nobody here knows what it means.
+fn ended(app: &App, said: Option<String>) -> String {
+    app.play.forget();
+    let last = app.play.look().last.map(|l| l.t).filter(|t| !t.is_empty());
+    last.or(said).map_or_else(
+        || "Polyseat wurde gleich wieder beendet".into(),
+        |r| format!("Polyseat wurde gleich wieder beendet: {r}"),
+    )
+}
+
+fn end_session(run: &Run) -> Result<(), String> {
+    let app = &run.app;
+    if app.play.look().state == State::Idle {
+        return Ok(());
+    }
+    let mut tail = Tail::new(&app.paths);
+    run.step("end");
+    let asked = run.beside(|app| app.play.stop());
+    run.wait(200, "Polyseat beendet sich nicht", || {
+        for n in tail.lines().iter().filter_map(|l| stop_mark(l)) {
+            run.step(["end", "tidy", "back", "back"][n.min(3)]);
+        }
+        if let Some(Err(e)) = lock(&asked).clone() {
+            return Some(Err(e));
+        }
+        match app.play.look().state {
+            State::Idle => Some(Ok(())),
+            State::Recover => Some(Err(DIRTY.into())),
+            _ => None,
+        }
+    })
+}
+
+/// A machine that has the card is never pushed aside by something that only meant to start a game.
+fn card_is_free(app: &App) -> Result<(), No> {
+    let card = lock(&app.card);
+    if card.owner == "vm" {
+        return Err(No::Because(format!(
+            "Gerade hat die virtuelle Maschine {} die GPU",
+            card.who
+        )));
+    }
+    Ok(())
+}
+
+pub fn start(app: &Arc<App>) -> Result<u64, No> {
+    match app.play.look().state {
+        State::Running => return Err("Polyseat läuft schon".into()),
+        State::Recover => return Err(DIRTY.into()),
+        _ => card_is_free(app)?,
+    }
+    begin(
+        app,
+        Plan::new("start", "Polyseat starten").session(),
+        session,
+    )
+}
+
+pub fn stop(app: &Arc<App>) -> Result<u64, No> {
+    if app.play.look().state == State::Idle {
+        return Err("Polyseat läuft nicht".into());
+    }
+    begin(
+        app,
+        Plan::new("stop", "Polyseat beenden").end(),
+        end_session,
+    )
+}
+
+pub fn repair(app: &Arc<App>) -> Result<u64, No> {
+    if app.play.look().state != State::Recover {
+        return Err("Es gibt nichts aufzuräumen".into());
+    }
+    begin(
+        app,
+        Plan::new("repair", "Aufräumen").step("repair", "Reste der letzten Session entfernen", 20),
+        |run| {
+            run.step("repair");
+            let done = run.beside(|app| app.play.recover());
+            run.wait(320, "Das Aufräumen dauert zu lange", || {
+                lock(&done).clone()
+            })
+        },
+    )
+}
+
+// ---------------------------------------------------------- virtual machine
+
+fn script(app: &App) -> Option<std::path::PathBuf> {
+    let path = app.store.get(|c| c.vm_script.clone());
+    let path = std::path::PathBuf::from(path);
+    play::trusted_script(&path).then_some(path)
+}
+
+pub fn has_vm(app: &App) -> bool {
+    script(app).is_some()
+}
+
+fn vm(run: &Run, on: bool) -> Result<(), String> {
+    let path = script(&run.app).ok_or(
+        "Das Skript für die virtuelle Maschine fehlt oder ist nicht nur für root beschreibbar",
+    )?;
+    run.step("vm");
+    run.app.hand_over();
+    let done = run.beside(move |_| {
+        let word = if on { "start" } else { "stop" };
+        crate::log!("{} {word}", path.display());
+        let d = util::run(
+            &path,
+            &[word, "--no-alexa-announce"],
+            Duration::from_secs(420),
+            true,
+        )
+        .map_err(|e| e.to_string())?;
+        if d.ok() { Ok(()) } else { Err(d.reason()) }
+    });
+    let result = run.wait(430, "Die virtuelle Maschine braucht zu lange", || {
+        lock(&done).clone()
+    });
+    run.app.quiet.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Who gets the card: `polyseat`, `vm`, or nobody in particular (`frei`), which gives it back to what computes on it.
+pub fn mode(app: &Arc<App>, to: &str) -> Result<u64, No> {
+    let playing = app.play.look().state != State::Idle;
+    let vm_on = lock(&app.card).owner == "vm";
+    if (vm_on || to == "vm") && !has_vm(app) {
+        return Err("Für die virtuelle Maschine ist kein Skript eingerichtet".into());
+    }
+    let off = |p: Plan| p.step("vm", "Virtuelle Maschine herunterfahren", 60);
+    match to {
+        "polyseat" if vm_on => begin(
+            app,
+            off(Plan::new("start", "Zu Polyseat wechseln")).session(),
+            |run| {
+                vm(run, false)?;
+                session(run)
+            },
+        ),
+        "polyseat" => start(app),
+        "frei" if vm_on => begin(app, off(Plan::new("free", "GPU zurückgeben")), |run| {
+            vm(run, false)
+        }),
+        "frei" => stop(app),
+        "vm" if vm_on => Err("Die virtuelle Maschine läuft schon".into()),
+        "vm" => {
+            let plan = Plan::new("vm", "Zur virtuellen Maschine wechseln");
+            let plan = if playing { plan.end() } else { plan };
+            begin(
+                app,
+                plan.step("vm", "Virtuelle Maschine starten", 90),
+                |run| {
+                    end_session(run)?;
+                    vm(run, true)
+                },
+            )
+        }
+        _ => Err("Diesen Modus gibt es nicht".into()),
+    }
+}
+
+// -------------------------------------------------------------------- seats
+
+fn listens(ip: Option<IpAddr>, port: u16) -> bool {
+    ip.is_some_and(|ip| {
+        TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(300)).is_ok()
+    })
+}
+
+/// Where Moonlight asks a seat what it has.
+const SUNSHINE: u16 = 47989;
+const SUNSHINE_WEB: u16 = 47990;
+
+fn seat_up(run: &Run, name: &str) -> Result<(), String> {
+    let app = &run.app;
+    let mut asked = false;
+    run.step("seat");
+    run.wait(300, "Der Seat kam nicht rechtzeitig hoch", || {
+        watch::seats(app);
+        let v = app.seats.view(name)?;
+        match v.state.as_str() {
+            // polyseatd looks at Sunshine every ten seconds, its door opens earlier.
+            "running"
+                if v.busy.is_empty()
+                    && (v.ready || listens(app.seats.addresses(name).0, SUNSHINE)) =>
+            {
+                Some(Ok(()))
+            }
+            "stopped" if !asked => {
+                asked = true;
+                app.daemon
+                    .post(&format!("/api/seats/{name}/start"), None, 30)
+                    .err()
+                    .map(Err)
+            }
+            "absent" => Some(Err(format!(
+                "{} ist noch nicht gebaut. Das geht nur in Unraid.",
+                v.label
+            ))),
+            "error" => Some(Err(format!("{}: {}", v.label, v.error))),
+            _ => {
+                run.hint(&v.busy);
+                None
+            }
+        }
+    })
+}
+
+/// Off and on again.
+pub fn restart(app: &Arc<App>, name: &str) -> Result<u64, No> {
+    let v = app.seats.view(name).ok_or("Diesen Seat gibt es nicht")?;
+    if v.state != "running" {
+        return Err(No::Because(format!("{} läuft nicht", v.label)));
+    }
+    let mut plan = Plan::new("seat", format!("{} neu starten", v.label))
+        .step("down", "Herunterfahren", 8)
+        .step("seat", "Hochfahren", 14);
+    name.clone_into(&mut plan.seat);
+    let name = name.to_owned();
+    begin(app, plan, move |run| {
+        run.step("down");
+        run.app
+            .daemon
+            .post(&format!("/api/seats/{name}/stop"), None, 30)?;
+        run.wait(120, "Der Seat fährt nicht herunter", || {
+            watch::seats(&run.app);
+            let v = run.app.seats.view(&name)?;
+            match v.state.as_str() {
+                "stopped" => Some(Ok(())),
+                "error" => Some(Err(v.error)),
+                _ => None,
+            }
+        })?;
+        seat_up(run, &name)
+    })
+}
+
+/// Ends what Sunshine started, the way Moonlight's own "Quit" does. The next device can then start something else.
+fn quit_app(app: &App, name: &str) -> Result<(), String> {
+    let ip = app
+        .seats
+        .addresses(name)
+        .0
+        .ok_or("Der Seat hat keine Adresse")?;
+    let secrets = read(
+        &app.daemon.state_dir().join(format!("secrets/{name}.json")),
+        4096,
+    )
+    .ok_or("Die Anmeldung für Sunshine fehlt")?;
+    let secrets: Value = serde_json::from_str(&secrets)
+        .map_err(|_| "Die Anmeldung für Sunshine ist nicht lesbar")?;
+    let word = |k: &str| secrets[k].as_str().unwrap_or("").to_owned();
+    let login = format!(
+        "Basic {}",
+        util::b64(format!("{}:{}", word("sunshine_user"), word("sunshine_password")).as_bytes())
+    );
+    let root = util::open_root(&games::root(&app.paths, name)).map_err(|e| e.to_string())?;
+    let pem = util::read_in(
+        &root,
+        "/home/player/.config/sunshine/credentials/cacert.pem",
+        1 << 16,
+    )
+    .map_err(|e| format!("Sunshines Zertifikat fehlt: {e}"))?;
+    let trust = httpc::Trust::pinned_pem(&pem).map_err(|e| e.to_string())?;
+    let req = httpc::Request {
+        method: "POST",
+        path: "/api/apps/close",
+        headers: &[
+            ("Authorization", &login),
+            ("Content-Type", "application/json"),
+        ],
+        body: b"{}",
+        // Its undo commands give a game ten seconds to end by itself.
+        timeout: Duration::from_secs(45),
+        max_body: 1 << 16,
+    };
+    let r = httpc::send(
+        &httpc::Target::Tls {
+            host: ip.to_string(),
+            port: SUNSHINE_WEB,
+            trust,
+        },
+        &req,
+    )
+    .map_err(|e| format!("Sunshine antwortet nicht: {e}"))?;
+    if r.status == 200 {
+        Ok(())
+    } else {
+        Err(format!("Sunshine sagt {}", r.status))
+    }
+}
+
+/// Starts an entry inside a running seat, the way Sunshine would.
+pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
+    if game.run.is_empty() {
+        return Err(format!("„{}“ startet nichts", game.n));
+    }
+    let was = app.seats.view(name).and_then(|v| v.app).unwrap_or_default();
+    let mut env = format!(
+        "export SUNSHINE_APP_ID={} SUNSHINE_APP_NAME={}",
+        game.id,
+        util::quote(&game.n)
+    );
+    if was.fps > 0 {
+        env.push_str(&format!(" SUNSHINE_CLIENT_WIDTH={} SUNSHINE_CLIENT_HEIGHT={} SUNSHINE_CLIENT_FPS={} SUNSHINE_CLIENT_HDR={}", was.w, was.h, was.fps, was.hdr));
+    }
+    let seat = app.seats.open(name)?;
+    seat.exec(&format!("{env}; {}", game.run))
+        .map_err(|e| e.to_string())
+}
+
+fn end_what_runs(run: &Run, v: &SeatView) -> Result<(), String> {
+    let app = &run.app;
+    run.step("quit");
+    if v.game.is_some() {
+        app.seats
+            .open(&v.n)?
+            .end_game()
+            .map_err(|e| e.to_string())?;
+    }
+    if v.app.is_some() {
+        quit_app(app, &v.n)?;
+        run.wait(45, "Das laufende Spiel lässt sich nicht beenden", || {
+            watch::seats(app);
+            app.seats
+                .view(&v.n)
+                .is_none_or(|v| v.app.is_none())
+                .then_some(Ok(()))
+        })?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ to the screen
+
+pub struct Go {
+    pub device: String,
+    pub seat: String,
+    /// None: whatever runs there. The picture moves.
+    pub app: Option<u32>,
+    pub force: bool,
+}
+
+/// Entries that are no game and hold nothing worth asking about.
+const DESKTOPS: [&str; 2] = ["Desktop", "Steam Big Picture"];
+
+pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
+    let d = app.device(&g.device).ok_or("Dieses Gerät gibt es nicht")?;
+    let v = app.seats.view(&g.seat).ok_or("Diesen Seat gibt es nicht")?;
+    let shelf = app
+        .seats
+        .shelf(&g.seat)
+        .ok_or("Diesen Seat gibt es nicht")?;
+    let find = |id: u32| shelf.games.iter().find(|x| x.id == id).cloned();
+    let wanted = match g.app {
+        Some(id) => Some(find(id).ok_or("Diesen Eintrag gibt es nicht mehr")?),
+        None => None,
+    };
+    if !shelf
+        .clients
+        .iter()
+        .any(|c| c.on && d.clients.contains(&c.n))
+    {
+        return Err(No::Because(format!(
+            "{} ist mit {} noch nicht gekoppelt. Öffne dort Moonlight und wähle {}, dann fragt das Board hier nach der PIN.",
+            d.name, v.label, v.label
+        )));
+    }
+    let state = app.play.look().state;
+    match state {
+        State::Running => {}
+        State::Recover => return Err(DIRTY.into()),
+        _ => card_is_free(app)?,
+    }
+    let up = state == State::Running;
+    let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
+    let differs = wanted.as_ref().is_some_and(|w| {
+        v.app.as_ref().is_some_and(|a| a.n != w.n)
+            || v.game.as_ref().is_some_and(|x| x.g != Some(w.id))
+    });
+    if here && !differs && (wanted.is_none() || v.app.is_some()) {
+        return Err(No::Because(format!(
+            "{} läuft schon am {}",
+            v.label, d.name
+        )));
+    }
+    let running = v.game.as_ref().map(|x| x.n.clone()).or_else(|| {
+        v.app
+            .as_ref()
+            .map(|a| a.n.clone())
+            .filter(|n| !DESKTOPS.contains(&n.as_str()))
+    });
+    if let (true, false, Some(old), Some(new)) = (differs, g.force, &running, &wanted) {
+        return Err(No::Ask(format!(
+            "„{old}“ läuft noch auf {}. Beenden und „{}“ starten? Nicht gespeicherter Fortschritt ist weg.",
+            v.label, new.n
+        )));
+    }
+
+    let what = wanted
+        .as_ref()
+        .map(|w| w.n.clone())
+        .or_else(|| running.clone())
+        .unwrap_or_else(|| v.label.clone());
+    let mut plan = Plan::new("go", format!("{what} am {}", d.name));
+    if !up {
+        plan = plan.session();
+    }
+    if !up || !v.ready {
+        plan = plan.step("seat", format!("{} hochfahren", v.label), 14);
+    }
+    if differs && let Some(old) = &running {
+        plan = plan.step("quit", format!("„{old}“ beenden"), 8);
+    }
+    if here {
+        plan = plan.step("launch", format!("„{what}“ starten"), 2);
+    } else {
+        if let Some(s) = &v.stream {
+            let from = app
+                .device(&s.dev)
+                .map_or_else(|| "anderen Gerät".into(), |d| d.name);
+            plan = plan.step("leave", format!("Bild vom {from} lösen"), 4);
+        }
+        plan = plan
+            .step("open", format!("Moonlight am {} öffnen", d.name), 5)
+            .step("picture", "Auf das Bild warten", 8);
+    }
+    plan.dev.clone_from(&d.id);
+    plan.seat.clone_from(&v.n);
+    begin(app, plan, move |run| {
+        to_screen(run, &d, &g.seat, wanted, g.force)
+    })
+}
+
+fn to_screen(
+    run: &Run,
+    d: &Device,
+    name: &str,
+    wanted: Option<Game>,
+    force: bool,
+) -> Result<(), String> {
+    let app = &run.app;
+    session(run)?;
+    seat_up(run, name)?;
+    // Everything may have changed while Polyseat came up, or since the page was drawn.
+    watch::seats(app);
+    let v = app
+        .seats
+        .view(name)
+        .ok_or("Diesen Seat gibt es nicht mehr")?;
+    let shelf = app
+        .seats
+        .shelf(name)
+        .ok_or("Diesen Seat gibt es nicht mehr")?;
+    let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
+
+    if let Some(w) = &wanted {
+        let other = v.app.as_ref().is_some_and(|a| a.n != w.n);
+        let game = v.game.as_ref().is_some_and(|g| g.g != Some(w.id));
+        if game && !force {
+            return Err("Dort läuft inzwischen ein anderes Spiel".into());
+        }
+        if here {
+            if game && let Ok(seat) = app.seats.open(name) {
+                run.step("quit");
+                seat.end_game().map_err(|e| e.to_string())?;
+            }
+            run.step("launch");
+            return launch(app, name, w);
+        }
+        if other || game {
+            leave(run, name, &v)?;
+            end_what_runs(run, &v)?;
+        }
+    }
+    leave(run, name, &v)?;
+
+    // Taking over needs the entry that runs, not the one somebody would like.
+    let entry = wanted
+        .or_else(|| {
+            v.app
+                .as_ref()
+                .and_then(|a| shelf.games.iter().find(|g| g.n == a.n).cloned())
+        })
+        .or_else(|| {
+            DESKTOPS
+                .iter()
+                .find_map(|n| shelf.games.iter().find(|g| g.n == *n).cloned())
+        })
+        .or_else(|| shelf.games.first().cloned())
+        .ok_or("Der Seat bietet nichts an")?;
+    let host = app
+        .seats
+        .addresses(name)
+        .1
+        .ok_or("Der Seat hat keine Adresse im Heimnetz")?;
+    let goal = Goal {
+        uuid: shelf.uuid.clone(),
+        host: host.to_string(),
+        app: entry.id,
+        name: entry.n.clone(),
+    };
+    run.step("open");
+    let by_hand = matches!(d.open, Open::Hand);
+    if by_hand {
+        let text = format!(
+            "Öffne Moonlight am {} und wähle {}, „{}“",
+            d.name, v.label, entry.n
+        );
+        run.step("picture");
+        run.hint(&text);
+        if !app.hub.watched() {
+            app.page(Note {
+                k: "job",
+                t: format!("{} ist bereit", v.label),
+                b: text,
+                u: "start",
+                a: vec![],
+                ttl: 600,
+                urgent: true,
+            });
+        }
+    } else {
+        if !d.proven {
+            run.hint(&format!(
+                "Fragt der Bildschirm am {} etwas, bestätige es dort einmal",
+                d.name
+            ));
+        }
+        let home = app.store.get(|c| c.home.clone());
+        let (device, target) = (d.clone(), goal.clone());
+        let done = run.beside(move |app| app.devices.open(&device, &home, &target));
+        // Up to 40 s for a yes on the screen, and most of a minute for a TV that takes its time.
+        run.wait(130, "Das Gerät antwortet nicht", || lock(&done).clone())
+            .map_err(|e| format!("{}: {e}", d.name))?;
+        run.step("picture");
+    }
+    let limit = if by_hand { 900 } else { 60 };
+    let late = format!("Am {} kam kein Bild an", d.name);
+    let peer = run.wait(limit, &late, || match app.seats.watched(name) {
+        Ok(Some(peer)) => Some(Ok(peer)),
+        Ok(None) => None,
+        Err(e) => Some(Err(e)),
+    })?;
+    if let Some(ip) = peer {
+        app.seats.remember(ip, &d.id);
+    }
+    if !by_hand && !d.proven {
+        let _ = app.store.edit(|c| {
+            c.devices
+                .iter_mut()
+                .filter(|x| x.id == d.id)
+                .for_each(|x| x.proven = true);
+            Ok(())
+        });
+        app.show_devices();
+    }
+    Ok(())
+}
+
+/// Sunshine lets nobody in while somebody streams, so the old picture has to go first. The game stays.
+fn leave(run: &Run, name: &str, v: &SeatView) -> Result<(), String> {
+    let app = &run.app;
+    if app.seats.watched(name)?.is_none() {
+        return Ok(());
+    }
+    run.step("leave");
+    let from = v.stream.as_ref().and_then(|s| app.device(&s.dev));
+    let title = from.as_ref().map_or_else(
+        || "Gerät, das gerade streamt".to_owned(),
+        |d| d.name.clone(),
+    );
+    let mut limit = 180;
+    let home = app.store.get(|c| c.home.clone());
+    if let Some(d) = from.filter(|d| !matches!(d.open, Open::Hand)) {
+        let done = run.beside(move |app| app.devices.leave(&d, &home));
+        match run.wait(40, "keine Antwort", || lock(&done).clone()) {
+            Ok(()) => limit = 40,
+            Err(e) => crate::log!("the picture did not leave by itself: {e}"),
+        }
+    }
+    if limit > 40 {
+        run.hint(&format!(
+            "Beende den Stream am {title}. Das Spiel läuft weiter."
+        ));
+    }
+    run.wait(
+        limit,
+        &format!("Am {title} läuft der Stream noch"),
+        || match app.seats.watched(name) {
+            Ok(None) => Some(Ok(())),
+            Ok(Some(_)) => None,
+            Err(e) => Some(Err(e)),
+        },
+    )
+}
+
+/// For actions that must not cross a running job.
+pub fn free(app: &App) -> Result<(), No> {
+    app.jobs
+        .busy()
+        .map_or(Ok(()), |t| Err(No::Because(format!("Es läuft noch: {t}"))))
+}

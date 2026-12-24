@@ -1,0 +1,278 @@
+# The board: a phone dashboard and remote for Polyseat on Unraid
+
+Status 2026-12-24: built, and tested on stand-ins and against a real sway. **Not installed on a real server yet**; the
+last section lists what only the real thing can show.
+
+The phone is an **info board and a remote control**. Nobody plays on it: the picture goes to the Surface, the tablet or
+the Shield, and the board sends it there. It works **in the home network only**.
+
+## What it can do
+
+- **One tap from nothing to the picture.** Choose a device and a game: the board starts the play session, the seat, the
+  game and Moonlight on that device, and shows each step while it happens.
+- **Move the picture.** While somebody plays, another device takes over; the game goes on. Another game asks first.
+- **Pair.** A device that wants to pair is announced on the phone, and the PIN is typed there.
+- **Warn before memory ends the session**, at a limit the owner chooses (7 GB at first; the controller ends a session at
+  4 GB). The same for the seats' own storage, which has a quota: below 12 GB, the controller wants 8 GB.
+- **Sleep timer and more time** for the running session.
+- **Touchpad and keyboard** for a seat, and a live picture of it.
+- **End a game that hangs**, without ending Steam or the seat.
+- Bring a window to the front, close one, start another entry, fit the picture to the device, refresh Steam.
+- Start, stop, restart and update seats; start, stop and recover the play session.
+- Hand the GPU to the owner's virtual machine and take it back.
+- **Values:** every CPU thread, its temperature, power and clock; the GPU with what holds it; memory by owner, the
+  containers that use most, the seats' storage and the pools, and the last hours as curves.
+
+The app is in German. It is a web app that Chrome puts on the home screen; there is nothing to install from a store.
+
+## What it is
+
+One static x86_64 binary, `polyseat-board`, source in `unraid/board/`. It runs all the time while it is turned on, as root
+next to the controller, and `polyseatctl` starts and stops it. The web app is embedded in it.
+
+- **One port, on the LAN address only.** It answers with TLS on this server's own LAN address, port 8443, with the
+  certificate Unraid already has for its pages. No other address is opened, and a client whose address is not a private
+  one gets no answer. No cloud, no VPN, no forwarded port.
+- **The network is no login.** A device is connected once, with a code that is good for ten minutes and for one device.
+  For that it gets a key of its own: 256 random bits, of which the server keeps only the hash. Without a key there is
+  nothing but the empty page. A key can be taken back at any time, and whatever that device has open ends.
+- **No cookies.** A browser sends the cookies of a host to every port of it, and Unraid's own page is on the same host.
+  The key goes into the `Authorization` header instead, or into the list of protocols of a WebSocket. A foreign page can
+  neither read it nor make a browser send it.
+- **A second way in is for root on the server:** the Unix socket `/var/run/polyseat-unraid/board.sock` (0600, in a 0700
+  directory). `polyseatctl` asks there for the board's state and for codes.
+- **It runs a fixed set of actions** (`crates/board/src/act.rs`). Nothing a client sends becomes a path, a command or an
+  address without being looked up in a list the board made itself, or checked.
+- **It is small.** The release binary has 3.4 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
+  to the 2.4 MB of the program itself, with 10 or 11 threads. Its supervisor needs 0.1 MB. A live picture of a 4K seat
+  needs a buffer of up to 33 MB, which goes away 10 s after the last look.
+
+[security-analysis.md](security-analysis.md) says what this adds to the host.
+
+## Setting it up
+
+1. Unraid needs a certificate that browsers accept: *Settings → Management Access*, *Provision* (it is one from Let's
+   Encrypt for `*.<hash>.myunraid.net`, and Unraid renews it). With only a self-signed one the board works, but every
+   browser warns, and a phone gets neither notifications nor an app on its home screen.
+2. In Unraid, turn the board on in the *Phone board* card (or `polyseatctl board-on`).
+3. *Connect a device* in that card shows a QR code. Scan it with the phone's camera, in the WLAN at home. Where there is
+   no camera, open the short address that stands next to it and type the code.
+4. In Chrome on the phone, choose *Add to Home screen*. In the app, *System* has the switch for notifications under
+   *Meldungen*, and further devices are connected there under *Wer das Board benutzen darf*.
+5. Tell the board how to reach each device that Moonlight is paired on, under *Geräte*. See the next section.
+
+The address is `https://<LAN address with dashes>.<hash>.myunraid.net:8443/`. Two things to know about it:
+
+- **The name has to lead to the server.** It is looked up in the public DNS and leads to a private address, which some
+  routers do not let through (DNS rebind protection). A FRITZ!Box needs `myunraid.net` as an exception under *Heimnetz →
+  Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz*. If Unraid's own page opens under its `myunraid.net` address,
+  the board does, too.
+- **It contains the LAN address.** If the server gets another one, the board moves there by itself within seconds, but
+  for a browser that is another page: every device has to be connected again. A fixed address avoids that. The same
+  happens when Unraid gets its proper certificate later, so step 1 comes first.
+
+## Covers
+
+The board shows what Moonlight shows: the pictures Polyseat makes for a seat's Sunshine. Games from Steam and Lutris have
+their real cover there, but an entry for a launcher, a tool or an emulator has only an icon or its name.
+
+A cover of your own goes into `covers/` next to the board's settings, as a JPEG or PNG in portrait format (600 × 900 is
+what Steam uses). The file is named like the entry, or like the beginning of its name, small and capital letters aside:
+`Phantom Blade Zero.jpg` is for "Phantom Blade Zero" and for "Phantom Blade Zero (Steam Input)" alike, and where two files
+fit, the longer name wins. The board shows it within seconds, on every seat. Moonlight keeps its own picture, and so does
+the seat. No cover is in this repository: they belong to the publishers of the games.
+
+## By hand
+
+In `board.json` only (stop the board first with `polyseatctl board-stop`, or it writes over the change; then
+`board-start`):
+
+- `"vm_script"`: the owner's script that hands the card to a virtual machine, called as `SCRIPT start|stop
+  --no-alexa-announce`. It must be a regular file that belongs to root and that nobody else can write to. Without it the
+  app has no switch for the virtual machine. A program to run is nothing a web page may choose.
+
+## How a device gets the picture
+
+| Way | For | What it needs once |
+|---|---|---|
+| ADB | Android TV, for instance a Shield | network debugging on, the board's key confirmed on its screen |
+| Helper | Windows | one line in PowerShell, which the app shows ([helper/README.md](../board/helper/README.md)) |
+| Home Assistant | an Android tablet with the Home Assistant app | address and token under *System*; for the Home Assistant app the Android permission to display over other apps |
+| By hand | anything | nothing: the board prepares everything, says what to tap, and waits |
+
+Moonlight has to be paired with the seat on that device before. Leaving ends the stream and never the game: the board
+closes Moonlight's window and does not send its "quit".
+
+A game that is started while a seat is already on a screen is started inside the seat, the way Sunshine would do it: with
+the variables of `apps.json` (the frame rate cap is in them), in the entry's folder, one preparation after the other, and
+no shell takes its command apart.
+
+## Where it gets things
+
+| What | From |
+|---|---|
+| CPU per thread, clock, temperature, power | `/proc/stat`, cpufreq, hwmon `coretemp`, RAPL |
+| GPU | `nvidia-smi`: every 2 s while somebody looks, otherwise once a minute for the curves, never while the card changes hands |
+| Memory | `/proc/meminfo`, ZFS's own figure, and the cgroups of seats, workloads, Docker and VMs |
+| Play session | the files in `/var/run/polyseat-unraid/` that `polyseatctl play-status` reads |
+| Start, stop, recover, extend | `polyseatctl` with a fixed argument list |
+| Seats, pairing | polyseatd's own HTTPS API on the LAN address, certificate pinned |
+| Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
+| Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
+
+polyseatd runs only during a play session. The board does not, so it shows the machine at any time and can start one. It
+signs its own short-lived polyseatd session with the key in `<state_dir>/credentials.json`. That is the same trust as
+before: root on this host can already read that key.
+
+With nobody looking, it reads the state of the session every 5 s, CPU, seats and pairing every 10 s, and the rest once a
+minute.
+
+## polyseatctl
+
+`play-extend`, `board-on`, `board-off`, `board-start`, `board-stop`, `board-status`, `board-invite`, `board-disconnect`
+and `logs board` are described in [plugin-owner-mode.md](plugin-owner-mode.md). None of them waits for the controller
+lock: a play session holds it for its whole life.
+
+The program itself:
+
+| Verb | Does |
+|---|---|
+| `supervise --socket PATH --state DIR [--port PORT] [--log FILE] [--root DIR]` | runs `serve` with the same arguments and starts it again when it ends; SIGTERM ends both within two seconds. `--root` is for tests: every path is then looked up below that directory |
+| `status --socket PATH` | `{"url", "address", "trusted", "why", "devices"}` of the service that runs. `url` is null while the door is closed, and `why` says what keeps it closed or what is not as it should be |
+| `invite --socket PATH` | a new code: `{"url", "code", "short", "until", "qr"}`. The QR code is one SVG path in a square of `size` modules |
+| `disconnect --socket PATH --id ID` | takes a device its key |
+| `probe [--state DIR] [--root DIR]` | reads everything once and prints it, changes nothing |
+| `version` | |
+
+The door is looked after every five seconds: a renewed certificate is used from then on, another LAN address or a port
+that has become free is opened. While Unraid writes its files anew, what works stays.
+
+## Files
+
+| Path | What |
+|---|---|
+| `/boot/config/plugins/polyseat-unraid/board/enabled` | JSON `{"schema":1,"port":8443}`; its existence means "on" |
+| `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
+| `/boot/config/plugins/polyseat-unraid/board/adbkey.pem` | the board's own ADB key (0600) |
+| `/boot/config/plugins/polyseat-unraid/board/covers/` | the owner's own covers, see above |
+| `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
+| `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
+| `/var/log/polyseat-unraid/board.log` | at most 256 KB, one older copy |
+| `/var/local/emhttp/nginx.ini`, `/boot/config/ssl/certs/` | read only: Unraid's LAN address and name, its certificate and the key to it |
+
+## The interface
+
+For the app, and for anything else in the home network that has a key, Home Assistant for instance. One request per
+connection, HTTP/1.1 over TLS, `Authorization: Bearer KEY`.
+
+| Request | Answer |
+|---|---|
+| `POST /api/join`, body `{"code", "name"}`, without a key | `{"id", "key"}`. The key is said this once |
+| `GET /api/state` | everything, one JSON object |
+| `GET /api/events` | server-sent events: `hello` with `now`, `version` and `me` (the id of the key that asks), then the sections that changed, and `beat` after 4 s without news |
+| `POST /api/do`, body `{"do": …}` | 200, or 409 with `error` (why not) or `ask` (repeat with `"force": true`) |
+| `GET /api/shot?seat=&w=` | a JPEG of the seat's screen |
+| `GET /api/art?seat=&id=&v=` | the cover of an entry. It needs no key but the entry's `art` from the state as `v`, because a page loads its pictures without a header |
+| WebSocket `/api/remote?seat=`, protocols `board` and the key | touchpad and keyboard |
+
+Without a good key the answer is 401. Ten wrong codes in a row, and no open one is good any more.
+
+A key for a program: *Connect a device* shows a code, and
+
+```
+curl https://<address>:8443/api/join -d '{"code":"K7QF-3MXN","name":"Home Assistant"}'
+```
+
+`version` is a hash of the app's files: an open page loads itself again when the server brings another one.
+
+Sections of the state: `host`, `cpu`, `gpu`, `mem`, `top`, `pools`, `hist`, `play`, `seats`, `games`, `pair`, `devices`,
+`job`, `alerts`, `set`. `tests/stage.mjs` has an example of each.
+
+Texts are German and for the owner's eyes. What the controller says in English is matched by pieces of its sentences
+(`crates/board/src/words.rs`); a sentence that is not known there is passed on as it is. A test in
+`unraid/tests/test_board.py` fails when the controller no longer has one of the pieces. `play.last.reason` stays the
+controller's own word for programs, `play.last.t` is the sentence.
+
+| `do` | With |
+|---|---|
+| `play_start`, `play_stop`, `play_recover` | |
+| `play_extend`, `sleep` | `minutes`. The answer of the first has the new end in `until`, and `last` when the 24 h are used up. `sleep` with 0 ends the timer |
+| `mode` | `to`: `polyseat`, `vm` or `frei` |
+| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it |
+| `cancel`, `dismiss` | the job that runs, or the one that failed |
+| `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `fit`, `kill_game` | `seat` |
+| `focus`, `close_window` | `seat`, `id` of the window |
+| `launch` | `seat`, `app` |
+| `pair` | `seat`, `pin`, `name`; `pair_discard` and `unpair` with `seat`, `id` |
+| `device_save` | `id`?, `name`, `kind`, `clients`, `by` (`hand`, `adb`, `helper`, `home`), `addr` or `service`; `device_remove` and `device_test` with `id` |
+| `subscribe`, `unsubscribe`, `push_test` | notifications of the device that asks: `endpoint`, `p256dh`, `auth` of its browser with the first |
+| `invite` | what `polyseat-board invite` prints |
+| `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
+| `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
+| `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back) |
+
+The remote's messages are arrays: `["m",dx,dy]`, `["b","l|r|m",down]`, `["s",dx,dy]`, `["k",key,down]`, `["t",text]`,
+`["p"]`. It answers `{"ok":true}`, `{"cannot":"€"}` for what the seat's keyboard has no key for, and `{"keys":false}` once
+if the seat takes no keyboard. Everything held is let go when the phone falls silent.
+
+The Windows helper has a key of another kind, which can only ask `GET /api/helper/next` (up to 25 s) and answer with
+`POST /api/helper/done`. It gets the seat's address, read fresh, and the name of the entry.
+`GET /helper/windows.ps1?code=` is the script with the board's address and that key in it, once per code; with the key
+itself a helper gets it again.
+
+## Parts
+
+```
+unraid/board/
+  crates/httpc    HTTP/1.1 client over TCP, TLS (rustls) and Unix sockets
+  crates/push     Web Push: VAPID, aes128gcm, for the push services of the browsers only
+  crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes
+  crates/adb      ADB client over TCP: opens and leaves Moonlight on Android TV
+  crates/board    the service: HTTP server, access, values, jobs
+  helper/         the Windows helper (PowerShell)
+  web/            the app: plain HTML, CSS and JS, no build step
+  tests/          see below
+```
+
+Rules for all of them: Rust 2024 edition, the toolchain in `rust-toolchain.toml`, no async runtime, threads with small
+stacks, few crates, `panic = "abort"` (the supervisor starts a clean service), no `unwrap` on anything that comes from
+outside. Comments say why, not what.
+
+What to know about the libraries:
+
+- **httpc**: `Trust::Pinned` is exactly one certificate. `Trust::System` reads `/etc/ssl/certs/ca-certificates.crt` for
+  this one connection. No redirects, no compression, no cookies, no proxies.
+- **seatio** finds a seat by its cgroup and checks its start time, reads its files with `openat2` inside its root, and
+  gets keys and pointer in through the compositor's own protocols. No device is added to a seat. `end_game` sends TERM,
+  waits 6 s and then KILL, to the game only, never to Steam or gamescope. `exec` hands its text to a shell, so callers
+  quote what is not theirs.
+- **adb** makes its key with openssl once. `Error::Unconfirmed` means that the device is asking its user.
+
+## Building and testing
+
+`sh unraid/scripts/build-board.sh OUT` builds what the plugin package takes ([plugin-owner-mode.md](plugin-owner-mode.md)).
+From `unraid/board/`:
+
+| Command | Checks |
+|---|---|
+| `cargo test --locked` | the parts on their own |
+| `bash tests/service.sh` | the whole service on a host that is a directory (`tests/host.mjs`): controller, polyseatd, Sunshine, Docker and Home Assistant are small stand-ins, the seat is `tests/fakeseat`. It is reached as by a phone, through a LAN address of its own network namespace, with TLS, names and an authority that only this run knows |
+| `node tests/app.mjs` | the app in a headless Chrome on made-up values (`tests/stage.mjs`) |
+| `bash tests/controller.sh` | the real controller with the real program: each test is root in a namespace with the address, the certificate and the files of an Unraid server |
+| `bash tests/seatio/run.sh` | `seatio` against a real sway, in Docker |
+| `bash tests/real.sh` | the program as the package gets it with a real sway, in Docker, and what it costs there |
+| `bash helper/test.sh` | the Windows helper in PowerShell's container |
+
+CI runs `cargo test`, `service.sh`, `controller.sh` and `helper/test.sh` (`phone-board` in `unraid-preflight-lint.yml`).
+All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` tests the page itself too if `CHROME` and
+`PLAYWRIGHT` say where they are.
+
+## What only the real thing can show
+
+Nothing below was tried yet. Each has a stand-in in the tests.
+
+- The way of a phone to the board: WLAN, router, DNS, camera and Chrome's own certificate check.
+- A Shield, a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
+- A notification on a phone.
+- The picture of a seat that renders on the NVIDIA card, real Steam and real gamescope.
+- More time for a real session, and the virtual machine's script.

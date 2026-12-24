@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="de" data-version="@VERSION@">
+<head>
+<meta charset="utf-8">
+<title>Polyseat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0a0c">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/saira.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/board.css">
+<script src="/chip.js" defer></script>
+<script src="/app.js" defer></script>
+<script src="/remote.js" defer></script>
+</head>
+<body>
+<main class="app" data-tab="start">
+  <section class="pane p-start" aria-label="Board">
+    <header data-p="head"></header>
+    <div class="notes" data-p="notes"></div>
+    <div class="hero">
+      <canvas role="img" aria-label="Grafikkarte und Prozessor: Türme zeigen die Last, Speicherbausteine das VRAM, die Farbe, wem die GPU gehört"></canvas>
+      <svg class="lead" aria-hidden="true"></svg>
+      <dl class="ro tl"><dd><b data-b="temp"></b><i>°C</i></dd><dt>GPU-Temperatur</dt></dl>
+      <dl class="ro tr"><dd><b data-b="load"></b><i>%</i></dd><dt>GPU-Last</dt></dl>
+      <dl class="ro bl"><dd><b data-b="watt"></b><i>W</i></dd><dt data-b="limit"></dt></dl>
+      <dl class="ro bm"><dd><b data-b="vram"></b><i>GB</i></dd><dt data-b="total"></dt></dl>
+      <dl class="ro br"><dd><b data-b="cpu"></b><i>%</i></dd><dt data-b="cpusub"></dt></dl>
+    </div>
+    <div class="mid" data-p="mid"></div>
+    <div class="modes" data-p="modes"></div>
+  </section>
+
+  <section class="pane p-seats" aria-label="Seats">
+    <header class="duo" data-p="duo"></header>
+    <p class="sub" data-p="ssub"></p>
+    <div class="seg views" data-p="views"></div>
+    <div class="area">
+      <div class="stack" data-p="stack"></div>
+      <div class="wall" data-p="wall"></div>
+      <div class="pad">
+        <div class="glass"><img alt="" hidden><p></p><u></u></div>
+        <div class="mouse"><button data-button="l">Links</button><button data-button="m" aria-label="Mausrad drücken">Rad</button><button data-button="r">Rechts</button></div>
+        <div class="keyrow"></div>
+        <form class="type"><input type="text" aria-label="Auf dem Seat tippen" placeholder="Auf dem Seat tippen" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter"><button aria-label="Eingabetaste"></button></form>
+      </div>
+    </div>
+    <div class="to" data-p="to"></div>
+    <div class="acts" data-p="acts"></div>
+  </section>
+
+  <section class="pane p-geraete" aria-label="Geräte" data-p="geraete"></section>
+  <section class="pane p-system" aria-label="System" data-p="system"></section>
+
+  <nav class="tabs" aria-label="Bereiche" data-p="tabs"></nav>
+  <div class="strip" data-p="strip"></div>
+  <div class="toast" role="status"></div>
+</main>
+<dialog class="sheet" data-p="sheet" tabindex="-1"></dialog>
+<dialog class="big"><img alt="Livebild"></dialog>
+<noscript>Das Board braucht JavaScript.</noscript>
+</body>
+</html>
