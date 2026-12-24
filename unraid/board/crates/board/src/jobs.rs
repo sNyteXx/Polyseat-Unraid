@@ -15,7 +15,7 @@ use crate::config::{Device, Open};
 use crate::devices::Goal;
 use crate::games::{self, Game, Shelf};
 use crate::play::{self, State, Tail, start_mark, stop_mark};
-use crate::seats::{AppView, SUNSHINE, SeatView};
+use crate::seats::{AppView, DESKTOPS, SUNSHINE, SeatView};
 use crate::util::{self, lock, read};
 use crate::watch;
 use crate::words::{self, DIRTY};
@@ -805,12 +805,9 @@ pub struct Go {
     pub force: bool,
 }
 
-/// Entries that are no game and hold nothing worth asking about.
-const DESKTOPS: [&str; 2] = ["Desktop", "Steam Big Picture"];
-
 /// The game of this entry runs already, whatever entry it was started from: only its picture has to move.
 fn runs(v: &SeatView, w: &Game) -> bool {
-    v.app.is_some() && v.game.as_ref().is_some_and(|g| g.g == Some(w.id))
+    v.game.as_ref().is_some_and(|g| g.g == Some(w.id))
 }
 
 /// Sunshine still has the entry open, but its game is over. Opened once more it would show a desktop and start nothing.
@@ -832,7 +829,10 @@ fn at_stake(v: &SeatView, shelf: &Shelf) -> Option<String> {
 
 pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     let d = app.device(&g.device).ok_or("Dieses Gerät gibt es nicht")?;
-    let v = app.seats.view(&g.seat).ok_or("Diesen Seat gibt es nicht")?;
+    let v = app
+        .seats
+        .opened(&g.seat)
+        .ok_or("Diesen Seat gibt es nicht")?;
     let shelf = app
         .seats
         .shelf(&g.seat)
@@ -928,7 +928,7 @@ fn to_screen(
     watch::seats(app);
     let v = app
         .seats
-        .view(name)
+        .opened(name)
         .ok_or("Diesen Seat gibt es nicht mehr")?;
     let shelf = app
         .seats

@@ -21,6 +21,9 @@ use crate::words;
 /// Where Moonlight asks a seat what it has.
 pub const SUNSHINE: u16 = 47989;
 
+/// Entries that are no game and hold nothing worth asking about.
+pub const DESKTOPS: [&str; 2] = ["Desktop", "Steam Big Picture"];
+
 /// What Polyseat's own hook in the seat wrote down when Sunshine started the entry that runs.
 const SESSION: &str = "/home/player/.local/share/polyseat/session.json";
 
@@ -40,7 +43,7 @@ pub struct SeatView {
     pub auto: bool,
     /// Software in it that has a newer version.
     pub updates: i64,
-    /// The entry Sunshine has open, whether somebody watches or not.
+    /// The entry Sunshine started, for as long as Polyseat's note about it is there. See `opened`.
     pub app: Option<AppView>,
     pub stream: Option<StreamView>,
     pub out: Option<OutView>,
@@ -57,7 +60,7 @@ pub struct SeatView {
 pub struct AppView {
     pub n: String,
     pub id: Option<u32>,
-    /// 0: opened before the board looked.
+    /// 0: not known.
     pub since: i64,
     pub w: u32,
     pub h: u32,
@@ -183,6 +186,23 @@ impl Seats {
         util::lock(&self.all).get(name).map(|s| s.view.clone())
     }
 
+    /// The same with the entry Sunshine has open, for whoever is about to send the seat to a screen. While somebody streams
+    /// Polyseat's note tells. A minute after they left without quitting the note is gone, but Sunshine keeps the entry, and
+    /// Moonlight starts no other one before that is closed. Sunshine itself is asked only here and only then. To polyseatd
+    /// every connection to this port is somebody who watches, and it starts anew with the time after which it switches a
+    /// seat off. Sunshine also collects its children that ended, which must not cross the commands it runs for a stream.
+    pub fn opened(&self, name: &str) -> Option<SeatView> {
+        let (mut v, shelf, near) = {
+            let all = util::lock(&self.all);
+            let s = all.get(name)?;
+            (s.view.clone(), s.shelf.clone(), s.near)
+        };
+        if v.ready && v.stream.is_none() && v.app.is_none() {
+            v.app = near.and_then(open).map(|id| listed(&shelf, id));
+        }
+        Some(v)
+    }
+
     pub fn shelf(&self, name: &str) -> Option<Arc<Shelf>> {
         util::lock(&self.all).get(name).map(|s| s.shelf.clone())
     }
@@ -297,7 +317,7 @@ impl Seats {
                 }
             }
             if api.is_some() && slot.view.state == "running" {
-                match self.inside(&mut slot, devices, was.app.as_ref()) {
+                match self.inside(&mut slot, devices, was.game.as_ref()) {
                     Ok(wish) => {
                         slot.trouble.clear();
                         wishes.extend(wish);
@@ -323,7 +343,7 @@ impl Seats {
         &self,
         slot: &mut Slot,
         devices: &[Device],
-        was: Option<&AppView>,
+        was: Option<&GameView>,
     ) -> io::Result<Option<Wish>> {
         let group = host::seat_group(&self.paths, &slot.view.n);
         slot.view.mem = host::group_memory(&group).map(|b| tenth(b as f64 / GB));
@@ -338,10 +358,16 @@ impl Seats {
         };
         slot.run = Some(run.clone());
         let session = session(&run);
-        let near = slot.near.filter(|_| slot.view.ready);
         let v = &mut slot.view;
-        let note = session.as_ref().map(|s| &s.view);
-        v.app = entry(&slot.shelf, note, || near.and_then(open), was);
+        v.app = session.as_ref().map(|s| AppView {
+            id: slot
+                .shelf
+                .games
+                .iter()
+                .find(|g| g.n == s.view.n)
+                .map(|g| g.id),
+            ..s.view.clone()
+        });
         let mut wish = None;
         if let Some(peer) = run.stream()? {
             let dev = self.device(devices, peer, session.as_ref());
@@ -399,13 +425,8 @@ impl Seats {
                 steam: matches!(g.kind, seatio::Kind::Steam { appid } if appid < 1 << 31),
             }
         });
-        // What Sunshine started is what runs: its entry has the name and the cover the owner gave it.
-        if let (Some(game), Some(app)) = (&mut v.game, &v.app)
-            && game.g.is_none()
-            && app.since - 15 <= game.since
-            && !["Desktop", "Steam Big Picture"].contains(&app.n.as_str())
-        {
-            (game.g, game.n) = (app.id, app.n.clone());
+        if let Some(game) = v.game.as_mut().filter(|g| g.g.is_none()) {
+            called(game, v.app.as_ref(), was);
         }
         Ok(wish)
     }
@@ -467,7 +488,22 @@ struct Session {
     peer: Option<IpAddr>,
 }
 
-/// The entry Sunshine has open, asked for the way every Moonlight does.
+/// A game that fits no entry by itself is the one Sunshine started, and has the name and the cover the owner gave that
+/// entry. It keeps them when the note about the entry is gone, or was written anew for somebody who came back.
+fn called(game: &mut GameView, app: Option<&AppView>, was: Option<&GameView>) {
+    let app = app
+        .filter(|a| a.since - 15 <= game.since && !DESKTOPS.contains(&a.n.as_str()))
+        .map(|a| (a.id, a.n.clone()));
+    let before = || {
+        was.filter(|w| w.since == game.since)
+            .map(|w| (w.g, w.n.clone()))
+    };
+    if let Some(name) = app.or_else(before) {
+        (game.g, game.n) = name;
+    }
+}
+
+/// The number of the entry Sunshine has open, asked for the way every Moonlight does.
 fn open(ip: IpAddr) -> Option<u32> {
     let r = httpc::send(
         &httpc::Target::Tcp {
@@ -493,36 +529,14 @@ fn current(info: &str) -> Option<u32> {
     (id != 0).then_some(id)
 }
 
-/// What is open, for whom and how large, stands in Polyseat's note while somebody streams. A minute after they left without
-/// quitting the note is gone, but Sunshine keeps the entry, and Moonlight starts no other one before that is closed. Only
-/// then Sunshine is asked: every question also makes it collect its children that ended, which must not cross the commands
-/// it runs itself while a stream starts or ends.
-fn entry(
-    shelf: &Shelf,
-    note: Option<&AppView>,
-    ask: impl FnOnce() -> Option<u32>,
-    was: Option<&AppView>,
-) -> Option<AppView> {
-    let mut games = shelf.games.iter();
-    let mut v = if let Some(n) = note {
-        AppView {
-            id: games.find(|g| g.n == n.n).map(|g| g.id),
-            ..n.clone()
-        }
-    } else {
-        let id = ask()?;
-        let name = games.find(|g| g.id == id).map(|g| g.n.clone());
-        AppView {
-            n: name.unwrap_or_else(|| "Ein alter Eintrag".into()),
-            id: Some(id),
-            ..AppView::default()
-        }
-    };
-    // A picture that comes back writes the note anew.
-    if let Some(w) = was.filter(|w| w.id == v.id && w.since > 0) {
-        v.since = w.since;
+/// What is known about an entry by its number.
+fn listed(shelf: &Shelf, id: u32) -> AppView {
+    let game = shelf.games.iter().find(|g| g.id == id);
+    AppView {
+        n: game.map_or_else(|| "Ein alter Eintrag".into(), |g| g.n.clone()),
+        id: Some(id),
+        ..AppView::default()
     }
-    Some(v)
 }
 
 fn session(seat: &seatio::Seat) -> Option<Session> {
@@ -761,46 +775,44 @@ mod tests {
             games: vec![Game::plain(1, "Desktop"), Game::plain(7, "GTA VI")],
             ..Shelf::default()
         };
-        let note = |n: &str, since| AppView {
+        for (id, name) in [(7, "GTA VI"), (9, "Ein alter Eintrag")] {
+            let v = listed(&shelf, id);
+            assert_eq!((v.n.as_str(), v.id, v.since), (name, Some(id), 0));
+        }
+    }
+
+    #[test]
+    fn what_a_game_is_called() {
+        let game = |n: &str, g, since| GameView {
             n: n.into(),
+            g,
             since,
-            w: 3840,
+            steam: false,
+        };
+        let app = |n: &str, since| AppView {
+            n: n.into(),
+            id: Some(7),
+            since,
             ..AppView::default()
         };
-        let short = |v: Option<AppView>| v.map(|v| (v.n, v.id, v.since, v.w));
-        // While somebody streams, nobody asks.
-        let ask =
-            |n: &AppView, was: Option<&AppView>| entry(&shelf, Some(n), || panic!("asked"), was);
-        let gta = ask(&note("GTA VI", 500), None);
-        assert_eq!(
-            short(gta.clone()),
-            Some(("GTA VI".into(), Some(7), 500, 3840))
-        );
-        // They left without quitting, and it was closed.
-        let left = |id: Option<u32>, was: Option<&AppView>| entry(&shelf, None, || id, was);
-        assert_eq!(
-            short(left(Some(7), gta.as_ref())),
-            Some(("GTA VI".into(), Some(7), 500, 0))
-        );
-        assert_eq!(left(None, gta.as_ref()), None);
-        // Back again: open since the first time. Another one: since now.
-        assert_eq!(
-            ask(&note("GTA VI", 900), gta.as_ref()).map(|v| v.since),
-            Some(500)
-        );
-        assert_eq!(
-            ask(&note("Desktop", 900), gta.as_ref()).map(|v| v.since),
-            Some(900)
-        );
-        // Open since before the board looked, and one that is no longer in the list.
-        assert_eq!(
-            short(left(Some(7), None)),
-            Some(("GTA VI".into(), Some(7), 0, 0))
-        );
-        assert_eq!(
-            short(left(Some(9), None)),
-            Some(("Ein alter Eintrag".into(), Some(9), 0, 0))
-        );
+        let named = |app: Option<&AppView>, was: Option<&GameView>| {
+            let mut g = game("astrohybrid.bin", None, 1000);
+            called(&mut g, app, was);
+            (g.n, g.g)
+        };
+        let raw = || ("astrohybrid.bin".to_owned(), None);
+        let good = || ("Astro Bot".to_owned(), Some(7));
+        assert_eq!(named(None, None), raw());
+        assert_eq!(named(Some(&app("Astro Bot", 990)), None), good());
+        // The entry was opened long after the game had started, or it is a desktop from which anything can be started.
+        assert_eq!(named(Some(&app("Astro Bot", 1016)), None), raw());
+        assert_eq!(named(Some(&app("Desktop", 990)), None), raw());
+        // The note is gone, or somebody came back to the same game, by whatever entry.
+        let was = game("Astro Bot", Some(7), 1000);
+        assert_eq!(named(None, Some(&was)), good());
+        assert_eq!(named(Some(&app("Desktop", 2000)), Some(&was)), good());
+        // Another one that started since.
+        assert_eq!(named(None, Some(&game("Astro Bot", Some(7), 400))), raw());
     }
 
     #[test]
