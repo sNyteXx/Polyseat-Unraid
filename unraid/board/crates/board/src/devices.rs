@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{Device, Home, Open};
@@ -26,6 +26,14 @@ pub struct Goal {
     pub host: String,
     pub app: u32,
     pub name: String,
+}
+
+/// What came of an order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Told {
+    Done,
+    /// Its screen is locked: the picture comes when somebody unlocks it.
+    Locked,
 }
 
 /// What a test of a device showed.
@@ -85,8 +93,8 @@ impl Devices {
     }
 
     /// Opens the stream there. Returns when the device has been told, not when the picture is there.
-    pub fn open(&self, d: &Device, home: &Home, goal: &Goal) -> Result<(), String> {
-        match &d.open {
+    pub fn open(&self, d: &Device, home: &Home, goal: &Goal) -> Result<Told, String> {
+        let done = match &d.open {
             Open::Hand => Ok(()),
             Open::Adb { addr, package } => {
                 let stream = adb::Stream {
@@ -98,9 +106,7 @@ impl Devices {
                 let mut a = self.adb(addr, Duration::from_secs(40))?;
                 adb::open_moonlight(&mut a, &stream).map_err(|e| reason(&e))
             }
-            // By address, not by id: it was read a moment ago, and Moonlight goes straight there instead of waiting
-            // until it has found the seat by itself.
-            Open::Helper => self.helpers.ask(&d.id, "open", &goal.host, &goal.name),
+            Open::Helper => return self.helpers.ask(&d.id, Order::open(goal)),
             Open::Home { service, package } => {
                 // NAME:VALUE:TYPE. Without a type a number becomes an integer, and Moonlight reads its extras as text.
                 let extras = format!(
@@ -120,7 +126,8 @@ impl Devices {
                     }),
                 )
             }
-        }
+        };
+        done.map(|()| Told::Done)
     }
 
     /// Ends the picture there and leaves the game running.
@@ -131,7 +138,7 @@ impl Devices {
                 let mut a = self.adb(addr, Duration::from_secs(10))?;
                 adb::leave_moonlight(&mut a, package).map_err(|e| reason(&e))
             }
-            Open::Helper => self.helpers.ask(&d.id, "leave", "", ""),
+            Open::Helper => self.helpers.ask(&d.id, Order::leave()).map(drop),
             // Moonlight ends its stream when something else comes to the front.
             Open::Home { service, .. } => notify(
                 home,
@@ -156,7 +163,9 @@ impl Devices {
                 let mut a = self.adb(addr, Duration::from_secs(60))?;
                 met(&adb::describe(&mut a).map_err(|e| reason(&e))?, seats)
             }
-            Open::Helper if self.helpers.online(&d.id) => say("Der Helfer meldet sich"),
+            Open::Helper if self.helpers.online(&d.id) => {
+                say(&self.helpers.about(&d.id).verdict()?)
+            }
             Open::Helper => Err("Der Helfer hat sich noch nicht gemeldet".into()),
             Open::Home { service, .. } => {
                 if home_services(home)?.contains(service) {
@@ -176,6 +185,11 @@ impl Devices {
             Open::Helper => self.helpers.online(&d.id),
             Open::Home { .. } => !home.token.is_empty(),
         }
+    }
+
+    /// Whether an order gets there now. Only a helper can be away: it comes to the board, not the other way round.
+    pub fn there(&self, d: &Device) -> bool {
+        d.open != Open::Helper || self.helpers.online(&d.id)
     }
 }
 
@@ -232,10 +246,10 @@ const PAIR: &str =
 
 /// What a Moonlight is called on the screen of its device.
 fn title(package: &str) -> &str {
-    match package {
-        MOONLIGHT => "Moonlight",
-        "com.limelight.noir" => "Artemis",
-        other => other,
+    match package.split_whitespace().next() {
+        Some(MOONLIGHT) => "Moonlight",
+        Some("com.limelight.noir") => "Artemis",
+        _ => package,
     }
 }
 
@@ -397,9 +411,9 @@ pub fn service_ok(name: &str) -> bool {
     })
 }
 
-// ----------------------------------------------------------- Windows helper
+// ------------------------------------------------- helpers on Windows and Android
 
-/// Work for the helpers. A helper asks and waits, so the board needs no way to reach a laptop.
+/// Work for the helpers. A helper asks and waits, so the board needs no way to reach a laptop or a tablet.
 #[derive(Default)]
 pub struct Helpers {
     all: Mutex<HashMap<String, Helper>>,
@@ -409,11 +423,82 @@ pub struct Helpers {
 #[derive(Default)]
 struct Helper {
     seen: Option<Instant>,
+    about: About,
     waiting: VecDeque<Order>,
-    done: HashMap<String, Result<(), String>>,
+    done: HashMap<String, Result<Told, String>>,
     next: u64,
 }
 
+/// What a helper says about the device it is on. The one for Windows says nothing.
+#[derive(Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct About {
+    pub model: String,
+    pub system: String,
+    /// Every Moonlight there, "com.limelight 12.1" for instance, and first the one it opens.
+    pub moonlight: Vec<String>,
+    /// What somebody still has to do there: see `todo`.
+    pub missing: Vec<String>,
+}
+
+/// So many things a helper can name of each kind.
+const SAID: usize = 8;
+
+impl About {
+    /// It is somebody else's program, or could be.
+    fn tidy(mut self) -> About {
+        for text in [&mut self.model, &mut self.system] {
+            *text = util::cut(text);
+        }
+        for list in [&mut self.moonlight, &mut self.missing] {
+            list.truncate(SAID);
+            list.iter_mut().for_each(|t| *t = util::cut(t));
+        }
+        self
+    }
+
+    pub fn who(&self) -> String {
+        let parts = [&self.model, &self.system];
+        let there = parts.into_iter().filter(|t| !t.is_empty());
+        there.cloned().collect::<Vec<_>>().join(" mit ")
+    }
+
+    /// What is still to be done on the device, for a person.
+    pub fn todo(&self) -> Vec<String> {
+        let say = |what: &String| match what.as_str() {
+            "moonlight" => "Moonlight installieren und einmal mit dem Seat koppeln".into(),
+            "overlay" => {
+                "»Über anderen Apps einblenden« erlauben, sonst darf er Moonlight nicht öffnen"
+                    .into()
+            }
+            "battery" => {
+                "Akku auf »Nicht eingeschränkt« stellen, sonst schläft er mit dem Gerät ein".into()
+            }
+            "notify" => "Benachrichtigungen erlauben".into(),
+            other => other.to_owned(),
+        };
+        self.missing.iter().map(say).collect()
+    }
+
+    fn verdict(&self) -> Result<String, String> {
+        let who = self.who();
+        if who.is_empty() {
+            return Ok("Der Helfer meldet sich".into());
+        }
+        let todo = self.todo();
+        if !todo.is_empty() {
+            let todo = todo.join("; ");
+            return Err(format!("{who} meldet sich. Zu tun ist dort noch: {todo}"));
+        }
+        let opens = self.moonlight.first().map_or("nichts", |m| title(m));
+        Ok(format!(
+            "{who} meldet sich. Der Helfer dort öffnet {opens}."
+        ))
+    }
+}
+
+/// What a helper is to do. The one on Windows calls Moonlight by the seat's address and the name of the entry, the one on
+/// Android by the numbers that Moonlight has for both.
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Order {
     pub id: String,
@@ -422,21 +507,73 @@ pub struct Order {
     pub host: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub app: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uuid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<u32>,
 }
 
+impl Order {
+    fn open(goal: &Goal) -> Order {
+        Order {
+            cmd: "open",
+            // By address, not by the seat's name: it was read a moment ago, and Moonlight goes straight there instead of
+            // waiting until it has found the seat by itself.
+            host: goal.host.clone(),
+            app: goal.name.clone(),
+            uuid: goal.uuid.clone(),
+            app_id: Some(goal.app),
+            ..Order::leave()
+        }
+    }
+
+    fn leave() -> Order {
+        Order {
+            id: String::new(),
+            cmd: "leave",
+            host: String::new(),
+            app: String::new(),
+            uuid: String::new(),
+            app_id: None,
+        }
+    }
+}
+
+/// How long a helper's question stays open if it does not say, and how long it may.
 const POLL: Duration = Duration::from_secs(25);
+const LONGEST: Duration = Duration::from_secs(900);
+/// Whoever has not asked for so long is not there.
+const AWAY: Duration = Duration::from_secs(40);
 
 impl Helpers {
     pub fn online(&self, id: &str) -> bool {
         util::lock(&self.all)
             .get(id)
             .and_then(|h| h.seen)
-            .is_some_and(|t| t.elapsed() < POLL + Duration::from_secs(15))
+            .is_some_and(|t| t.elapsed() < AWAY)
+    }
+
+    /// Another one is installed there: nothing the old one said holds any more.
+    pub fn forget(&self, id: &str) {
+        if let Some(h) = util::lock(&self.all).get_mut(id) {
+            (h.seen, h.about) = (None, About::default());
+        }
+    }
+
+    pub fn hello(&self, id: &str, about: About) {
+        let mut all = util::lock(&self.all);
+        let h = all.entry(id.to_owned()).or_default();
+        (h.seen, h.about) = (Some(Instant::now()), about.tidy());
+    }
+
+    pub fn about(&self, id: &str) -> About {
+        let all = util::lock(&self.all);
+        all.get(id).map(|h| h.about.clone()).unwrap_or_default()
     }
 
     /// The helper's question: is there work? Waits a while before it says no.
-    pub fn next(&self, id: &str, stop: impl Fn() -> bool) -> Option<Order> {
-        let end = Instant::now() + POLL;
+    pub fn next(&self, id: &str, wait: Option<Duration>, stop: impl Fn() -> bool) -> Option<Order> {
+        let end = Instant::now() + wait.unwrap_or(POLL).min(LONGEST);
         let mut all = util::lock(&self.all);
         loop {
             let h = all.entry(id.to_owned()).or_default();
@@ -456,7 +593,7 @@ impl Helpers {
         }
     }
 
-    pub fn done(&self, id: &str, order: &str, result: Result<(), String>) {
+    pub fn done(&self, id: &str, order: &str, result: Result<Told, String>) {
         if let Some(h) = util::lock(&self.all).get_mut(id) {
             // Nobody waits for a number that was never given out.
             if order.parse::<u64>().is_ok_and(|n| n > 0 && n <= h.next) {
@@ -466,7 +603,7 @@ impl Helpers {
         self.news.notify_all();
     }
 
-    fn ask(&self, id: &str, cmd: &'static str, host: &str, app: &str) -> Result<(), String> {
+    fn ask(&self, id: &str, order: Order) -> Result<Told, String> {
         if !self.online(id) {
             return Err("Der Helfer dort meldet sich nicht. Ist das Gerät an?".into());
         }
@@ -479,9 +616,7 @@ impl Helpers {
         h.waiting.clear();
         h.waiting.push_back(Order {
             id: number.clone(),
-            cmd,
-            host: host.into(),
-            app: app.into(),
+            ..order
         });
         self.news.notify_all();
         loop {
@@ -658,32 +793,97 @@ mod tests {
     #[test]
     fn a_helper_gets_its_work() {
         let h = Arc::new(Helpers::default());
-        assert!(h.ask("surface", "open", "h", "a").is_err(), "nobody there");
+        let goal = Goal {
+            uuid: "U-1".into(),
+            host: "h".into(),
+            app: 7,
+            name: "Steam".into(),
+        };
+        let open = || Order::open(&goal);
+        assert!(h.ask("surface", open()).is_err(), "nobody there");
         let other = h.clone();
         let j = std::thread::spawn(move || {
-            let o = other.next("surface", || false).unwrap();
-            assert_eq!(
-                serde_json::to_string(&o).unwrap(),
-                r#"{"id":"1","cmd":"open","host":"h","app":"Steam"}"#
-            );
-            other.done("surface", "99", Err("fremd".into()));
-            other.done("surface", &o.id, Ok(()));
-            let o = other.next("surface", || false).unwrap();
-            assert_eq!(
-                serde_json::to_string(&o).unwrap(),
-                r#"{"id":"2","cmd":"leave"}"#
-            );
-            other.done("surface", &o.id, Err("Moonlight fehlt".into()));
+            let mut said = vec![
+                Err("Moonlight fehlt".into()),
+                Ok(Told::Locked),
+                Ok(Told::Done),
+            ];
+            for text in [
+                r#"{"id":"1","cmd":"open","host":"h","app":"Steam","uuid":"U-1","app_id":7}"#,
+                r#"{"id":"2","cmd":"open","host":"h","app":"Steam","uuid":"U-1","app_id":7}"#,
+                r#"{"id":"3","cmd":"leave"}"#,
+            ] {
+                let o = other.next("surface", None, || false).unwrap();
+                assert_eq!(serde_json::to_string(&o).unwrap(), text);
+                other.done("surface", "99", Err("fremd".into()));
+                other.done("surface", &o.id, said.pop().unwrap());
+            }
         });
         while !h.online("surface") {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(h.ask("surface", "open", "h", "Steam"), Ok(()));
-        assert_eq!(
-            h.ask("surface", "leave", "", ""),
-            Err("Moonlight fehlt".into())
-        );
+        assert_eq!(h.ask("surface", open()), Ok(Told::Done));
+        assert_eq!(h.ask("surface", open()), Ok(Told::Locked));
+        let no = Err("Moonlight fehlt".into());
+        assert_eq!(h.ask("surface", Order::leave()), no);
         j.join().unwrap();
-        assert!(h.next("surface", || true).is_none());
+        assert!(h.next("surface", None, || true).is_none());
+        let t = Instant::now();
+        let none = h.next("surface", Some(Duration::from_millis(80)), || false);
+        assert!(none.is_none() && t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_helper_says_where_it_is() {
+        let h = Helpers::default();
+        let list = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        let about = |moonlight: &[&str], missing: &[&str]| About {
+            model: "Tab\u{7} S9".into(),
+            system: "Android 16".into(),
+            moonlight: list(moonlight),
+            missing: list(missing),
+        };
+        let verdict = |a: About| {
+            h.hello("tab", a);
+            h.about("tab").verdict()
+        };
+        assert_eq!(h.about("tab").verdict().unwrap(), "Der Helfer meldet sich");
+        assert!(!h.online("tab"));
+        assert_eq!(
+            verdict(about(&["com.limelight"], &[])).unwrap(),
+            "Tab S9 mit Android 16 meldet sich. Der Helfer dort öffnet Moonlight."
+        );
+        assert!(h.online("tab"));
+        assert_eq!(
+            verdict(about(
+                &["com.limelight.noir 20.2", "com.limelight 12.1"],
+                &[]
+            ))
+            .unwrap(),
+            "Tab S9 mit Android 16 meldet sich. Der Helfer dort öffnet Artemis."
+        );
+        let left = verdict(about(&[], &["moonlight", "overlay", "neu"])).unwrap_err();
+        let begin =
+            "Tab S9 mit Android 16 meldet sich. Zu tun ist dort noch: Moonlight installieren";
+        assert!(left.starts_with(begin), "{left}");
+        assert!(
+            left.contains("»Über anderen Apps einblenden« erlauben") && left.ends_with("; neu")
+        );
+        // Without end.
+        let many = vec!["x"; 5000];
+        h.hello(
+            "tab",
+            About {
+                model: "ä".repeat(9000),
+                ..about(&many, &many)
+            },
+        );
+        let a = h.about("tab");
+        assert_eq!(
+            (a.model.chars().count(), a.moonlight.len(), a.missing.len()),
+            (120, SAID, SAID)
+        );
+        h.forget("tab");
+        assert!(!h.online("tab") && h.about("tab") == About::default());
     }
 }

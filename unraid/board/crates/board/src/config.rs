@@ -27,13 +27,20 @@ pub struct Config {
     pub vm_script: String,
 }
 
+impl Config {
+    /// Whether a device that is to have a helper ever got one.
+    pub fn helped(&self, d: &Device) -> bool {
+        d.open == Open::Helper && self.keys.iter().any(|k| k.device == d.id)
+    }
+}
+
 /// Something with a screen and Moonlight on it.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 pub struct Device {
     pub id: String,
     pub name: String,
-    /// tv, laptop, tablet or pc: only the symbol.
+    /// tv, laptop, tablet or pc: the symbol, and which helper the page has for it.
     pub kind: String,
     /// The names it is paired under in the seats' Sunshine.
     pub clients: Vec<String>,
@@ -55,7 +62,7 @@ pub enum Open {
         addr: String,
         package: String,
     },
-    /// The PowerShell helper on a Windows machine, which asks the board for work.
+    /// The helper on a Windows machine or an Android device, which asks the board for work.
     Helper,
     /// The Home Assistant app on an Android device, told by a notification command.
     Home {
@@ -89,7 +96,7 @@ impl Default for Notify {
     }
 }
 
-/// A browser that was connected with a code, or the helper on a Windows PC.
+/// A browser that was connected with a code, or a helper on a PC or a tablet.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Key {

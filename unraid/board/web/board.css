@@ -183,6 +183,12 @@ code { display: block; font: 13px/1.45 ui-monospace, monospace; background: var(
 .gate { position: fixed; inset: 0; z-index: 99; background: var(--bg); display: grid; place-content: center; justify-items: center; gap: 16px; padding: 28px; text-align: center } .gate p { max-width: 36ch; color: var(--dim); text-wrap: balance }
 .gate input { max-width: 290px; height: 62px; text-align: center; font-size: 27px; letter-spacing: .1em; text-transform: uppercase } .gate .pill { min-width: 290px; min-height: 54px; font-size: 18px } .gate .err { color: var(--bad); min-height: 2.7em }
 
+/* The page a tablet gets its helper from. */
+.guest { width: 100%; height: 100dvh; overflow: hidden auto; padding: calc(clamp(24px, 7dvh, 72px) + var(--up)) max(22px, calc(50% - 280px)) calc(32px + var(--down)) } .guest > p { margin-top: 10px; font-size: 17px; color: var(--dim); text-wrap: pretty }
+.guest ol { counter-reset: n; display: grid; gap: 34px; margin-top: 34px } .guest li { position: relative; display: grid; gap: 10px; justify-items: start; padding-left: 52px } .guest li::before { counter-increment: n; content: counter(n); position: absolute; left: 0; top: -2px; width: 34px; height: 34px; border-radius: 50%; background: var(--lift2); display: grid; place-items: center; font-size: 17px }
+.guest h2 { font-size: 21px; font-weight: 500; line-height: 1.25; color: var(--ink) } .guest li p { color: var(--dim); text-wrap: pretty } .guest a { display: grid; place-items: center; min-height: 52px; padding: 0 26px; font-size: 17px; text-decoration: none } .guest [aria-disabled] { opacity: .4 }
+.with { display: flex; flex-wrap: wrap; gap: 10px } .with input { width: 210px; height: 52px; text-align: center; font-size: 22px; letter-spacing: .08em; text-transform: uppercase } .guest li .err { color: var(--bad) } .guest .err:empty { display: none }
+
 /* ---------------------------------------------------------------- unfolded: board on the left, the rest on the right, the hinge stays free */
 @media (min-width: 700px) {
   .p-start { display: flex; inset: var(--up) calc(50% + 14px) var(--down) 0; padding: 18px 0 20px 24px } .p-start .hero, .p-start .games { margin-left: -24px; margin-right: 0 } .p-start .games { padding-left: 24px; padding-right: 4px } .p-start .ro { --pad: 24px } .p-start .tr, .p-start .br { --pad: 6px }

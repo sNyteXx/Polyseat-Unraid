@@ -52,9 +52,9 @@ export function scene(name) {
     hist: { at: now() - 20, gt: [], gl: [], ct: [], cl: [], rf: [] }, play, seats: [seat(1), seat(2)], pair: [], job: null, alerts: [],
     games: Object.fromEntries(Object.entries(GAMES).map(([k, list]) => [k, { games: list.map(n => ({ id: id(n), n, art: n.startsWith('<') ? '' : 'v1' })), clients: k === 'seat1' ? [{ n: 'SHIELDAndroidTV', id: 'c1', on: true }, { n: 'Surface', id: 'c2', on: true }, { n: 'TabS9-Ultra', id: 'c3', on: true }] : [{ n: 'SHIELDAndroidTV', id: 'c4', on: true }] }])),
     devices: [
-      { id: 'shield', n: 'Shield', kind: 'tv', by: 'adb', ready: true, proven: true, clients: ['SHIELDAndroidTV'], seats: ['seat1', 'seat2'], mode: '3840x2160@120Hz', addr: '192.168.0.20:5555', service: '' },
-      { id: 'surface', n: 'Surface', kind: 'laptop', by: 'helper', ready: false, proven: false, clients: ['Surface'], seats: ['seat1'], mode: '', addr: '', service: '' },
-      { id: 'tablet', n: 'Tablet', kind: 'tablet', by: 'hand', ready: false, proven: false, clients: ['TabS9-Ultra'], seats: ['seat1'], mode: '2960x1848@240Hz', addr: '', service: '' },
+      { id: 'shield', n: 'Shield', kind: 'tv', by: 'adb', ready: true, proven: true, clients: ['SHIELDAndroidTV'], seats: ['seat1', 'seat2'], mode: '3840x2160@120Hz', addr: '192.168.0.20:5555', service: '', helper: null },
+      { id: 'surface', n: 'Surface', kind: 'laptop', by: 'helper', ready: false, proven: false, clients: ['Surface'], seats: ['seat1'], mode: '', addr: '', service: '', helper: { n: '', todo: [] } },
+      { id: 'tablet', n: 'Tablet', kind: 'tablet', by: 'hand', ready: false, proven: false, clients: ['TabS9-Ultra'], seats: ['seat1'], mode: '2960x1848@240Hz', addr: '', service: '', helper: null },
     ],
     set: { notify: { pair: true, ram: true, end: true, ready: true, broken: true, ram_gb: 7 }, key: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', home: { url: '', set: false }, keys: [{ id: ME, name: 'Mein Handy', added: now() - 9e6, seen: now() - 30, helper: false, notify: false }, { id: 'c0ffee000002', name: 'Tablet', added: now() - 8e6, seen: now() - 3e5, helper: false, notify: true }, { id: 'c0ffee000003', name: 'Helfer am Surface', added: now() - 7e6, seen: now() - 40, helper: true, notify: false }] },
   };
@@ -74,7 +74,7 @@ export function scene(name) {
     recover() { Object.assign(play, { state: 'recover', reason: 'Sie kam nicht zu Ende, zum Beispiel weil der Server neu startete.' }); s.alerts = [{ k: 'recover', lv: 3, t: 'Die letzte Session endete unsauber', b: '' }]; },
     empty() { s.devices = []; s.seats = [seat(1)]; for (const g of Object.values(s.games)) g.clients = []; s.host.vm = false; }, busy() { play.state = 'busy'; },
     // More devices than there is room for, one of them paired without a name, and a container with a long one.
-    many() { s.devices.push({ id: 'unbenannt', n: 'Unbenannt', kind: 'pc', by: 'hand', ready: false, proven: false, clients: ['roth'], seats: ['seat2'], mode: '', addr: '', service: '' }); s.games.seat2.clients.push({ n: 'roth', id: 'c9', on: true }); s.top[1].n = 'modell-server-gross-q25'; },
+    many() { s.devices.push({ id: 'unbenannt', n: 'Unbenannt', kind: 'pc', by: 'hand', ready: false, proven: false, clients: ['roth'], seats: ['seat2'], mode: '', addr: '', service: '', helper: null }); s.games.seat2.clients.push({ n: 'roth', id: 'c9', on: true }); s.top[1].n = 'modell-server-gross-q25'; },
   })[name]?.();
   return s;
 }
@@ -140,7 +140,7 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
         if (d.do === 'subscribe' || d.do === 'unsubscribe') set(keys.map(k => k.id === ME ? { ...k, notify: d.do === 'subscribe' } : k));
         if (d.do === 'key_save') set(keys.map(k => k.id === d.id ? { ...k, name: d.name } : k));
         if (d.do === 'key_remove') { if (d.id === ME) { st.good = []; st.cut(); } else set(keys.filter(k => k.id !== d.id)); }
-        if (d.do === 'invite') return json(200, { code: `${CODE.slice(0, 4)}-${CODE.slice(4)}`, until: now() + 600, url: `${HOME}/#${CODE}`, short: '192.168.1.10:8443', qr: QR });
+        const at = { invite: '', helper_page: '/tablet' }[d.do]; if (at !== undefined) return json(200, { code: `${CODE.slice(0, 4)}-${CODE.slice(4)}`, until: now() + 600, url: `${HOME}${at || '/'}#${CODE}`, short: `192.168.1.10:8443${at}`, qr: QR });
         if (d.do === 'helper_line') return json(200, { line: `irm '${HOME}/helper/windows.ps1?code=${CODE}' | iex`, until: now() + 600 });
         if (d.do === 'play_extend') { st.state.play.until += d.minutes * 60; st.set({ play: st.state.play }); return json(200, { until: st.state.play.until }); }
         if (d.do === 'sleep') { st.state.play.sleep = d.minutes ? now() + d.minutes * 60 : null; st.set({ play: st.state.play }); return json(200, { sleep: st.state.play.sleep }); }

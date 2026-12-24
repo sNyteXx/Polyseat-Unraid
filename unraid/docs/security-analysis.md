@@ -28,11 +28,13 @@ own from then on.
 - **There is no cookie.** Cookies do not tell ports apart, so every other HTTPS page on this server would get the
   board's. Without one, a browser sends nothing by itself that opens the board, and a page of somebody else in the
   owner's browser can neither send the key nor guess it.
-- **The Windows helper** has a key that is good for the helper's part only: it fetches its orders and reports back.
+- **A helper**, on Windows or on Android, has a key that is good for the helper's part only: it says what it is on,
+  fetches its orders and reports back.
 - **Root on this server** gets in through the Unix socket.
-- **Without a key** the board gives out the app's own files, the answer to a one-time code, and a cover picture to
-  somebody who already knows the first 12 hex digits of its SHA-256, because an `<img>` cannot send a key. A plain HTTP
-  request on the port gets a redirect to the https address and nothing else.
+- **Without a key** the board gives out the app's own files, the helper for Android, which is the same for everybody, the
+  answer to a one-time code, and a cover picture to somebody who already knows the first 12 hex digits of its SHA-256,
+  because an `<img>` cannot send a key. A plain HTTP request on the port gets a redirect to the https address and nothing
+  else.
 
 **What somebody in the same network can try.**
 
@@ -80,8 +82,8 @@ could do the same. The host reads no more for it than the times and lengths of t
   Who is connected can neither read the token nor have it sent to an address of their own: a new address needs the token
   again.
 - polyseatd and Sunshine at their own addresses, polyseatd with its certificate pinned.
-- The Windows helper is a script on the owner's PC. It comes to the board and fetches its two orders, open and leave,
-  through the same port as the phone.
+- The helpers, a script on the owner's PC and an app on the owner's tablet, come to the board and fetch their two orders,
+  open and leave, through the same port as the phone.
 
 **What was decided.**
 
@@ -104,8 +106,8 @@ could do the same. The host reads no more for it than the times and lengths of t
   The answer to a lost phone is to remove it on the Incus page, together with every device there that nobody knows, or
   `board-off`.
 - A root process answers the LAN before anybody has logged in: the TLS handshake, the HTTP parser and the check of the
-  key. It is written in Rust, and the board's own code in that part has no `unsafe` but for one socket option. `ring`,
-  which does the arithmetic of TLS, has parts in C and assembly.
+  key. It is written in Rust, and the board's own code in that part has no `unsafe` but for the options of a socket and
+  one look at whether the other end is still there. `ring`, which does the arithmetic of TLS, has parts in C and assembly.
 - Behind the login the same process reads files, window titles and pictures from inside a seat, which whoever plays there
   can shape. Paths are resolved inside the seat, and what is read is limited in time, size and number. A few dozen
   `unsafe` blocks around system calls are not memory-safe by themselves. There is no second barrier between a fault in

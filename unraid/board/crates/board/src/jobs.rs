@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::app::{App, Note};
 use crate::config::{Device, Open};
-use crate::devices::Goal;
+use crate::devices::{Goal, Told};
 use crate::games::{self, Game, Shelf};
 use crate::play::{self, State, Tail, start_mark, stop_mark};
 use crate::seats::{AppView, DESKTOPS, SUNSHINE, SeatView};
@@ -196,10 +196,10 @@ impl Run {
     }
 
     /// Runs something that cannot be interrupted beside the job, so that the job can still show progress or be cancelled.
-    fn beside(
+    fn beside<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&App) -> Result<(), String> + Send + 'static,
-    ) -> Arc<Mutex<Option<Result<(), String>>>> {
+        f: impl FnOnce(&App) -> Result<T, String> + Send + 'static,
+    ) -> Arc<Mutex<Option<Result<T, String>>>> {
         let out = Arc::new(Mutex::new(None));
         let (app, to) = (self.app.clone(), out.clone());
         if !util::spawn("beside", move || {
@@ -1006,26 +1006,52 @@ fn to_screen(
         name: entry.clone(),
     };
     run.step("open");
-    let by_hand = matches!(d.open, Open::Hand);
-    if by_hand {
-        let text = format!(
-            "Öffne Moonlight am {} und wähle {}, „{entry}“",
-            d.name, v.label
-        );
-        run.step("picture");
-        run.hint(&text);
+    // Whoever does not look at the board is told that it is their turn.
+    let call = |text: &str| {
+        run.hint(text);
         if !app.hub.watched() {
             app.page(Note {
                 k: "job",
                 t: format!("{} ist bereit", v.label),
-                b: text,
+                b: text.into(),
                 u: "start",
                 a: vec![],
                 ttl: 600,
                 urgent: true,
             });
         }
-    } else {
+    };
+    // So long as nobody has set the helper up that a device is to have, somebody has to do its work.
+    let by_hand = match d.open {
+        Open::Hand => true,
+        Open::Helper => !app.store.get(|c| c.helped(d)),
+        _ => false,
+    };
+    let mut limit = 60;
+    // A laptop or a tablet that sleeps comes by as soon as it wakes up. Nothing is lost if somebody opens Moonlight there
+    // before that.
+    let mut there = by_hand || app.devices.there(d);
+    if !there {
+        call(&format!(
+            "{} meldet sich nicht. Mach es an oder weck es auf, dann geht es von selbst weiter.",
+            d.name
+        ));
+        let late = format!("{} hat sich nicht gemeldet", d.name);
+        there = run.wait(900, &late, || match app.seats.watched(name) {
+            Ok(Some(_)) => Some(Ok(false)),
+            Err(e) => Some(Err(e)),
+            Ok(None) => app.devices.there(d).then_some(Ok(true)),
+        })?;
+        run.hint("");
+    }
+    if by_hand {
+        run.step("picture");
+        call(&format!(
+            "Öffne Moonlight am {} und wähle {}, „{entry}“",
+            d.name, v.label
+        ));
+        limit = 900;
+    } else if there {
         if !d.proven {
             run.hint(&format!(
                 "Fragt der Bildschirm am {} etwas, bestätige es dort einmal",
@@ -1036,14 +1062,18 @@ fn to_screen(
         let (device, target) = (d.clone(), goal.clone());
         let done = run.beside(move |app| app.devices.open(&device, &home, &target));
         // Up to 40 s for a yes on the screen, and most of a minute for a TV that takes its time.
-        run.wait(130, "Das Gerät antwortet nicht", || lock(&done).clone())
+        let told = run
+            .wait(130, "Das Gerät antwortet nicht", || lock(&done).clone())
             .map_err(|e| match e.as_str() {
                 OFF => e,
                 _ => format!("{}: {e}", d.name),
             })?;
         run.step("picture");
+        if told == Told::Locked {
+            call(&format!("Entsperr {}, dann kommt das Bild.", d.name));
+            limit = 900;
+        }
     }
-    let limit = if by_hand { 900 } else { 60 };
     let late = format!("Am {} kam kein Bild an", d.name);
     let peer = run.wait(limit, &late, || match app.seats.watched(name) {
         Ok(Some(peer)) => Some(Ok(peer)),

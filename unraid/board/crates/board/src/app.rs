@@ -83,6 +83,16 @@ struct DeviceView {
     mode: String,
     addr: String,
     service: String,
+    /// The helper there, once one was connected.
+    helper: Option<HelperView>,
+}
+
+#[derive(Serialize)]
+struct HelperView {
+    /// What it says it is on. The one for Windows says nothing.
+    n: String,
+    /// What somebody still has to do there.
+    todo: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -231,6 +241,13 @@ impl App {
                     } else {
                         String::new()
                     },
+                    helper: c.helped(d).then(|| {
+                        let about = self.devices.helpers().about(&d.id);
+                        HelperView {
+                            n: about.who(),
+                            todo: about.todo(),
+                        }
+                    }),
                 })
                 .collect()
         });

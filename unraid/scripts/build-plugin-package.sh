@@ -3,7 +3,8 @@
 # Slackware-style .txz. Build host only: refuses on Unraid and never installs anything.
 # usage: build-plugin-package.sh VERSION OUTDIR GATE   (GATE: closed | test-host)
 # Optional environment: POLYSEATD_SHA256 (pin the daemon bundle), POLYSEAT_APPROVAL_MODE=signed|owner (default signed),
-# POLYSEAT_BOARD=DIR/polyseat-board (owner builds: the phone board as build-board.sh wrote it, with its three companions).
+# POLYSEAT_BOARD=DIR/polyseat-board (owner builds: the phone board as build-board.sh wrote it, with its three companions),
+# POLYSEAT_HELPER=FILE.apk (next to POLYSEAT_BOARD: the helper for Android tablets, signed, which the board hands out).
 # Owner approval mode (an Unraid admin's click in the WebUI replaces the signed per-session token) exists only together
 # with GATE canary, and GATE canary is only built here for it: the signed canary package stays build-canary-package.py's.
 set -eu
@@ -54,6 +55,12 @@ if [ -n "$board" ]; then
     '' | *[!0-9A-Za-z.-]*) die 'the phone board has no usable version' ;;
   esac
 fi
+helper=${POLYSEAT_HELPER:-}
+if [ -n "$helper" ]; then
+  [ -n "$board" ] || die 'POLYSEAT_HELPER needs POLYSEAT_BOARD: only the phone board hands the helper out'
+  if [ ! -f "$helper" ] || [ -L "$helper" ]; then die "missing: the helper for Android: $helper"; fi
+  [ "$(head -c 2 -- "$helper")" = PK ] || die 'POLYSEAT_HELPER is not an APK'
+fi
 # The archive is written after changing into the staging directory, so the path must be absolute.
 outdir=$(cd "$outdir" && pwd -P)
 
@@ -92,6 +99,7 @@ fi
 if [ -n "$board" ]; then
   mkdir "$dest/bin"
   cp -- "$board/polyseat-board" "$board/polyseat-board.licenses.txt" "$dest/bin/"
+  [ -z "$helper" ] || cp -- "$helper" "$dest/bin/polyseat-helper.apk"
   for pin in "BOARD_SHA256 $(sha256sum -- "$dest/bin/polyseat-board" | awk '{print $1}')" "BOARD_VERSION $board_version"; do
     name=${pin%% *}
     [ "$(grep -c "^$name=\"\"\$" "$ctl")" -eq 1 ] || die "$name line not found exactly once"

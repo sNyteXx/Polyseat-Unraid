@@ -378,13 +378,15 @@ class PackageWithBoardTests(Temp):
     def sums(self, files=("polyseat-board", "polyseat-board.licenses.txt", "polyseat-board.version")):
         (self.board / "SHA256SUMS").write_text("".join(f"{hashlib.sha256((self.board / f).read_bytes()).hexdigest()}  {f}\n" for f in files))
 
-    def build(self, board="polyseat-board", mode="owner", gate="canary", out="out", **kw):
+    def build(self, board="polyseat-board", mode="owner", gate="canary", out="out", helper=None, **kw):
         out, stage = self.tmp / out, self.tmp / "stage"
         out.mkdir(exist_ok=True)
         stage.mkdir(exist_ok=True)
         env = {"PATH": os.environ["PATH"], "TMPDIR": str(stage), "POLYSEAT_APPROVAL_MODE": mode}
         if board is not None:
             env["POLYSEAT_BOARD"] = str(self.board / board)
+        if helper is not None:
+            env["POLYSEAT_HELPER"] = str(helper)
         res = subprocess.run([str(SCRIPTS / "build-plugin-package.sh"), "2026.12.24", str(out), gate], capture_output=True, text=True, env=env,
                              cwd=self.tmp, check=False, **kw)
         self.assertEqual(list(stage.iterdir()), [], "no staging directory stays")
@@ -406,6 +408,30 @@ class PackageWithBoardTests(Temp):
         self.assertEqual([b.split("   #")[0] for _, b in changed],
                          ['POLYSEAT_RELEASE_GATE="canary"', 'POLYSEAT_APPROVAL_MODE="owner"', f'BOARD_SHA256="{sha}"', 'BOARD_VERSION="0.3.0"'])
         self.assertEqual([a for a, _ in changed[2:]], ['BOARD_SHA256=""', 'BOARD_VERSION=""'])
+
+    def test_the_helper_for_android_lies_next_to_the_program(self):
+        apk = self.tmp / "he lper.apk"
+        apk.write_bytes(b"PK\x03\x04 the app")
+        apk.chmod(0o600)
+        res, package = self.build(helper=apk)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        with tarfile.open(package, "r:xz") as tar:
+            inside = {m.name.rsplit("/", 1)[1]: oct(m.mode) for m in tar.getmembers() if m.name.startswith(f"{self.BASE}/bin/")}
+            self.assertEqual(tar.extractfile(f"{self.BASE}/bin/polyseat-helper.apk").read(), b"PK\x03\x04 the app")
+        self.assertEqual(inside, {"polyseat-board": "0o755", "polyseat-board.licenses.txt": "0o644", "polyseat-helper.apk": "0o644"})
+        # the board looks for this very name
+        self.assertIn('const APK: &str = "polyseat-helper.apk";', (ROOT / "board/crates/board/src/web.rs").read_text())
+
+        page, link = self.tmp / "page.apk", self.tmp / "link.apk"
+        page.write_text("<html>")
+        link.symlink_to(apk)
+        for helper, board, needle in ((page, "polyseat-board", "is not an APK"), (link, "polyseat-board", "missing"),
+                                      (self.tmp / "nowhere.apk", "polyseat-board", "missing"), (apk, None, "needs POLYSEAT_BOARD")):
+            with self.subTest(needle=needle, helper=helper.name):
+                res, package = self.build(helper=helper, board=board, out="other")
+                self.assertEqual(res.returncode, 2, res.stdout)
+                self.assertIn(needle, res.stderr)
+                self.assertFalse(package.exists())
 
     def test_without_the_program_the_package_is_what_it_was(self):
         res, package = self.build(board=None)

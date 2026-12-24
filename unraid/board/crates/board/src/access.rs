@@ -21,6 +21,8 @@ const LENGTH: usize = 8;
 const LIFE: Duration = Duration::from_secs(600);
 /// So many wrong codes, and none is good any more.
 const WRONG: u32 = 10;
+/// The page an Android device gets its helper from.
+pub const TABLET: &str = "/tablet";
 /// Open codes, and connected devices. More than a household needs of either.
 const CODES: usize = 8;
 const KEYS: usize = 24;
@@ -31,7 +33,7 @@ pub enum Who {
     Root,
     /// The app on a connected device, by the id of its key.
     App(String),
-    /// The helper on a Windows PC, and the device it opens Moonlight on.
+    /// The helper on a PC or a tablet, and the device it opens Moonlight on.
     Helper {
         key: String,
         device: String,
@@ -224,8 +226,29 @@ pub fn helper_line(app: &App, base: &str, device: &str) -> Result<Value, String>
     }))
 }
 
-/// Turns a code into a key. Returns its id and the key itself, which nobody can look up later.
-pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<(String, String), String> {
+/// The way to the helper for an Android device: a page that hands it over together with the code.
+pub fn helper_page(app: &App, door: &Sign, device: &str) -> Result<Value, String> {
+    let code = app.access.code(device)?;
+    let url = format!("{}{TABLET}#{code}", door.base);
+    Ok(json!({
+        "code": format!("{}-{}", &code[..4], &code[4..]),
+        "until": util::now() + LIFE.as_secs() as i64,
+        "qr": qr(&url),
+        "url": url,
+        "short": format!("{}{TABLET}", door.short()),
+    }))
+}
+
+/// Somebody new. Nobody can look the key up later.
+pub struct Joined {
+    pub id: String,
+    pub key: String,
+    /// What it is called here, for a helper the device it is on.
+    pub name: String,
+}
+
+/// Turns a code into a key.
+pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<Joined, String> {
     // Held until the new key is there: `disconnect` takes the codes and the keys as one.
     let mut codes = lock(&app.access.codes);
     let Some(device) = codes.redeem(code, helper) else {
@@ -233,21 +256,27 @@ pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<(String, 
     };
     let key = util::b64url(&util::random::<32>().map_err(|e| e.to_string())?);
     let id = util::hex(&util::random::<6>().map_err(|e| e.to_string())?);
-    let name = match (app.device(&device), plain(name)) {
-        (Some(d), _) if helper => format!("Helfer am {}", d.name),
-        (_, n) if n.is_empty() => "Gerät".into(),
-        (_, n) => n,
+    let name = match app.device(&device) {
+        Some(d) if helper => d.name,
+        _ => Some(plain(name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Gerät".into()),
+    };
+    let title = if helper {
+        format!("Helfer am {name}")
+    } else {
+        name.clone()
     };
     let now = util::now();
     app.store.edit(|c| {
-        // A PC has one helper. Installed again, the old key is no longer needed.
+        // A device has one helper. Installed again, the old key is no longer needed.
         c.keys.retain(|k| !helper || k.device != device);
         if c.keys.len() >= KEYS {
             return Err("Es sind schon so viele Geräte verbunden. Trenn erst eins, das du nicht mehr brauchst.".into());
         }
         c.keys.push(Key {
             id: id.clone(),
-            name: name.clone(),
+            name: title.clone(),
             hash: hash(&key),
             added: now,
             seen: now,
@@ -257,9 +286,13 @@ pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<(String, 
         Ok(())
     })?;
     drop(codes);
-    crate::log!("connected: \"{name}\" ({id})");
+    crate::log!("connected: \"{title}\" ({id})");
+    if helper {
+        app.devices.helpers().forget(&device);
+        app.show_devices();
+    }
     app.show_settings();
-    Ok((id, key))
+    Ok(Joined { id, key, name })
 }
 
 /// Takes a device its key, and with it its notifications. What it has open ends by itself. Codes that nobody has used yet

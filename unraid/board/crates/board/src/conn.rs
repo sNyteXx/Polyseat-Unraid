@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,22 @@ impl Conn {
     /// What is read from now on has to come within this time, all of it.
     pub fn limit(&mut self, time: Duration) {
         self.line().deadline = Instant::now() + time;
+    }
+
+    /// Whether nobody waits for the answer any more. A client that has asked says nothing more until it has it, so
+    /// whatever comes is its farewell.
+    pub fn gone(&self) -> bool {
+        let Conn::Net(t) = self else { return false };
+        let Socket::Tcp(s) = &t.sock.socket else {
+            return false;
+        };
+        let mut b = [0u8];
+        // SAFETY: an open socket and one byte that lives across the call.
+        let n = unsafe {
+            let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+            libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, flags)
+        };
+        n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

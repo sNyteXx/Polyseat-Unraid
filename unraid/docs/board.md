@@ -105,6 +105,7 @@ In `board.json` only (stop the board first with `polyseatctl board-stop`, or it 
 |---|---|---|
 | ADB | Android TV, for instance a Shield | network debugging on, the board's key confirmed on its screen, once more if it gets another address |
 | Helper | Windows | one line in PowerShell, which the app shows ([helper/README.md](../board/helper/README.md)) |
+| Helper | an Android tablet | a small app that comes from the board itself: the app shows a code, the tablet scans it ([helper/android/README.md](../board/helper/android/README.md)) |
 | Home Assistant | an Android tablet with the Home Assistant app | address and token under *System*; for the Home Assistant app the Android permission to display over other apps |
 | By hand | anything | nothing: the board prepares everything, says what to tap, and waits |
 
@@ -117,6 +118,12 @@ the list of a Moonlight, but each makes a shortcut for every host it is paired w
 (`dumpsys shortcut`). If none has one for the seat, the board tries the one that is in `board.json` (`package`, set by the
 test) and says that the seat may not be paired there yet. Home Assistant always opens Moonlight, because nothing tells
 the board what is on that tablet: for Artemis write `com.limelight.noir` there by hand.
+
+A helper asks the board for work, so it needs no open port and no address, and it is there again when its device is. A
+laptop or a tablet that sleeps is no error: the job says so on the phone and waits for a quarter of an hour until somebody
+wakes it up, and if Moonlight is opened there by hand meanwhile, that is as good. A tablet whose screen is locked gets the
+order all the same, and the phone says that it has to be unlocked for the picture. For a device that is to have a helper
+and never got one, the board does what it does by hand.
 
 By hand on an Android tablet, a shortcut on the home screen is the short way: hold a game in Moonlight and choose *Create
 shortcut*. One tap on it, as soon as the board says that the seat is ready, opens the seat with that game.
@@ -278,6 +285,7 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `invite` | what `polyseat-board invite` prints |
 | `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
+| `helper_page` | the same for an Android device: what `invite` answers, but for the page `/tablet` and good for a helper only |
 | `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
 
 What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended,
@@ -291,10 +299,19 @@ The remote's messages are arrays: `["m",dx,dy]`, `["b","l|r|m",down]`, `["s",dx,
 `["p"]`. It answers `{"ok":true}`, `{"cannot":"€"}` for what the seat's keyboard has no key for, and `{"keys":false}` once
 if the seat takes no keyboard. Everything held is let go when the phone falls silent.
 
-The Windows helper has a key of another kind, which can only ask `GET /api/helper/next` (up to 25 s) and answer with
-`POST /api/helper/done`. It gets the seat's address, read fresh, and the name of the entry.
-`GET /helper/windows.ps1?code=` is the script with the board's address and that key in it, once per code; with the key
-itself a helper gets it again.
+A helper has a key of another kind, which is good for these three and nothing else:
+
+| Request | |
+|---|---|
+| `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}` |
+| `POST /api/helper/done` | `{"id", "ok": true}`, with `"locked": true` if nobody sees it before the screen is unlocked, or `{"id", "ok": false, "error"}` |
+| `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what somebody has to do there first (`moonlight`, `overlay`, `battery`, `notify`). The sheet of the device shows it. The one for Windows does not say this |
+
+`GET /helper/windows.ps1?code=` is the Windows helper with the board's address and its key in it, once per code; with the
+key itself a helper gets it again. The one for Android is the same file for everybody, `GET /helper/android.apk`, and gets
+its key with `POST /api/helper/join`, body `{"code"}`: `{"key", "name"}`, with the name its device has on the board. The
+page `/tablet` leads through it. It needs no key and knows nothing: the code comes with its address, behind the `#`, which
+no browser sends.
 
 ## Parts
 
@@ -305,8 +322,8 @@ unraid/board/
   crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes
   crates/adb      ADB client over TCP: opens and leaves Moonlight on Android TV
   crates/board    the service: HTTP server, access, values, jobs
-  helper/         what runs elsewhere: the Windows helper (PowerShell), and in the seat what gives Steam's own additions
-                  their entries (Python)
+  helper/         what runs elsewhere: the helpers for Windows (PowerShell) and Android (Java), and in the seat what gives
+                  Steam's own additions their entries (Python)
   web/            the app: plain HTML, CSS and JS, no build step
   tests/          see below
 ```

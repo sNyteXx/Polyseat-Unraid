@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::access::{self, Who};
 use crate::app::App;
 use crate::conn::Conn;
+use crate::devices::{About, Told};
 use crate::http::{self, Bad, Reply, Request};
 use crate::hub::Wake;
 use crate::util::lock;
@@ -83,7 +84,10 @@ pub fn one(app: &Arc<App>, mut c: Conn) {
         ("POST", "/api/join", _) => join(app, &r),
         ("GET", "/api/art", _) => art(app, &r),
         ("GET", "/helper/windows.ps1", _) => helper(app, &r, &who),
-        ("GET", "/api/helper/next", Who::Helper { device, .. }) => next(app, &who, device),
+        ("GET", web::ANDROID, _) => web::android(),
+        ("POST", "/api/helper/join", _) => join_helper(app, &r),
+        ("POST", "/api/helper/hello", Who::Helper { device, .. }) => hello(app, &r, device),
+        ("GET", "/api/helper/next", Who::Helper { device, .. }) => next(app, &r, &c, &who, device),
         ("POST", "/api/helper/done", Who::Helper { device, .. }) => done(app, &r, device),
         // And here it ends for whoever is not connected.
         (_, p, Who::Nobody) if p.starts_with("/api/") => {
@@ -218,7 +222,7 @@ fn join(app: &App, r: &Request) -> Reply {
         return unreadable();
     };
     match access::join(app, &j.code, &j.name, false) {
-        Ok((id, key)) => Reply::json(200, &json!({ "id": id, "key": key })),
+        Ok(new) => Reply::json(200, &json!({ "id": new.id, "key": new.key })),
         Err(e) => Reply::error(403, &e),
     }
 }
@@ -229,7 +233,7 @@ fn helper(app: &App, r: &Request, who: &Who) -> Reply {
     let base = lock(&app.sign).base.clone();
     let key = match (who, r.key()) {
         (Who::Helper { .. }, Some(key)) => Ok(key.to_owned()),
-        _ => access::join(app, &r.param("code").unwrap_or_default(), "", true).map(|(_, key)| key),
+        _ => access::join(app, &r.param("code").unwrap_or_default(), "", true).map(|new| new.key),
     };
     match key {
         Ok(key) => web::helper(&base, &key),
@@ -237,10 +241,38 @@ fn helper(app: &App, r: &Request, who: &Who) -> Reply {
     }
 }
 
-fn next(app: &App, who: &Who, device: &str) -> Reply {
-    // The key is asked for again and again, because this can wait for half a minute.
-    let over = || !app.hub.pause(Duration::ZERO) || !access::still(app, who);
-    match app.devices.helpers().next(device, over) {
+/// The helper on Android carries no key when it is installed. It gets one for the code that the page there gave it.
+fn join_helper(app: &App, r: &Request) -> Reply {
+    #[derive(Deserialize)]
+    struct Join {
+        code: String,
+    }
+    let Ok(j) = serde_json::from_slice::<Join>(&r.body) else {
+        return unreadable();
+    };
+    match access::join(app, &j.code, "", true) {
+        Ok(new) => Reply::json(200, &json!({ "key": new.key, "name": new.name })),
+        Err(e) => Reply::error(403, &e),
+    }
+}
+
+/// It says what it is on, when it starts and when that has changed.
+fn hello(app: &App, r: &Request, device: &str) -> Reply {
+    let Ok(about) = serde_json::from_slice::<About>(&r.body) else {
+        return unreadable();
+    };
+    app.devices.helpers().hello(device, about);
+    app.show_devices();
+    nothing()
+}
+
+fn next(app: &App, r: &Request, c: &Conn, who: &Who, device: &str) -> Reply {
+    // One that is woken for every answer it gets wants to wait for longer.
+    let wait = r.param("wait").and_then(|w| w.parse().ok());
+    // The key is asked for again and again, because this can take a quarter of an hour.
+    let over = || !app.hub.pause(Duration::ZERO) || c.gone() || !access::still(app, who);
+    let helpers = app.devices.helpers();
+    match helpers.next(device, wait.map(Duration::from_secs), over) {
         Some(order) => Reply::json(200, &order),
         None => nothing(),
     }
@@ -251,6 +283,9 @@ fn done(app: &App, r: &Request, device: &str) -> Reply {
     struct Done {
         id: String,
         ok: bool,
+        /// It was told, but nobody sees it before the screen there is unlocked.
+        #[serde(default)]
+        locked: bool,
         #[serde(default)]
         error: String,
     }
@@ -263,7 +298,11 @@ fn done(app: &App, r: &Request, device: &str) -> Reply {
         .filter(|c| !c.is_control())
         .take(200)
         .collect();
-    let result = if d.ok { Ok(()) } else { Err(error) };
+    let result = match (d.ok, d.locked) {
+        (true, true) => Ok(Told::Locked),
+        (true, false) => Ok(Told::Done),
+        _ => Err(error),
+    };
     app.devices.helpers().done(device, &d.id, result);
     nothing()
 }

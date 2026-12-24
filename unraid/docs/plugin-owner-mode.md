@@ -494,6 +494,10 @@ never with `plugin remove`, whose remove method uninstalls the runtime). Check a
 2. `POLYSEAT_BOARD=OUT/polyseat-board`, next to `POLYSEAT_APPROVAL_MODE=owner`, has `build-plugin-package.sh` put it
    into the package and pin its hash and version in the controller. Without it the package has no board: `board-status`
    says `missing`, and the card hides itself unless the board was turned on before.
+   `POLYSEAT_HELPER=FILE.apk` puts the helper for Android tablets next to it
+   ([helper/android/README.md](../board/helper/android/README.md) builds and signs it). Without it the board says that it
+   does not have one. Take the APK that is installed on the tablets, or a newer one with the same key: Android refuses an
+   update that was signed with another.
 3. The last script of the installed `.plg` must call `"$CTL" board-start` after the package is in place, as the one in
    the repo's template does. That is what replaces the running board of the version before. Without the call the old one
    runs on until the next boot; the card says so and offers **Turn on again**.

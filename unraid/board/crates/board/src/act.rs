@@ -16,7 +16,7 @@ use crate::http::Reply;
 use crate::jobs::{self, Go, No};
 use crate::play::State;
 use crate::util::{self, lock};
-use crate::watch;
+use crate::{watch, web};
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
@@ -128,6 +128,10 @@ enum Do {
     },
     /// What to type on a Windows PC to get its helper.
     HelperLine {
+        id: String,
+    },
+    /// Where an Android device gets its helper.
+    HelperPage {
         id: String,
     },
     Settings {
@@ -375,15 +379,15 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
             ok()
         }
         Do::HelperLine { id } => {
-            let d = app.device(&id).ok_or("Dieses Gerät gibt es nicht")?;
-            if d.open != Open::Helper {
-                return Err("Speichere erst, dass dieses Gerät einen Helfer bekommt".into());
-            }
-            let door = open_door(app)?;
-            if !door.trusted {
-                return Err("Windows lädt den Helfer nur von einem Server mit gültigem Zertifikat. Unraid holt eins unter Settings, Management Access.".into());
-            }
+            let door = helper_door(app, &id)?;
             Ok(access::helper_line(app, &door.base, &id)?)
+        }
+        Do::HelperPage { id } => {
+            let door = helper_door(app, &id)?;
+            if !web::has_android() {
+                return Err(web::NO_ANDROID.into());
+            }
+            Ok(access::helper_page(app, &door, &id)?)
         }
         Do::Settings {
             notify,
@@ -444,6 +448,19 @@ fn open_door(app: &App) -> Result<Sign, No> {
     let door = lock(&app.sign).clone();
     if door.base.is_empty() {
         return Err("Das Board ist gerade nicht aus dem Heimnetz erreichbar".into());
+    }
+    Ok(door)
+}
+
+/// The way a helper for this device can take. It has no person who could wave a bad certificate through.
+fn helper_door(app: &App, id: &str) -> Result<Sign, No> {
+    let d = app.device(id).ok_or("Dieses Gerät gibt es nicht")?;
+    if d.open != Open::Helper {
+        return Err("Speichere erst, dass dieses Gerät einen Helfer bekommt".into());
+    }
+    let door = open_door(app)?;
+    if !door.trusted {
+        return Err("Der Helfer kommt nur zu einem Server mit gültigem Zertifikat. Unraid holt eins unter Settings, Management Access.".into());
     }
     Ok(door)
 }

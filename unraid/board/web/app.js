@@ -164,7 +164,8 @@ function news(text) {
   if (S.job?.error && had && !had.error && S.job.id === U.saw) failed(S.job);
   if (data.alerts || data.pair) tidy();
   if (first) { feed(); Chip.settle(1.5); }
-  const one = U.sheet?.k === 'invite' && keys && S.set.keys.find(k => !keys.some(x => x.id === k.id)); if (one) { shut(); buzz([15, 50, 15]); toast(`${one.name} ist verbunden`); }
+  const x = U.sheet, one = (x?.code || x?.line) && keys && S.set.keys.find(k => !keys.some(y => y.id === k.id));
+  if (one) { if (x.k === 'invite') shut(); else x.code = x.line = x.res = ''; buzz([15, 50, 15]); toast(`${one.name} ist verbunden`); }
   paint();
 }
 // While somebody looks, the processor's numbers come every second. Silence means the way is gone, whatever the socket says.
@@ -389,6 +390,8 @@ const NEW = 'Ein neues Gerät';
 const NAMELESS = 'Unbenannt';
 const INPUTS = { keyboard: ['keys', 'Tastatur'], mouse: ['mouse', 'Maus'], controller: ['pad', 'Controller'] };
 const BY = { hand: 'Moonlight öffnest du dort selbst', adb: 'Das Board öffnet Moonlight dort', helper: 'Das Board öffnet Moonlight dort', home: 'Home Assistant öffnet Moonlight dort' };
+/* One line about how Moonlight gets opened there. A helper sleeps with its device, and that is nothing to worry about. */
+const stands = d => d.n === NAMELESS ? 'Tipp es an und gib ihm einen Namen' : d.by === 'hand' || d.ready && !d.helper?.todo.length ? BY[d.by] : d.helper?.todo.length ? 'Dem Helfer dort fehlt noch etwas' : d.helper ? 'Schläft gerade oder ist aus' : 'Einrichtung noch nicht fertig';
 function geraete() {
   const list = S.pair || [], p = list.find(x => x.id === U.pick) || list[0], s = p && seats().find(x => x.n === p.seat);
   const pairing = p ? h`<h1>Koppeln</h1><p class="sub">${p.name} möchte zu ${s?.label || p.seat}. Tipp die PIN ein, die Moonlight dort zeigt.</p>
@@ -397,7 +400,7 @@ function geraete() {
       <div class="keys">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'no', '0', 'x'].map(k => k === 'no' ? h`<button data-act="discard" style="font-size:15px"${U.pairing && h` disabled`}>Ablehnen</button>` : h`<button data-act="key" data-v="${k}"${k === 'x' && h` aria-label="Löschen"`}${U.pairing && h` disabled`}>${k === 'x' ? ic('back', 26) : k}</button>`)}</div>`
     : h`<h1>Geräte</h1><div class="how">${ic('link')}<span>Neues Gerät? Öffne dort <b>Moonlight</b> und wähle einen Seat. Die PIN tippst du dann hier ein.${state() !== 'running' && ' Dafür muss Polyseat laufen.'}</span></div>`;
   const pads = seats().flatMap(x => x.pads.map(p => h`<li><div class="line2">${ic(INPUTS[p.kind][0])}<span><b>${p.n}</b><small>${INPUTS[p.kind][1]}</small></span><div class="dots" aria-label="gehört zu ${x.label}">${dots([x.n])}</div></div></li>`));
-  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${d.n === NAMELESS ? 'Tipp es an und gib ihm einen Namen' : d.by !== 'hand' && !d.ready ? 'Einrichtung noch nicht fertig' : BY[d.by]}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}${pads.length > 0 && h`<h2>Am Server angeschlossen</h2><ul class="list">${pads}</ul>`}`);
+  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${stands(d)}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}${pads.length > 0 && h`<h2>Am Server angeschlossen</h2><ul class="list">${pads}</ul>`}`);
 }
 const dots = mine => seats().map(s => h`<i class="${mine.includes(s.n) && 'yes'}">${num(s)}</i>`);
 async function key(k) {
@@ -455,6 +458,17 @@ function system() {
 }
 
 // ------------------------------------------------------------------ sheets
+/* A code for another device, to scan or to type there. */
+const scan = x => h`<p>Scan das mit der Kamera des anderen Geräts. Oder öffne dort <b>${x.short}</b> im Browser und tipp den Code ein.</p><svg class="qr" shape-rendering="crispEdges" viewBox="-3 -3 ${x.qr.size + 6} ${x.qr.size + 6}" role="img" aria-label="QR-Code mit der Adresse"><path d="${x.qr.path}"/></svg><p class="code">${x.code}</p>`;
+/* The way to a helper, and once there is one, how it is doing. */
+function helperWay(d, x, kind) {
+  const it = d.helper, todo = it?.todo || [], steps = (...list) => h`<ol class="steps">${list.map(t => h`<li><span>${t}</span></li>`)}</ol>`;
+  if (x.code) return h`${scan(x)}<p class="note2">Gilt bis ${clock(x.until)} und nur für den Helfer: eine kleine App, die dort Moonlight öffnet und sonst nichts darf.</p>`;
+  if (it && !x.line) return h`<p class="res${todo.length > 0 && ' bad'}">${todo.length ? 'Dem Helfer fehlt dort noch etwas.' : d.ready ? `Der Helfer meldet sich${it.n && `: ${it.n}`}.` : 'Der Helfer ist eingerichtet, aber das Gerät schläft oder ist aus. Er meldet sich von selbst, sobald es aufwacht.'}</p>${todo.length > 0 && steps(...todo)}<button class="pill quiet" data-act="${kind === 'tablet' ? 'scan' : 'line'}">Neu einrichten</button>`;
+  const first = `Am ${d.n} Moonlight einmal von Hand mit dem Seat koppeln, falls noch nicht geschehen.`;
+  if (kind === 'tablet') return h`${steps(first, `Den Code zeigen und mit dem ${d.n} scannen.`, 'Dort die App laden und verbinden. Sie sagt, was sie noch braucht.')}<button class="pill quiet" data-act="scan">Code zeigen</button>`;
+  return h`${steps(first, `Dieses Board am ${d.n} im Browser öffnen. Wie man ein Gerät verbindet, steht unter System.`, 'Dort an dieser Stelle die Zeile holen und in PowerShell einfügen. Adminrechte braucht es nicht.')}${x.line ? h`<code>${x.line}</code><button class="pill quiet" data-act="copy" data-v="${x.line}">Kopieren</button><p class="note2">Gilt einmal und bis ${clock(x.until)}.</p>` : h`<button class="pill quiet" data-act="line">Zeile holen</button>`}`;
+}
 const SHEETS = {
   ask: x => h`<h1>Wirklich?</h1><p>${x.text}</p><div class="btns"><button class="pill quiet" data-act="answer" data-v="">Nein</button><button class="pill" data-act="answer" data-v="1">${x.yes || 'Ja'}</button></div>`,
   sleep: () => h`<h1>Sleep-Timer</h1><p class="sub">${S.play?.sleep ? `Polyseat beendet sich um ${clock(S.play.sleep)}. Fünf Minuten vorher fragt das Handy, ob du noch wach bist.` : 'Danach beendet sich Polyseat, und die KI bekommt die GPU zurück.'}</p><div class="pair">${[30, 60, 90, 120].map(m => h`<button class="tile" data-act="sleep" data-v="${m}">${ic('moon')}<span>${m < 60 ? `${m} min` : `${de(m / 60, m % 60 ? 1 : 0)} h`}<small>bis ${clock(now() + m * 60)}</small></span></button>`)}</div>${S.play?.sleep && h`<button class="pill quiet" data-act="sleep" data-v="0">Timer ausschalten</button>`}`,
@@ -469,9 +483,9 @@ const SHEETS = {
     const way = (k, i, t, sub) => h`<button data-act="way" data-v="${k}" aria-pressed="${by === k}">${ic(i)}<span>${t}<small>${sub}</small></span></button>`;
     return h`<h1>${d.n}</h1><label>Name<input data-keep class="f-name" maxlength="30" value="${d.n === NAMELESS ? '' : d.n}" placeholder="zum Beispiel Surface"></label>${d.n === NAMELESS && h`<p class="note2">Beim Koppeln hat ihm niemand einen Namen gegeben. Steht es hier schon unter einem anderen, nimm denselben, dann wird eins daraus.</p>`}
       <div class="seg" role="group" aria-label="Art">${[['tv', 'Fernseher'], ['tablet', 'Tablet'], ['laptop', 'Laptop'], ['pc', 'PC']].map(([k, t]) => h`<button data-act="kind" data-v="${k}" aria-pressed="${kind === k}" aria-label="${t}">${ic(k)}</button>`)}</div>
-      <h2>Wer öffnet dort Moonlight?</h2><div class="ways">${way('hand', 'touch', 'Du selbst', 'Das Board startet das Spiel und sagt Bescheid, wenn es losgeht')}${kind === 'tv' || by === 'adb' ? way('adb', 'tv', 'Das Board, über ADB', 'für Shield und Android TV') : ''}${['laptop', 'pc'].includes(kind) || by === 'helper' ? way('helper', kind === 'pc' ? 'pc' : 'laptop', 'Das Board, mit einem Helfer', 'ein kleines Skript auf dem Windows-Gerät') : ''}${kind === 'tablet' || by === 'home' ? way('home', 'home', 'Home Assistant', 'für Android-Tablets mit der App von Home Assistant') : ''}</div>
+      <h2>Wer öffnet dort Moonlight?</h2><div class="ways">${way('hand', 'touch', 'Du selbst', 'Das Board startet das Spiel und sagt Bescheid, wenn es losgeht')}${kind === 'tv' || by === 'adb' ? way('adb', 'tv', 'Das Board, über ADB', 'für Shield und Android TV') : ''}${kind !== 'tv' || by === 'helper' ? way('helper', kind, 'Das Board, mit einem Helfer', kind === 'tablet' ? 'eine kleine App auf dem Android-Tablet' : 'ein kleines Skript auf dem Windows-Gerät') : ''}${kind === 'tablet' || by === 'home' ? way('home', 'home', 'Home Assistant', 'für Android-Tablets mit der App von Home Assistant') : ''}</div>
       ${by === 'adb' && h`<label>Adresse im Heimnetz<input data-keep data-key="addr" class="f-addr" inputmode="decimal" placeholder="192.168.0.20:5555" value="${d.addr}"></label><ol class="steps"><li><span>Moonlight oder Artemis dort einmal von Hand mit dem Seat koppeln, falls noch nicht geschehen. Das Board nimmt die App, die den Seat kennt.</span></li><li><span>Am Fernseher in den Entwickleroptionen »Netzwerk-Debugging« einschalten.</span></li><li><span>Hier speichern und testen. Der Fernseher fragt dann einmal, ob er dem Board vertraut. Setz den Haken bei »Immer zulassen«.</span></li></ol>`}
-      ${by === 'helper' && h`<ol class="steps"><li><span>Am ${d.n} Moonlight einmal von Hand mit dem Seat koppeln, falls noch nicht geschehen.</span></li><li><span>Dieses Board am ${d.n} im Browser öffnen. Wie man ein Gerät verbindet, steht unter System.</span></li><li><span>Dort an dieser Stelle die Zeile holen und in PowerShell einfügen. Adminrechte braucht es nicht.</span></li></ol>${x.line ? h`<code>${x.line}</code><button class="pill quiet" data-act="copy" data-v="${x.line}">Kopieren</button><p class="note2">Gilt einmal und bis ${clock(x.until)}.</p>` : h`<button class="pill quiet" data-act="line">Zeile holen</button>`}`}
+      ${by === 'helper' && helperWay(d, x, kind)}
       ${by === 'home' && (S.set?.home?.set ? h`<label>Gerät in Home Assistant<select data-keep data-key="svc${(x.services || []).length}" class="f-service">${(x.services || (d.service ? [d.service] : [])).map(v => h`<option value="${v}"${v === d.service && h` selected`}>${v.replace(/^notify\.mobile_app_|^mobile_app_/, '')}</option>`)}</select></label><p class="note2">In der App von Home Assistant auf dem Tablet muss »Über anderen Apps einblenden« erlaubt sein, sonst darf sie Moonlight nicht öffnen.</p>` : h`<p class="res">Home Assistant ist noch nicht verbunden.</p><button class="pill quiet" data-act="sheet" data-v="home">Verbinden</button>`)}
       ${x.res && h`<p class="res${x.bad && ' bad'}" role="status">${x.res}</p>`}
       <div class="btns"><button class="pill quiet" data-act="test"${(x.wait || by === 'hand') && h` disabled`}>${x.wait ? 'Einen Moment' : 'Testen'}</button><button class="pill" data-act="savedev"${x.wait && h` disabled`}>Speichern</button></div>
@@ -482,7 +496,7 @@ const SHEETS = {
     const k = (S.set?.keys || []).find(y => y.id === x.id); if (!k) return h`<p>Dieses Gerät ist nicht mehr verbunden.</p>`;
     return h`<h1>${k.name}</h1><p class="sub">${k.id === U.me && 'Das ist dieses Gerät. '}Verbunden seit ${date(k.added)}${k.id !== U.me && `, ${seen(k)}`}.${k.helper && ' Es öffnet nur Moonlight, wenn das Board darum bittet.'}</p>${!k.helper && h`<label>Name<input data-keep class="f-key" maxlength="40" value="${k.name}"></label>`}<div class="btns"><button class="pill quiet" data-act="unkey">Trennen</button>${!k.helper && h`<button class="pill" data-act="savekey">Speichern</button>`}</div>`;
   },
-  invite: x => h`<h1>Gerät verbinden</h1>${x.code ? h`<p>Scan das mit der Kamera des anderen Geräts. Oder öffne dort <b>${x.short}</b> im Browser und tipp den Code ein.</p><svg class="qr" shape-rendering="crispEdges" viewBox="-3 -3 ${x.qr.size + 6} ${x.qr.size + 6}" role="img" aria-label="QR-Code mit der Adresse"><path d="${x.qr.path}"/></svg><p class="code">${x.code}</p><p class="note2">Gilt für ein Gerät und bis ${clock(x.until)}. Es darf danach alles, was du hier auch darfst.</p>` : h`<div class="slide" style="margin:30px auto"></div>`}`,
+  invite: x => h`<h1>Gerät verbinden</h1>${x.code ? h`${scan(x)}<p class="note2">Gilt für ein Gerät und bis ${clock(x.until)}. Es darf danach alles, was du hier auch darfst.</p>` : h`<div class="slide" style="margin:30px auto"></div>`}`,
   home: () => h`<h1>Home Assistant</h1><p class="sub">Damit öffnet das Board Moonlight auf einem Android-Gerät, auf dem die App von Home Assistant läuft.</p><label>Adresse<input data-keep class="f-url" inputmode="url" placeholder="http://192.168.0.10:8123" value="${S.set?.home?.url || ''}"></label><label>Langlebiges Zugriffstoken<input data-keep class="f-token" type="password" autocomplete="off" placeholder="${S.set?.home?.set ? 'gespeichert, leer lassen zum Behalten' : 'im Profil von Home Assistant erstellen'}"></label><div class="btns">${S.set?.home?.set && h`<button class="pill quiet" data-act="homeoff">Trennen</button>`}<button class="pill" data-act="savehome">Speichern</button></div>`,
 };
 /* It opens empty and is filled afterwards: the browser would put the focus into the first field, and the phone its
@@ -527,7 +541,7 @@ const ACTS = {
   shut: async d => { const s = seat(), w = s.windows.find(x => x.id === +d.v); if (w && await ask(`»${named(s, w)}« schließen? ${w.a === 'gamescope' ? 'Das beendet Steam auf diesem Seat, auch ein laufendes Spiel.' : 'Was dort nicht gespeichert ist, geht verloren.'}`, 'Schließen')) said('close_window', { seat: s.n, id: w.id }); },
   pairing: d => { U.pick = d.v; U.pin = ''; tab('geraete'); }, key: d => key(d.v), discard: () => { const p = (S.pair || []).find(x => x.id === U.pick) || S.pair?.[0]; U.pin = ''; if (p) said('pair_discard', { seat: p.seat, id: p.id }, 'Abgelehnt'); },
   sheet: d => open(d.v, { id: d.id }), answer: d => { const x = U.sheet; U.sheet = null; shut(); x?.done?.(!!d.v); },
-  way: d => { U.sheet.by = d.v; U.sheet.res = ''; services(); }, kind: d => { U.sheet.kind = d.v; }, copy: d => copy(d.v),
+  way: d => { U.sheet.by = d.v; U.sheet.res = ''; services(); }, kind: d => { Object.assign(U.sheet, { kind: d.v, code: '', line: '' }); }, copy: d => copy(d.v),
   savedev: () => saveDevice(true), test: async () => {
     const x = U.sheet; if (!await saveDevice(false)) return;
     x.wait = true; x.res = 'Das Board versucht es. Schau auch auf das Gerät, vielleicht fragt es dort nach.'; x.bad = false; paint();
@@ -539,7 +553,7 @@ const ACTS = {
   savehome: async () => { const url = $('.f-url').value.trim(), t = $('.f-token').value.trim(); if (await api('settings', { home_url: url, ...(t && { home_token: t }) })) { shut(); toast('Gespeichert'); } }, homeoff: async () => { if (await api('settings', { home_url: '', home_token: '' })) { shut(); toast('Home Assistant ist getrennt'); } },
   notify: d => { const n = { ...S.set.notify }; n[d.v] = !n[d.v]; S.set.notify = n; api('settings', { notify: n }); }, pushtest: () => said('push_test', {}, 'Ist unterwegs'), phone: () => phone(),
   invite: async () => { open('invite'); const x = U.sheet, r = await api('invite'); if (U.sheet !== x) return; if (r) { Object.assign(x, r); paint(); } else shut(); },
-  line: async () => { const x = U.sheet; if (!await saveDevice(false)) return; const r = await api('helper_line', { id: x.id }); if (r && U.sheet === x) { Object.assign(x, r); paint(); } },
+  line: () => helper('helper_line'), scan: () => helper('helper_page'),
   savekey: async () => { if (await api('key_save', { id: U.sheet.id, name: $('.f-key').value })) { shut(); toast('Gespeichert'); } },
   unkey: async () => { const id = U.sheet.id, k = S.set.keys.find(x => x.id === id); if (k && await ask(`${id === U.me ? 'Dieses Gerät' : k.name} trennen? Danach braucht es einen neuen Code.`, 'Trennen')) said('key_remove', { id }, `${k.name} ist getrennt`); },
   awake: () => { keep.awake = !keep.awake; save(); awake(); }, install: async () => { const e = U.install; U.install = null; await e.prompt(); },
@@ -553,6 +567,9 @@ async function saveDevice(close) {
   const r = await api('device_save', { id: d.id, name: $('.f-name').value, kind: x.kind ?? d.kind, clients: d.clients, by: x.by ?? d.by, addr: $('.f-addr')?.value.trim() || '', service: $('.f-service')?.value || '' });
   if (r && close) { shut(); toast('Gespeichert'); } return !!r;
 }
+
+/* What lets a helper in. There is only one for a device that is saved as having one. */
+async function helper(what) { const x = U.sheet; if (!await saveDevice(false)) return; const r = await api(what, { id: x.id }); if (r && U.sheet === x) { Object.assign(x, r); paint(); requestAnimationFrame(() => $('.sheet .code, .sheet code')?.scrollIntoView({ block: 'center', behavior: 'smooth' })); } }
 
 /* One device that was paired under two names. The entry that is set up stays, and the other one goes with its names. */
 function unite(twin, d) {

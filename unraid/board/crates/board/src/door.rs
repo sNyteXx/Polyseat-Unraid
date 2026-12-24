@@ -14,6 +14,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
+use crate::access::TABLET;
 use crate::app::App;
 use crate::conn::Conn;
 use crate::host::Paths;
@@ -335,31 +336,47 @@ fn shake(s: TcpStream, config: Arc<ServerConfig>, base: &str) -> Option<Conn> {
     (!t.conn.is_handshaking()).then(|| Conn::Net(Box::new(t)))
 }
 
-/// Somebody typed the address without https. That is all there is to hear without it.
+/// Somebody typed the address without https, that of the app or that of the page for a tablet. That is all there is to
+/// hear without it.
 fn point_to(mut s: TcpStream, base: &str) {
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
     let mut b = [0u8; 4096];
-    let _ = s.read(&mut b);
+    let n = s.read(&mut b).unwrap_or(0);
+    let tablet = b[..n].strip_prefix(b"GET ").is_some_and(|r| {
+        r.strip_prefix(TABLET.as_bytes())
+            .is_some_and(|r| r.starts_with(b" "))
+    });
+    let path = if tablet { TABLET } else { "/" };
     let _ = write!(
         s,
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = s.shutdown(Shutdown::Write);
     let _ = s.read(&mut b);
 }
 
+/// The kernel ends a connection whose other end is silent: what was sent stays unanswered, or a question of its own does.
+/// It asks only where nobody has said anything for a while, and that is a helper that waits for work, on a tablet perhaps
+/// that sleeps.
 fn give_up_after(s: &TcpStream, time: Duration) {
     let ms = libc::c_uint::try_from(time.as_millis()).unwrap_or(0);
-    // SAFETY: an open socket and one c_uint that lives across the call.
-    unsafe {
-        libc::setsockopt(
-            s.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_USER_TIMEOUT,
-            (&raw const ms).cast(),
-            size_of_val(&ms) as libc::socklen_t,
-        );
+    for (level, name, value) in [
+        (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, ms),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 90),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 20),
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+    ] {
+        // SAFETY: an open socket and one c_uint that lives across the call.
+        unsafe {
+            libc::setsockopt(
+                s.as_raw_fd(),
+                level,
+                name,
+                (&raw const value).cast(),
+                size_of::<libc::c_uint>() as libc::socklen_t,
+            );
+        }
     }
 }
 

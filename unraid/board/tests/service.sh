@@ -3,7 +3,7 @@
 # namespace of its own: with a network that leads nowhere, names that exist nowhere else and mounts nobody else sees. Needs
 # cargo, node, curl, openssl, unshare and ip; the page itself is tested too if PLAYWRIGHT and CHROME say where they are.
 #
-#     service.sh [part of a test's name]
+#     service.sh [part of a test's name]...
 set -euo pipefail
 board=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$board/target}

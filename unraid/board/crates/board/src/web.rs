@@ -1,12 +1,14 @@
 //! The app itself. Its files are part of this program, so an update cannot leave an old half behind.
 
 use std::borrow::Cow;
+use std::fs::File;
+use std::io::{self, Read};
 use std::sync::OnceLock;
 
 use crate::http::{Reply, Request};
 use crate::util;
 
-struct File {
+struct Page {
     path: &'static str,
     kind: &'static str,
     body: &'static [u8],
@@ -14,11 +16,11 @@ struct File {
 
 macro_rules! files {
     ($($path:literal $file:literal $kind:literal),* $(,)?) => {
-        &[$(File { path: $path, kind: $kind, body: include_bytes!(concat!("../../../web/", $file)) }),*]
+        &[$(Page { path: $path, kind: $kind, body: include_bytes!(concat!("../../../web/", $file)) }),*]
     };
 }
 
-const FILES: &[File] = files! {
+const FILES: &[Page] = files! {
     "/" "index.html" "text/html; charset=utf-8",
     "/board.css" "board.css" "text/css; charset=utf-8",
     "/app.js" "app.js" "text/javascript; charset=utf-8",
@@ -32,9 +34,17 @@ const FILES: &[File] = files! {
     "/icon-mask.png" "icon-mask.png" "image/png",
     "/badge.png" "badge.png" "image/png",
     "/saira.woff2" "saira.woff2" "font/woff2",
+    "/tablet" "tablet.html" "text/html; charset=utf-8",
+    "/tablet.js" "tablet.js" "text/javascript; charset=utf-8",
 };
 
 const HELPER: &str = include_str!("../../../helper/windows.ps1");
+/// Where an Android device gets its helper, and the file next to this program that has it. It is signed with a key of its
+/// own, which not everybody has who builds this program, so there may be none.
+pub const ANDROID: &str = "/helper/android.apk";
+const APK: &str = "polyseat-helper.apk";
+pub const NO_ANDROID: &str = "Dieses Board bringt den Helfer für Android nicht mit";
+const APK_MOST: u64 = 8 << 20;
 
 /// Another one with every change of the app, whatever the number of this program says.
 pub fn version() -> &'static str {
@@ -75,6 +85,28 @@ pub fn file(r: &Request) -> Option<Reply> {
             .with("ETag", tag)
             .with("Cache-Control", "no-cache"),
     )
+}
+
+fn apk() -> io::Result<File> {
+    File::open(std::env::current_exe()?.with_file_name(APK))
+}
+
+pub fn has_android() -> bool {
+    apk().is_ok()
+}
+
+/// The helper for Android, the same file for everybody: its key is something it asks for itself.
+pub fn android() -> Reply {
+    let mut b = Vec::new();
+    match apk().and_then(|f| f.take(APK_MOST).read_to_end(&mut b)) {
+        Ok(_) => Reply::new(200, "application/vnd.android.package-archive", b)
+            .with(
+                "Content-Disposition",
+                format!("attachment; filename=\"{APK}\""),
+            )
+            .with("Cache-Control", "no-cache"),
+        Err(_) => Reply::error(404, NO_ANDROID),
+    }
 }
 
 /// The Windows helper, with this board's address and its own key in it.
