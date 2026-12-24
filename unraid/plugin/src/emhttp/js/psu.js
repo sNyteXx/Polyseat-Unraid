@@ -49,7 +49,8 @@
   PSU.isolationText = function (status) {
     if (!status || status.release_gate !== 'canary' || status.approval_mode !== 'owner') { return null; }
     return {
-      network: 'polyseatd is reachable on the LAN at :47800 while a session runs (nothing listens otherwise); seats and workload ' +
+      network: 'polyseatd is reachable on the LAN at :47800 while a session runs (nothing listens otherwise); the phone board, if you ' +
+        'turned it on, listens on one port of this server\'s LAN address, encrypted and for connected devices only; seats and workload ' +
         'containers are bridged onto br0; no firewall or routing changes',
       gpu: 'Play uses the NVIDIA RTX. Intel iGPU debug renders and streams on Intel, keeping the RTX available to local AI. The GPU admission guard checks VM ownership.',
       data: 'Seats and Incus: /mnt/cache/polyseat; games: the library dataset (LIBRARY_PATH); workloads: /mnt/cache/polyseat/workloads. ' +
@@ -357,6 +358,118 @@
     return { text: text, cls: cls, pci: d.pci || '-', driver: d.driver || 'none', holds: holds };
   };
 
+  /* ---- moving the end of a play session. The controller is the guard: it only ever moves the end later, and at most to 24 h
+     after the start. Offered where an admin's click may approve a session, and only while one runs. */
+  PSU.extendAllowed = function (status, playResp) {
+    return !!status && status.release_gate !== 'closed' && status.approval_mode === 'owner' &&
+      PSU.playState(playResp) === 'running' && !!playResp.data && typeof playResp.data.expires_at === 'number';
+  };
+
+  /* resp is the reply of action=play_extend: the end as the controller confirmed it, which may be earlier than what was asked for. */
+  PSU.extendDone = function (resp) {
+    if (typeof resp.expires_at !== 'number' || typeof resp.now !== 'number') { return { kind: 'ok', text: 'The session ends later now.' }; }
+    var left = PSU.fmtDuration(resp.expires_at - resp.now);
+    return resp.capped ? { kind: 'warn', text: 'The session ends in ' + left + '. That is 24 h after its start; it cannot run longer.' }
+                       : { kind: 'ok', text: 'The session now ends in ' + left + '.' };
+  };
+
+  /* ---- the Phone board card (docs/board.md). resp is the API reply of action=board: data is null where there is no phone board,
+     and the card hides itself. Mirrors psu_board_view() in lib.php. */
+
+  /* Only https on a plain host with a port becomes a link, with nothing behind it but the code of an invitation, if one is given;
+     anything else from the API is dropped. Mirrors psu_board_url(). */
+  PSU.boardUrl = function (url, code) {
+    var match = typeof url === 'string' ? /^https:\/\/[A-Za-z0-9.-]{1,253}:([1-9][0-9]{3,4})\/(.*)$/.exec(url) : null;
+    var good = !!match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535 && match[2] === (code ? '#' + code : '');
+    return good ? url : '';
+  };
+
+  function capital(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+
+  /* When a device was there last. The board writes that down every ten minutes at most, so anything shorter is "just now". */
+  PSU.fmtSeen = function (seen, now) {
+    var min = typeof seen === 'number' && typeof now === 'number' ? (now - seen) / 60 : NaN;
+    if (isNaN(min)) { return 'unknown'; }
+    if (min < 11) { return 'just now'; }
+    if (min < 60) { return Math.floor(min) + ' min ago'; }
+    if (min < 48 * 60) { return Math.floor(min / 60) + ' h ago'; }
+    return Math.floor(min / 1440) + ' days ago';
+  };
+
+  PSU.boardView = function (resp) {
+    var d = resp && resp.ok ? resp.data : null;
+    var view = { available: !!d, on: !!d && !!d.on, text: 'Status unavailable', cls: 'warn', url: '', version: '-', hint: '', note: '', devices: [] };
+    if (!d) { return view; }
+    function say(text, cls) { view.text = text; view.cls = cls; }
+    view.version = d.version || '-';
+    view.note = d.note ? capital(d.note) + '.' : '';
+    view.devices = (Array.isArray(d.devices) ? d.devices : []).filter(function (x) { return x && /^[0-9a-f]{12}$/.test(x.id); }).map(function (x) {
+      return { id: x.id, name: x.name || 'Device without a name', seen: PSU.fmtSeen(x.seen, resp.now),
+               marks: [x.notify ? 'notifications' : '', x.helper ? 'Windows helper' : ''].filter(Boolean) };
+    });
+    if (d.state === 'missing') {
+      say(d.note ? 'Damaged' : 'Not in this build', 'crit');
+      view.note = view.note || 'This version of the plugin brings no phone board. Turn it off, or install a version that has one.';
+    } else if (d.state === 'off') {
+      say('Off', 'muted');
+      view.hint = 'Shows on your phone what runs here, and starts, extends and stops a session. It is reached in your own network only.';
+    } else if (!d.on && (d.state === 'running' || d.state === 'stopped')) {
+      say('Still running', 'warn'); /* turned off, but its process is there */
+    } else if (d.state === 'stopped') {
+      say('Not running', 'crit');
+    } else if (d.state === 'running') {
+      view.url = PSU.boardUrl(d.url);
+      if (view.url) {
+        say('On', 'ok');
+        view.hint = view.devices.length ? '' : 'No device is connected yet, so nobody can use it.';
+      } else { say('No address', 'warn'); }
+    }
+    return view;
+  };
+
+  /* What the dialog "Connect a device" shows, from the reply of action=board_invite, or null. left is how long the code is valid
+     from now on, in seconds and by the server's clock: the one in this browser may be wrong. */
+  PSU.boardInvitation = function (resp) {
+    var d = resp && resp.ok && resp.data ? resp.data : {}, qr = d.qr || {};
+    var code = typeof d.code === 'string' && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(d.code) ? d.code : '';
+    var url = code && PSU.boardUrl(d.url, code.replace('-', ''));
+    if (!url || !(qr.size >= 21 && qr.size <= 177) || typeof qr.path !== 'string' || !/^[Mhvz0-9 -]+$/.test(qr.path) || !(d.until > 0 && resp.now > 0)) { return null; }
+    return { url: url, address: typeof d.address === 'string' ? d.address : '', code: code, size: qr.size, path: qr.path, left: d.until - resp.now };
+  };
+
+  /* A confirmed Turn on or Turn off keeps the buttons off until a status arrives that was asked for after the controller had
+     finished: a poll in between shows a board that is half on. pending is {key, since, done}, asked the time of the question. */
+  var BOARD_PENDING_TEXT = { on: 'Turning on\u2026', off: 'Turning off\u2026' };
+  var BOARD_PENDING_MAX_MS = 300000; /* longer than the longest answer: a lost one must not lock the buttons for good */
+  PSU.settleBoard = function (pending, asked) {
+    return !pending || (pending.done && asked >= pending.done) || asked - pending.since > BOARD_PENDING_MAX_MS ? null : pending;
+  };
+
+  /* The card's buttons; the controller and lib.php are the guards. Turning the board on is also what repairs it, so that stays on
+     offer as long as anything about a board that is on is not right. The certificate is Unraid's, so it does not count. A device is
+     connected after that: a repair may start the board again, and its codes are gone then. */
+  PSU.boardButtons = function (status, resp, pending) {
+    var d = resp && resp.ok ? resp.data : null, view = PSU.boardView(resp);
+    var may = !!d && !pending && !!status && status.release_gate !== 'closed' && status.approval_mode === 'owner';
+    var fine = view.cls === 'ok' && (!d.note || (d.trusted === false && !!d.version));
+    function button(key, useful, label) {
+      var mine = !!pending && pending.key === key;
+      return { hidden: pending ? !mine : !!d && !useful, disabled: !may || !useful, text: mine ? BOARD_PENDING_TEXT[key] : label };
+    }
+    return { on: button('on', !!d && d.state !== 'missing' && !fine, d && d.on ? 'Turn on again' : 'Turn on'),
+             off: button('off', !!d && (!!d.on || d.state === 'running' || d.state === 'stopped'), 'Turn off'),
+             connect: { hidden: !fine || !!pending, disabled: !may || !fine, text: 'Connect a device' } };
+  };
+
+  /* The controller's last word, without the time stamp and the level of its log line; '' if there is none. */
+  function lastWord(resp) {
+    var line = /^(?:[0-9TZ:.-]+ )?\[[a-z]+\] (.+)$/.exec((resp && resp.detail) || '');
+    return line ? capital(line[1]) : '';
+  }
+
+  /* After Turn on or Turn off. The last word on a board that is on has its address. */
+  PSU.boardDone = function (resp) { return { kind: 'ok', text: lastWord(resp) || 'Done.' }; };
+
   /* --------------------------------------------------------------- DOM utils ---- */
 
   function h(tag, attrs, children) {
@@ -614,6 +727,47 @@
     }
   }
 
+  function paintBoard(scope, resp, buttons, removing, onRemove) {
+    var card = scope.querySelector('[data-bind="board-card"]');
+    if (!card) { return; }
+    var v = PSU.boardView(resp);
+    if (resp && resp.ok) { card.hidden = !v.available; } /* no answer says nothing about whether this build has one */
+    setPill(card.querySelector('[data-bind="board-pill"]'), v);
+    card.querySelector('[data-bind="board-details"]').hidden = !v.on || (!v.url && v.version === '-');
+    var link = card.querySelector('[data-bind="board-url"]');
+    link.textContent = v.url || '-';
+    if (v.url) { link.setAttribute('href', v.url); } else { link.removeAttribute('href'); }
+    setText(card, 'board-version', v.version);
+    setText(card, 'board-hint', v.hint);
+    setText(card, 'board-note', v.note);
+    paintDevices(card, v.devices, removing, onRemove);
+    Object.keys(buttons).forEach(function (k) {
+      var b = card.querySelector('[data-do="board-' + k + '"]');
+      b.hidden = buttons[k].hidden;
+      b.disabled = buttons[k].disabled;
+      b.textContent = buttons[k].text;
+    });
+  }
+
+  /* The connected devices. A name was typed on the device itself: it is somebody else's text, in any language. */
+  function paintDevices(card, devices, removing, onRemove) {
+    var list = card.querySelector('[data-bind="board-device-rows"]'), focused = document.activeElement;
+    card.querySelector('[data-bind="board-devices"]').hidden = !devices.length;
+    setText(card, 'board-device-count', String(devices.length)); /* the list scrolls, so it does not show by itself how long it is */
+    list.textContent = '';
+    devices.forEach(function (d) {
+      var remove = h('button', { type: 'button', id: 'psu-device-' + d.id, class: 'psu-btn danger', text: 'Remove', 'aria-label': 'Remove ' + d.name });
+      remove.disabled = !!removing[d.id];
+      remove.addEventListener('click', function () { onRemove(d); });
+      var marks = d.marks.map(function (mark) { return h('span', { class: 'psu-chip', text: mark }); });
+      list.appendChild(h('li', { class: 'psu-device' }, [
+        h('div', {}, [h('bdi', { text: d.name }), h('div', { class: 'psu-chips psu-muted' }, [h('span', { text: 'Last seen: ' + d.seen })].concat(marks))]),
+        remove
+      ]));
+    });
+    restoreRowFocus(focused);
+  }
+
   function poll(scope, intervalMs) {
     var timer = null;
     function tick() {
@@ -713,7 +867,9 @@
       if (opts.pending) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: true } })); }
       if (opts.onSend) { opts.onSend(); }
       return PSU.post(action, f).then(function (resp) {
-        notify(scope, resp.ok ? 'ok' : 'crit', resp.ok ? (action === 'play_start' ? 'Start angefordert · Fortschritt siehe Play' : label + ' completed.') : PSU.errorText(resp));
+        var said = resp.ok && opts.done ? opts.done(resp) : null; /* an action that has more to say than "completed" */
+        if (said) { notify(scope, said.kind, said.text); }
+        else { notify(scope, resp.ok ? 'ok' : 'crit', resp.ok ? (action === 'play_start' ? 'Start angefordert · Fortschritt siehe Play' : label + ' completed.') : PSU.errorText(resp)); }
         /* a refused or failed request changes no state: nothing to wait for, the button is free again */
         if (opts.pending && !resp.ok) { scope.dispatchEvent(new CustomEvent('psu:pending', { detail: { key: opts.pending, on: false } })); }
         if (opts.onFail && !resp.ok) { opts.onFail(); }
@@ -759,6 +915,9 @@
     var lastIncus = null;
     var pending = {};
     var rowPending = {};
+    var extending = false;
+    var lastBoard = null, boardAsked = 0, boardWaiting = 0, boardPending = null;
+    var removing = {};
 
     var phaseLog = '', phaseBusy = false;
     function showPhase() {
@@ -817,6 +976,123 @@
         applyLocks();
         syncSeats();
       });
+      refreshBoard();
+    }
+
+    /* On its own: the controller asks the board itself, which can take seconds when that is unwell, and the other cards must not
+       wait for it. */
+    function refreshBoard() {
+      var asked = Date.now();
+      boardWaiting++;
+      PSU.api('board').then(function (resp) {
+        boardWaiting--;
+        if (asked < boardAsked) { return; } /* a later question was answered first */
+        var turnedOn = !!boardPending && boardPending.key === 'on' && !!boardPending.done;
+        boardAsked = asked;
+        lastBoard = resp;
+        boardPending = PSU.settleBoard(boardPending, asked);
+        showBoard();
+        if (invite) { watchDevices(); }
+        else if (turnedOn && !boardPending) { offerConnect(); }
+      });
+    }
+
+    function showBoard() {
+      paintBoard(scope, lastBoard, PSU.boardButtons(lastStatus, lastBoard, boardPending), removing, removeDevice);
+    }
+
+    function removeDevice(device) {
+      runAction(scope, 'Remove device', 'board_disconnect', { id: device.id }, '', { alwaysConfirm: true, danger: true,
+        body: device.name + ' loses its access to the phone board. To connect it again, it needs a new code.',
+        onSend: function () { removing[device.id] = true; showBoard(); },
+        onFail: function () { delete removing[device.id]; showBoard(); },
+        done: function () { return { kind: 'ok', text: device.name + ' is no longer connected.' }; } });
+    }
+
+    /* ---- the dialog "Connect a device". It shows one code at a time, and nothing of that stays in the page when it is closed.
+       invite is there while it is open: the devices that were connected before, and when the code on show ends (0 = there is
+       none), as this browser's clock runs on from the answer. */
+    var connect = scope.querySelector('[data-bind="connect"]');
+    var invite = null, inviteTimer = null;
+
+    function part(name) { return connect.querySelector('[data-bind="connect-' + name + '"]'); }
+
+    /* text is what there is to say, again the label of the button for another code ('' = not now), code a checked invitation or null. */
+    function paintConnect(text, again, code) {
+      var side = code ? code.size + 8 : 0; /* with 4 modules of white on each side, or no camera finds it */
+      part('text').textContent = text;
+      part('note').textContent = invite ? PSU.boardView(lastBoard).note : '';
+      part('invitation').hidden = !code;
+      part('qr').setAttribute('viewBox', '-4 -4 ' + side + ' ' + side);
+      part('qr').querySelector('path').setAttribute('d', code ? code.path : '');
+      part('address').textContent = code ? code.address : '';
+      part('code').textContent = code ? code.code : '';
+      part('here').hidden = !code;
+      if (code) { part('here').setAttribute('href', code.url); } else { part('here').removeAttribute('href'); }
+      part('again').hidden = !again;
+      part('again').textContent = again;
+    }
+
+    function startInvite() {
+      invite = { known: PSU.boardView(lastBoard).devices.map(function (d) { return d.id; }), ends: 0 };
+      return invite;
+    }
+
+    function askForCode() {
+      var mine = startInvite();
+      paintConnect('Getting a code\u2026', '', null);
+      PSU.post('board_invite').then(function (resp) {
+        if (invite !== mine) { return; } /* closed in the meantime */
+        var code = PSU.boardInvitation(resp), said = lastWord(resp);
+        if (!code) { paintConnect(said ? said + '.' : PSU.errorText(resp), 'Try again', null); return; }
+        mine.ends = Date.now() + 1000 * code.left;
+        paintConnect('Scan this with the camera of your phone:', '', code);
+        tickConnect();
+      });
+    }
+
+    function tickConnect() {
+      if (!invite || !invite.ends) { return; }
+      var left = Math.round((invite.ends - Date.now()) / 1000);
+      if (left <= 0) {
+        invite.ends = 0;
+        paintConnect('This code is no longer valid.', 'New code', null);
+        return;
+      }
+      part('left').textContent = Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2);
+      if (left % 3 === 0 && !boardWaiting && !document.hidden) { refreshBoard(); } /* the 20 s of the other cards would be a long wait */
+    }
+
+    /* A device that was not there before is the one that just used the code. */
+    function watchDevices() {
+      var view = PSU.boardView(lastBoard), known = invite.known;
+      var fresh = view.devices.filter(function (d) { return known.indexOf(d.id) === -1; })[0];
+      if (fresh) {
+        startInvite();
+        paintConnect(fresh.name + ' is connected. On a phone, choose Add to Home screen in the menu of the browser; the board then opens ' +
+          'like an app.', 'Connect another device', null);
+      } else if (lastBoard.ok && !view.url && invite.ends) {
+        invite.ends = 0;
+        paintConnect('The phone board cannot be reached at the moment.', 'Try again', null);
+      }
+    }
+
+    function openConnect() {
+      connect.showModal();
+      inviteTimer = setInterval(tickConnect, 1000);
+      askForCode();
+    }
+
+    /* After Turn on this is the next step, unless a device is connected already or something else has been opened meanwhile. */
+    function offerConnect() {
+      var view = PSU.boardView(lastBoard);
+      if (view.url && !view.devices.length && !scope.querySelector('dialog[open]')) { openConnect(); }
+    }
+
+    function showExtend() {
+      var allowed = PSU.extendAllowed(lastStatus, lastPlay);
+      each('[data-bind="play-extend"]', function (row) { row.hidden = !allowed; });
+      each('[data-do="play-extend"]', function (b) { b.disabled = !allowed || extending || !!pending.stop; });
     }
 
     function paintTable() {
@@ -864,6 +1140,8 @@
       var locked = !lastStatus || lastStatus.release_gate === 'closed';
       var banner = scope.querySelector('[data-bind="gate-banner"]');
       if (banner) { banner.hidden = !locked; }
+      showExtend();
+      showBoard();
       var state = lastStatus && lastStatus.state;
       /* In an owner build a session is started from the Polyseat card; the service itself is not started on its own. */
       var owner = !!lastStatus && lastStatus.approval_mode === 'owner';
@@ -975,6 +1253,34 @@
           'automatisch startet. Erst danach wird der Host aus den Aufzeichnungen zurückgesetzt (Konsole, SysRq, CPU-Energieprofil, udev) ' +
           'und der saubere Stopp für Incus eingetragen. Schlägt eine Prüfung fehl, bleibt alles unverändert.' });
     });
+    /* No dialog: it takes nothing away, and Stop ends the session at any time. */
+    on('[data-do="play-extend"]', function () {
+      function busy(value) { extending = value; showExtend(); }
+      if (extending) { return; }
+      busy(true); /* at once, not when it is sent: a second click would add the same time again */
+      runAction(scope, 'Extend by ' + this.textContent.replace('+', ''), 'play_extend', { minutes: this.dataset.minutes }, '', {
+        onFail: function () { busy(false); }, done: function (resp) { busy(false); return PSU.extendDone(resp); } });
+    });
+    function switchBoard(key, label, danger, body) {
+      if (boardPending) { return; }
+      runAction(scope, label, 'board_' + key, {}, '', { alwaysConfirm: true, danger: danger, body: body,
+        onSend: function () { boardPending = { key: key, since: Date.now(), done: 0 }; showBoard(); },
+        onFail: function () { boardPending = null; showBoard(); },
+        done: function (resp) { if (boardPending) { boardPending.done = Date.now(); } return PSU.boardDone(resp); } });
+    }
+    on('[data-do="board-on"]', function () {
+      switchBoard('on', 'Turn on the phone board', false, 'Starts the phone board on one port of this server\'s LAN address, encrypted with this ' +
+        'server\'s certificate. It answers in your own network only, and only devices that you connect with a one-time code get in. It starts by ' +
+        'itself with the array until you turn it off.');
+    });
+    on('[data-do="board-off"]', function () {
+      switchBoard('off', 'Turn off the phone board', true, 'No device can reach it until you turn it on again. Its settings and the connected ' +
+        'devices stay, and a running session goes on.');
+    });
+    on('[data-do="board-connect"]', openConnect);
+    on('[data-bind="connect-again"]', askForCode);
+    on('[data-do="connect-close"]', function () { connect.close(); });
+    connect.addEventListener('close', function () { clearInterval(inviteTimer); invite = null; paintConnect('', '', null); });
     on('[data-do="workloads-start"]', function () {
       runAction(scope, 'Start workloads', 'workloads_start', {}, '', { alwaysConfirm: true,
         body: 'Start the permanent workloads daemon. Its containers that are set to autostart start with it; nothing else changes.' });

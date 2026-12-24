@@ -46,6 +46,11 @@ The gap matrix and MVP order after the second Tower canary are in [mvp-roadmap](
 device-access design and read-only guard in [gpu-path](docs/gpu-path.md); seat LAN reachability in
 [streaming-network](docs/streaming-network.md).
 
+An owner build, in which a click in the WebUI starts a play session, is described in
+[plugin-owner-mode](docs/plugin-owner-mode.md) and the permanent Incus for the owner's own containers in
+[workloads](docs/workloads.md). [board](docs/board.md) describes the phone board, an info board and remote
+control for the phone. Its source is in `board/`.
+
 Read [the security and rollback contract](docs/security-rollback-contract.md)
 and [acceptance matrix](docs/acceptance.md) before implementing any mutating
 host operation. The committed controller makes none on a real host.

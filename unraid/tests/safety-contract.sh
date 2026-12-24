@@ -35,7 +35,9 @@ fi
 
 # The controller must refuse every host mutation on a real root while the gate is closed.
 for action in 'activate aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --approve' \
-              'uninstall --approve' start stop restart boot 'rollback --approve' 'recover --approve'; do
+              'uninstall --approve' start stop restart boot 'rollback --approve' 'recover --approve' \
+              'play-extend 30' board-on 'board-on 8443' board-off board-start board-stop \
+              board-invite 'board-disconnect 0123456789ab'; do
   # shellcheck disable=SC2086  # the action string is intentionally word-split
   if env -u POLYSEAT_ROOT bash unraid/plugin/src/emhttp/scripts/polyseatctl $action >/dev/null 2>&1; then
     fail "the controller accepted a mutating action on a real root: $action"

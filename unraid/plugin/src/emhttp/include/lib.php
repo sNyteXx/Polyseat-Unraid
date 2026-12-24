@@ -8,6 +8,8 @@ declare(strict_types=1);
  * allowlist below, and every state-changing request needs a same-origin POST, a CSRF token
  * (fail-closed), an action-specific confirmation where destructive, and the controller's own
  * release gate. No listener is opened; pages are served by Unraid's authenticated emhttp.
+ * One thing has an address of its own, by the owner's switch only: the phone board (docs/board.md), a program that the
+ * controller starts. It listens on one port of this server's LAN address and decides by itself which device gets in.
  */
 
 const PSU_PLUGIN_DIR = '/usr/local/emhttp/plugins/polyseat-unraid';
@@ -130,10 +132,13 @@ function psu_origin_ok(array $server): bool
 /* ------------------------------------------------------- controller calls ---- */
 
 const PSU_READ_COMMANDS = ['status', 'metrics', 'list', 'config-get', 'logs', 'diagnose', 'preflight', 'health', 'verify',
-                           'polyseatd-status', 'play-status', 'workloads-status', 'incus-overview'];
+                           'polyseatd-status', 'play-status', 'workloads-status', 'incus-overview', 'board-status'];
 const PSU_WRITE_COMMANDS = ['start', 'stop', 'restart', 'activate', 'rollback', 'recover', 'config-set', 'config-reset',
                             'play-start', 'play-stop', 'play-recover', 'workloads-start', 'workloads-stop',
-                            'workloads-instance-start', 'workloads-instance-stop'];
+                            'workloads-instance-start', 'workloads-instance-stop',
+                            'play-extend', 'board-on', 'board-off', 'board-invite', 'board-disconnect'];
+/** By how many minutes the play card can move the end of a session. The console may take any number from 1 to 720. */
+const PSU_EXTEND_MINUTES = ['30', '60', '120'];
 
 /** Allowlist for every argument vector the WebUI may ever pass to polyseatctl. */
 function psu_ctl_args_ok(array $args): bool
@@ -157,6 +162,12 @@ function psu_ctl_args_ok(array $args): bool
         case 'play-stop': case 'play-recover': // no --approve and no --wait from the web: the controller writes its own approval
         case 'workloads-start': case 'workloads-stop': // no --boot, --wait or --approve either; workloads-recover is console-only
             return $rest === [];
+        case 'board-status': case 'board-on': case 'board-off': case 'board-invite': // board-on finds a free port by itself; board-on PORT is console-only
+            return $rest === [];
+        case 'board-disconnect':
+            return count($rest) === 1 && preg_match('/^[0-9a-f]{12}$/D', $rest[0]) === 1;
+        case 'play-extend':
+            return count($rest) === 1 && in_array($rest[0], PSU_EXTEND_MINUTES, true);
         case 'play-start':
             return $rest === [] || $rest === ['--intel'];
         case 'workloads-instance-start': case 'workloads-instance-stop': // exactly one container name; the controller checks it against WORKLOADS_INSTANCES
@@ -164,7 +175,7 @@ function psu_ctl_args_ok(array $args): bool
         case 'verify':
             return $rest === [] || (count($rest) === 1 && preg_match('/^[0-9a-f]{64}$/D', $rest[0]) === 1);
         case 'logs':
-            return count($rest) === 2 && in_array($rest[0], ['controller', 'incusd', 'workloads'], true)
+            return count($rest) === 2 && in_array($rest[0], ['controller', 'incusd', 'workloads', 'board'], true)
                 && preg_match('/^[0-9]{1,3}$/D', $rest[1]) === 1 && (int)$rest[1] >= 1 && (int)$rest[1] <= 500;
         case 'activate':
             return count($rest) === 2 && preg_match('/^[0-9a-f]{64}$/D', $rest[0]) === 1 && $rest[1] === '--approve';
@@ -290,6 +301,83 @@ function psu_workloads_view(array $status): array
         'note' => substr(preg_replace('/[^\x20-\x7e]/', '?', is_string($status['note'] ?? null) ? $status['note'] : '') ?? '', 0, 120),
         'updated' => is_int($status['updated'] ?? null) ? $status['updated'] : null,
     ];
+}
+
+/** One line of the controller's text for the page: printable ASCII only, bounded. */
+function psu_board_text($value, int $max): string
+{
+    return is_string($value) ? substr(preg_replace('/[^\x20-\x7e]/', '?', $value) ?? '', 0, $max) : '';
+}
+
+/**
+ * The name somebody gave a device, in any language: without control characters and without the marks that turn the direction
+ * of the text around them, at most 40 characters. It is text and nothing else; the page never makes markup of it.
+ */
+function psu_board_name($value): string
+{
+    $name = is_string($value) ? preg_replace('/[\p{Cc}\x{2028}\x{2029}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u', '', $value) : '';
+    return preg_match('/^.{0,40}/us', $name ?? '', $m) === 1 ? $m[0] : '';
+}
+
+/**
+ * An address of the board that the page may make a link of: https, a host of letters, digits, dots and hyphens, a port, and
+ * nothing behind it but the code of an invitation. Anything else is ''.
+ */
+function psu_board_url($value, string $code = ''): string
+{
+    $good = is_string($value) && preg_match('~^https://[A-Za-z0-9.-]{1,253}:([1-9][0-9]{3,4})/(.*)$~D', $value, $m) === 1
+        && (int)$m[1] >= 1024 && (int)$m[1] <= 65535 && $m[2] === ($code === '' ? '' : '#' . $code);
+    return $good ? $value : '';
+}
+
+/**
+ * What the Phone board card may show of board-status: whether the owner turned it on, whether it runs, its address and whether
+ * browsers trust the certificate there (null = unknown), the version, one sentence about what is wrong, and the connected
+ * devices. Every other field is dropped, and so is a device without a proper ID.
+ */
+function psu_board_view(array $status): array
+{
+    $state = $status['state'] ?? null;
+    $time = fn($value) => is_int($value) && $value >= 0 ? $value : null;
+    $devices = [];
+    foreach (array_slice(is_array($status['devices'] ?? null) ? $status['devices'] : [], 0, 50) as $device) {
+        if (!is_array($device) || !is_string($device['id'] ?? null) || preg_match('/^[0-9a-f]{12}$/D', $device['id']) !== 1) {
+            continue;
+        }
+        $devices[] = ['id' => $device['id'], 'name' => psu_board_name($device['name'] ?? null), 'added' => $time($device['added'] ?? null),
+                      'seen' => $time($device['seen'] ?? null), 'helper' => ($device['helper'] ?? false) === true,
+                      'notify' => ($device['notify'] ?? false) === true];
+    }
+    return [
+        'on' => is_int($status['port'] ?? null),
+        'state' => in_array($state, ['off', 'running', 'stopped', 'missing'], true) ? $state : 'unknown',
+        'url' => psu_board_url($status['url'] ?? null),
+        'trusted' => is_bool($status['trusted'] ?? null) ? $status['trusted'] : null,
+        'version' => psu_board_text($status['version'] ?? null, 40),
+        'note' => psu_board_text($status['note'] ?? null, 300),
+        'devices' => $devices,
+    ];
+}
+
+/**
+ * An invitation for one device, as board-invite prints it: the address with the one-time code behind it, the address and the
+ * code for whoever has to type them, the time it ends, and the QR code as an SVG path. One wrong field, and there is none.
+ */
+function psu_board_invitation(array $data): ?array
+{
+    $code = psu_str($data['code'] ?? null);
+    $url = psu_board_url($data['url'] ?? null, str_replace('-', '', $code));
+    $qr = is_array($data['qr'] ?? null) ? $data['qr'] : [];
+    $size = $qr['size'] ?? null;
+    $path = $qr['path'] ?? null;
+    if (preg_match('/^[A-Z2-9]{4}-[A-Z2-9]{4}$/D', $code) !== 1 || $url === '' || !is_int($data['until'] ?? null)
+        || !is_int($size) || $size < 21 || $size > 177
+        || !is_string($path) || strlen($path) > 20000 || preg_match('/^[Mhvz0-9 -]+$/D', $path) !== 1) {
+        return null;
+    }
+    $short = psu_str($data['short'] ?? null);
+    return ['url' => $url, 'address' => preg_match('/^[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[1-9][0-9]{3,4}$/D', $short) === 1 ? $short : strstr($url, '#', true),
+            'code' => $code, 'until' => $data['until'], 'qr' => ['size' => $size, 'path' => $path]];
 }
 
 /** A non-negative number (int or float) or null; anything else is null. */
@@ -536,6 +624,20 @@ function psu_handle(array $server, array $get, array $post): array
         if ($action === 'gpu') {
             return $reply(200, ['ok' => true, 'data' => psu_gpu_view(), 'now' => time()]);
         }
+        if ($action === 'board') {
+            // Read-only. "data" is null, and the card hides itself, where there is no phone board: the controller refuses (exit 2) in
+            // a signed build, and says "missing" without a reason in an owner build that brought none. If it was turned on before
+            // such an update, the card stays: that is where it can be turned off.
+            $result = psu_run_ctl(['board-status'], 18);
+            $data = psu_json_from($result);
+            if ($data !== null) {
+                $view = psu_board_view($data);
+                $none = $view['state'] === 'missing' && $view['note'] === '' && !$view['on'];
+                return $reply(200, ['ok' => true, 'data' => $none ? null : $view, 'now' => time()]);
+            }
+            return $result['code'] === 2 ? $reply(200, ['ok' => true, 'data' => null, 'now' => time()])
+                                         : $reply(502, ['ok' => false, 'error' => 'unavailable']);
+        }
         if ($action === 'diag') {
             $result = psu_run_ctl(['diagnose'], 30);
             return $reply(200, ['ok' => true, 'data' => $result['out'] . $result['err']]);
@@ -587,6 +689,16 @@ function psu_handle(array $server, array $get, array $post): array
         case 'play_recover':
             $args = ['play-recover'];
             $phrase = psu_confirm_phrase('play_recover');
+            break;
+        case 'play_extend':
+            // Never destructive: the controller only ever moves the end later, and at most to 24 h after the start.
+            $args = ['play-extend', psu_str($post['minutes'] ?? '')];
+            break;
+        case 'board_on': case 'board_off': case 'board_invite':
+            $args = [strtr($action, '_', '-')];
+            break;
+        case 'board_disconnect':
+            $args = ['board-disconnect', psu_str($post['id'] ?? '')];
             break;
         case 'workloads_start':
             $args = ['workloads-start'];
@@ -665,15 +777,36 @@ function psu_handle(array $server, array $get, array $post): array
                             'detail' => 'This build has no workloads daemon: it needs an owner-mode build.']);
     }
 
+    // Both are the owner's own. A signed build has no phone board, and the end of its session is part of the signature.
+    if (in_array($action, ['play_extend', 'board_on', 'board_off', 'board_invite', 'board_disconnect'], true) && ($status['approval_mode'] ?? 'signed') !== 'owner') {
+        return $reply(423, ['ok' => false, 'error' => 'locked',
+                            'detail' => $action === 'play_extend' ? 'This build cannot move the end of a session: its approval is signed.'
+                                                                  : 'This build has no phone board: it needs an owner-mode build.']);
+    }
+
     // play-start verifies and stages hundreds of MB from the flash drive before it returns; play-recover reads the process
-    // table and every instance's backup.yaml first; workloads-start verifies the runtime.
-    $slow = in_array($action, ['service', 'activate', 'rollback', 'recover', 'play_start', 'play_recover', 'workloads_start', 'workload_start', 'workload_stop'], true);
+    // table and every instance's backup.yaml first; workloads-start verifies the runtime; play-extend waits until every part of
+    // the session has taken the new end over, and board-on until the board has opened its address.
+    $slow = in_array($action, ['service', 'activate', 'rollback', 'recover', 'play_start', 'play_recover', 'workloads_start', 'workload_start', 'workload_stop',
+                               'play_extend', 'board_on', 'board_off'], true);
     $result = psu_run_ctl($args, $slow ? 240 : 30);
     if ($result['timeout']) {
         return $reply(504, ['ok' => false, 'error' => 'timeout']);
     }
     if ($result['code'] !== 0) {
         return $reply(409, ['ok' => false, 'error' => 'failed', 'exit' => $result['code'], 'detail' => psu_detail($result['err'])]);
+    }
+    if ($action === 'play_extend') {
+        // The new end is the controller's answer, not what was asked for: it may have been cut to 24 h after the start.
+        $end = psu_json_from($result);
+        return $reply(200, ['ok' => true, 'detail' => '', 'now' => time(), 'capped' => ($end['capped'] ?? false) === true,
+                            'expires_at' => is_int($end['expires_at'] ?? null) ? $end['expires_at'] : null]);
+    }
+    if ($action === 'board_invite') {
+        // Whoever reads this gets in. It is in this answer only, and nothing keeps that.
+        $invitation = psu_board_invitation(psu_json_from($result) ?? []);
+        return $invitation === null ? $reply(502, ['ok' => false, 'error' => 'unavailable'])
+                                    : $reply(200, ['ok' => true, 'data' => $invitation, 'now' => time()]);
     }
     return $reply(200, ['ok' => true, 'detail' => psu_detail($result['err'])]);
 }

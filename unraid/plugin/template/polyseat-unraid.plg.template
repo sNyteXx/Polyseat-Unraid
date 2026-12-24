@@ -84,6 +84,9 @@ CTL=&emhttp;/scripts/polyseatctl
 ln -sfn "$CTL" /usr/local/sbin/polyseatctl
 "$CTL" recover --approve || exit 1
 "$CTL" activate &bundleSHA; --approve || exit 1
+# The phone board, if the owner turned it on: at boot, and in the place of the version before after an update. It writes
+# what went wrong to the controller's log and is no reason to call the installation failed. Builds without one refuse it.
+"$CTL" board-start >/dev/null 2>/dev/null || true
 exit 0
 </INLINE>
 </FILE>

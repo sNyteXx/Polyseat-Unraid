@@ -608,4 +608,184 @@ t('the GPU card reads the bound driver and the hold files, read-only', function 
     exec('rm -rf ' . escapeshellarg($root));
 });
 
+const BOARD_URL = 'https://192-168-1-10.0123456789abcdef0123456789abcdef01234567.myunraid.net:8443/';
+
+t('the phone board view is read-only, reduced to validated fields and hides itself where there is no board', function () {
+    $get = fn() => psu_handle(['REQUEST_METHOD' => 'GET'], ['action' => 'board'], []);
+    $view = function (string $board) use ($get) {
+        stub_reset(['gate' => 'closed', 'board' => $board]);
+        [$code, , $body] = $get();
+        eq($code, 200, $board);
+        $r = json_decode($body, true);
+        ok(is_int($r['now']) && array_key_exists('data', $r));
+        return $r['data'];
+    };
+    eq($view('on'), ['on' => true, 'state' => 'running', 'url' => BOARD_URL, 'trusted' => true, 'version' => '0.1.0', 'note' => '',
+                     'devices' => [['id' => '4f0c9a1be27d', 'name' => 'Pixel', 'added' => 1766570000, 'seen' => 1766580000, 'helper' => false, 'notify' => true]]]);
+    eq($view('off'), ['on' => false, 'state' => 'off', 'url' => '', 'trusted' => null, 'version' => '0.1.0', 'note' => '', 'devices' => []]);
+    eq($view('self-signed'), ['on' => true, 'state' => 'running', 'url' => 'https://192.168.1.10:8443/', 'trusted' => false, 'version' => '0.1.0',
+                              'note' => 'browsers warn about the ?[31mcertificate?[0m', 'devices' => []]);
+    eq($view('closed'), ['on' => true, 'state' => 'running', 'url' => '', 'trusted' => null, 'version' => '0.1.0', 'note' => 'this server has no LAN address yet', 'devices' => []]);
+    eq($view('evil'), ['on' => false, 'state' => 'unknown', 'url' => '', 'trusted' => null, 'version' => '', 'note' => '', 'devices' => []]);
+    // no board in this build: nothing to show. Turned on before such an update, or damaged: that has to be seen.
+    eq($view('absent'), null);
+    eq($view('none'), null, 'a signed build refuses the verb');
+    eq($view('left-on')['on'], true);
+    eq($view('damaged')['note'], 'not the program of this package');
+    stub_reset(['gate' => 'closed', 'board' => 'broken']);
+    [$code, , $body] = $get();
+    eq([$code, json_decode($body, true)['error']], [502, 'unavailable']);
+    eq(stub_calls(), [['board-status']]);
+});
+
+t('only https on a plain host with a port becomes the board\'s address', function () {
+    $url = fn($text) => psu_board_view(['url' => $text])['url'];
+    foreach ([BOARD_URL, 'https://192.168.1.10:1024/', 'https://tower.local:65535/', 'https://Tower:8443/'] as $good) {
+        eq($url($good), $good);
+    }
+    foreach (['http://tower.local:8443/', 'https://tower.local/', 'https://tower.local:8443', 'https://tower.local:8443/x', 'https://tower.local:8443/?x', BOARD_URL . '#K7QF3MXN',
+              'https://tower.local:80/', 'https://tower.local:1023/', 'https://tower.local:65536/', 'https://tower.local:08443/', 'https://user@tower.local:8443/',
+              'https://tower.local:8443@evil.example:8443/', 'https://evil.example/tower.local:8443/', 'https://tower_x:8443/', 'https://[fe80::1]:8443/', 'https://tower local:8443/',
+              'https://:8443/', 'https://' . str_repeat('a', 254) . ':8443/', BOARD_URL . "\n", "\n" . BOARD_URL, 'javascript:alert(1)//tower.local:8443/', '', null, [BOARD_URL], 5] as $bad) {
+        eq($url($bad), '', var_export($bad, true));
+    }
+});
+
+t('a connected device is shown with checked fields only, and at most 50 of them', function () {
+    $devices = fn($list) => psu_board_view(['devices' => $list])['devices'];
+    $good = ['id' => '4f0c9a1be27d', 'name' => 'Pixel', 'added' => 1, 'seen' => 2, 'helper' => true, 'notify' => true];
+    eq($devices([$good + ['key' => 'secret']]), [$good]);
+    foreach ([null, '', '4f0c9a1be27', '4f0c9a1be27d0', '4F0C9A1BE27D', "4f0c9a1be27d\n", '../../../etc', 123456789012, ['4f0c9a1be27d']] as $id) {
+        eq($devices([['id' => $id] + $good]), [], var_export($id, true));
+    }
+    foreach (['x', null, 7, ['x', null, 7, []]] as $odd) { eq($devices($odd), [], var_export($odd, true)); }
+    eq($devices([['id' => '4f0c9a1be27d', 'name' => ['x'], 'added' => '1', 'seen' => -1, 'helper' => 1, 'notify' => 'yes']]),
+       [['id' => '4f0c9a1be27d', 'name' => '', 'added' => null, 'seen' => null, 'helper' => false, 'notify' => false]], 'odd fields are dropped, the device stays');
+    eq(count($devices(array_fill(0, 60, $good))), 50);
+});
+
+t('the name of a device is somebody else\'s text: any language, one line, 40 characters', function () {
+    foreach (['Pixel' => 'Pixel', '<img src=x onerror=alert(1)>' => '<img src=x onerror=alert(1)>', "K\u{fc}che \u{1f4f1} \u{5d8}\u{5dc}" => "K\u{fc}che \u{1f4f1} \u{5d8}\u{5dc}",
+              "a\nb\tc\x1b[31m\x7f\u{85}\u{2028}d" => 'abc[31md', "\u{202e}gpj.exe\u{202c}\u{2066}x\u{2069}" => 'gpj.exex',
+              str_repeat("\u{fc}", 41) => str_repeat("\u{fc}", 40), "not \xff UTF-8" => '', '' => ''] as $name => $shown) {
+        eq(psu_board_name((string)$name), $shown, json_encode($shown));
+    }
+    foreach ([null, 7, ['x'], true] as $odd) { eq(psu_board_name($odd), ''); }
+});
+
+t('the phone board is changed in an owner build only, and nothing but the verb and a checked ID reaches the controller', function () {
+    $mutations = fn() => array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status'));
+    $all = [['action' => 'board_on'], ['action' => 'board_off'], ['action' => 'board_invite'], ['action' => 'board_disconnect', 'id' => '4f0c9a1be27d'],
+            ['action' => 'play_extend', 'minutes' => '30']];
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [$code] = post(['action' => 'board_on', 'port' => '9000', 'confirm' => 'x', 'args' => ['--port=1']]); eq($code, 200);
+    [$code] = post(['action' => 'board_off']); eq($code, 200);
+    [$code] = post(['action' => 'board_invite', 'id' => '4f0c9a1be27d']); eq($code, 200);
+    [$code, $b] = post(['action' => 'board_disconnect', 'id' => '4f0c9a1be27d', 'name' => 'x']); eq([$code, $b['ok']], [200, true]);
+    eq($mutations(), [['board-on'], ['board-off'], ['board-invite'], ['board-disconnect', '4f0c9a1be27d']]);
+    foreach (['', '4f0c9a1be27', '4f0c9a1be27d0', '4F0C9A1BE27D', "4f0c9a1be27d\n", ' 4f0c9a1be27d', '--id', '4f0c9a1be27d;id', ['4f0c9a1be27d']] as $bad) {
+        [$code, $b] = post(['action' => 'board_disconnect', 'id' => $bad]); eq([$code, $b['error']], [400, 'params'], var_export($bad, true));
+    }
+    [$code] = post(['action' => 'board_disconnect']); eq($code, 400);
+    foreach (['board_start', 'board_stop', 'board-on', 'board-off', 'board-start', 'board-invite', 'board-disconnect', 'board_status', 'board'] as $action) {
+        [$code] = post(['action' => $action, 'id' => '4f0c9a1be27d']); eq($code, 400, "POST $action");
+    }
+    foreach (['board_on', 'board_off', 'board_invite', 'board_disconnect', 'board-on', 'board-off', 'board-invite', 'board-disconnect', 'play_extend', 'play-extend'] as $action) {
+        [$code] = psu_handle(['REQUEST_METHOD' => 'GET'], ['action' => $action, 'minutes' => '30', 'id' => '4f0c9a1be27d'], []); eq($code, 400, "GET $action");
+    }
+    eq(count($mutations()), 4);
+    foreach ([['gate' => 'canary', 'mode' => 'signed'], ['gate' => 'canary'], ['gate' => 'closed', 'mode' => 'owner'], ['gate' => 'open', 'mode' => 'signed']] as $build) {
+        stub_reset($build);
+        foreach ($all as $fields) {
+            [$code, $b] = post($fields);
+            eq([$code, $b['error']], [423, 'locked'], json_encode($build + $fields));
+        }
+        eq($mutations(), []);
+    }
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    foreach ($all as $fields) {
+        [$code, $b] = post($fields + ['psu_csrf' => 'wrong']); eq([$code, $b['error']], [403, 'csrf']);
+        [$code, $b] = post($fields, ['HTTP_ORIGIN' => 'https://evil.example']); eq([$code, $b['error']], [403, 'origin']);
+    }
+    eq(stub_calls(), []);
+});
+
+t('what the board says about it is passed on, also when it was refused', function () {
+    stub_reset(['gate' => 'canary', 'mode' => 'owner', 'fail' => 4, 'stderr' => "2026-12-24T00:00:00Z [error] port 8443 is in use by another program; the phone board stays off\n"]);
+    foreach ([['action' => 'board_on'], ['action' => 'board_invite'], ['action' => 'board_disconnect', 'id' => '4f0c9a1be27d']] as $fields) {
+        [$code, $b] = post($fields);
+        eq([$code, $b['error'], $b['exit']], [409, 'failed', 4]);
+        ok(str_ends_with($b['detail'], 'port 8443 is in use by another program; the phone board stays off'));
+        ok(!isset($b['data']));
+    }
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [, $b] = post(['action' => 'board_off']);
+    eq($b, ['ok' => true, 'detail' => 'done']);
+});
+
+t('an invitation reaches the page whole or not at all', function () {
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    [$code, $b] = post(['action' => 'board_invite']);
+    eq([$code, array_keys($b), is_int($b['now'])], [200, ['ok', 'data', 'now'], true]);
+    eq($b['data'], ['url' => BOARD_URL . '#K7QF3MXN', 'address' => '192.168.1.10:8443', 'code' => 'K7QF-3MXN', 'until' => 2000000000, 'qr' => ['size' => 33, 'path' => 'M0 0h7v1h-7z']]);
+    foreach (['junk', 'odd'] as $answer) {
+        stub_reset(['gate' => 'canary', 'mode' => 'owner', 'invite' => $answer]);
+        [$code, $b] = post(['action' => 'board_invite']);
+        eq([$code, $b], [502, ['ok' => false, 'error' => 'unavailable']], $answer);
+    }
+    $good = ['url' => BOARD_URL . '#K7QF3MXN', 'code' => 'K7QF-3MXN', 'until' => 2000000000, 'qr' => ['size' => 177, 'path' => str_repeat('M', 20000)]];
+    ok(psu_board_invitation($good) !== null);
+    foreach ([['url' => BOARD_URL], ['url' => BOARD_URL . '#K7QF3MXM'], ['url' => BOARD_URL . "#K7QF3MXN\n"], ['url' => 'http://tower.local:8443/#K7QF3MXN'], ['url' => null],
+              ['code' => 'K7QF3MXN'], ['code' => 'k7qf-3mxn'], ['code' => 'K7QF-3MX1'], ['code' => ''], ['code' => ['K7QF-3MXN']], ['until' => '2000000000'], ['until' => null],
+              ['qr' => null], ['qr' => 'x'], ['qr' => ['size' => 20, 'path' => 'M0 0z']], ['qr' => ['size' => 178, 'path' => 'M0 0z']], ['qr' => ['size' => '33', 'path' => 'M0 0z']],
+              ['qr' => ['size' => 33]], ['qr' => ['size' => 33, 'path' => '']], ['qr' => ['size' => 33, 'path' => 'M0 0z"/><script>']], ['qr' => ['size' => 33, 'path' => "M0 0z\n"]],
+              ['qr' => ['size' => 33, 'path' => str_repeat('M', 20001)]], ['qr' => ['size' => 33, 'path' => 'M0 0H7']]] as $wrong) {
+        eq(psu_board_invitation($wrong + $good), null, json_encode($wrong));
+    }
+    // for somebody who types: the short address if there is a proper one, or else the long one, never with the code in it
+    foreach (['192.168.1.10:8443' => '192.168.1.10:8443', '' => BOARD_URL, '192.168.1.10' => BOARD_URL, 'tower.local:8443' => BOARD_URL, '192.168.1.10:8443/#x' => BOARD_URL] as $short => $shown) {
+        eq(psu_board_invitation($good + ['short' => (string)$short])['address'], $shown, (string)$short);
+    }
+    eq(psu_board_invitation($good + ['short' => ['x']])['address'], BOARD_URL);
+});
+
+t('a session is extended by the offered minutes only, and the answer is the new end', function () {
+    $mutations = fn() => array_values(array_filter(stub_calls(), fn($c) => $c[0] !== 'status'));
+    stub_reset(['gate' => 'canary', 'mode' => 'owner']);
+    foreach (['30', '60', '120'] as $minutes) {
+        [$code, $b] = post(['action' => 'play_extend', 'minutes' => $minutes]);
+        eq([$code, $b['ok'], $b['expires_at'], $b['capped']], [200, true, 2000000000, false]);
+        ok(is_int($b['now']));
+    }
+    eq($mutations(), [['play-extend', '30'], ['play-extend', '60'], ['play-extend', '120']]);
+    foreach (['0', '1', '31', '-30', '720', '030', '30 ', "30\n", '', '30;id', '--approve'] as $bad) {
+        [$code, $b] = post(['action' => 'play_extend', 'minutes' => $bad]); eq([$code, $b['error']], [400, 'params'], var_export($bad, true));
+    }
+    [$code] = post(['action' => 'play_extend']); eq($code, 400);
+    [$code] = post(['action' => 'play_extend', 'minutes' => ['30']]); eq($code, 400);
+    eq(count($mutations()), 3);
+    stub_reset(['gate' => 'canary', 'mode' => 'owner', 'extend' => 'capped']);
+    [, $b] = post(['action' => 'play_extend', 'minutes' => '120']); eq($b['capped'], true);
+    stub_reset(['gate' => 'canary', 'mode' => 'owner', 'extend' => 'junk']);
+    [$code, $b] = post(['action' => 'play_extend', 'minutes' => '30']); eq([$code, $b['expires_at'], $b['capped']], [200, null, false]);
+    stub_reset(['gate' => 'canary', 'mode' => 'owner', 'extend' => 'refused']);
+    [$code, $b] = post(['action' => 'play_extend', 'minutes' => '30']);
+    eq([$code, $b['error']], [409, 'failed']);
+    ok(str_ends_with($b['detail'], 'less than 10 minutes are left'));
+});
+
+t('the verbs of the phone board and of play-extend are in the allowlists, and so is the board\'s log', function () {
+    ok(in_array('board-status', PSU_READ_COMMANDS, true) && !in_array('board-status', PSU_WRITE_COMMANDS, true));
+    foreach (['play-extend', 'board-on', 'board-off', 'board-invite', 'board-disconnect'] as $verb) {
+        ok(in_array($verb, PSU_WRITE_COMMANDS, true) && !in_array($verb, PSU_READ_COMMANDS, true), $verb);
+    }
+    foreach ([['board-status'], ['board-on'], ['board-off'], ['board-invite'], ['board-disconnect', '4f0c9a1be27d'], ['play-extend', '30'], ['logs', 'board', '200']] as $good) {
+        ok(psu_ctl_args_ok($good), implode(' ', $good));
+    }
+    foreach ([['board-on', '8443'], ['board-status', '--json'], ['board-start'], ['board-stop'], ['board-invite', 'x'], ['board-disconnect'], ['board-disconnect', '4F0C9A1BE27D'],
+              ['board-disconnect', '4f0c9a1be27d', '4f0c9a1be27d'], ['play-extend'], ['play-extend', '45'], ['play-extend', '30', '30'], ['logs', 'polyseatd', '200']] as $bad) {
+        ok(!psu_ctl_args_ok($bad), implode(' ', $bad));
+    }
+});
+
 exit($failures === 0 ? 0 : 1);

@@ -36,7 +36,8 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
      <header class="psu-card-head"><h3><i class="fa fa-gamepad" aria-hidden="true"></i>Play session</h3><span class="psu-pill muted" data-bind="play-pill">...</span>
       <details class="psu-help"><summary aria-label="About play sessions">?</summary>
        <p>Start verifies and stages the runtime, seat image and daemon from the flash drive and starts a session that ends by itself
-        after the configured length (Settings, Play). Seats, pairing and streaming are managed in Polyseat's interface on the Seats tab.
+        after the configured length (Settings, Play); Extend moves that end later, up to 24 h after the start.
+        Seats, pairing and streaming are managed in Polyseat's interface on the Seats tab.
         If a session ended abnormally (process killed, host out of memory) and left no clean stop, Start stays refused and
         <strong>Wiederherstellen</strong> appears: it proves that nothing runs any more, restores the host and records the clean
         stop, or refuses and says why without changing anything. The workloads daemon keeps running meanwhile.</p></details></header>
@@ -57,6 +58,12 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
       <button type="button" class="psu-btn danger" data-do="play-stop" aria-label="Stop play session" disabled>Stop</button>
       <button type="button" class="psu-btn danger" data-do="play-recover" hidden disabled>Wiederherstellen</button>
      </div>
+     <div class="psu-actions psu-extend" data-bind="play-extend" role="group" aria-label="Extend the session" hidden>
+      <span class="psu-muted">Extend</span>
+      <button type="button" class="psu-btn" data-do="play-extend" data-minutes="30" disabled>+30 min</button>
+      <button type="button" class="psu-btn" data-do="play-extend" data-minutes="60" disabled>+1 h</button>
+      <button type="button" class="psu-btn" data-do="play-extend" data-minutes="120" disabled>+2 h</button>
+     </div>
     </section>
 
     <section class="psu-card" data-bind="workloads-card">
@@ -75,6 +82,30 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
       <a href="#containers" data-goto="containers">Manage containers <i class="fa fa-angle-right" aria-hidden="true"></i></a>
       <button type="button" class="psu-btn primary" data-do="workloads-start" disabled>Start</button>
       <button type="button" class="psu-btn danger" data-do="workloads-stop" aria-label="Stop all workloads" disabled>Stop all</button>
+     </div>
+    </section>
+
+    <section class="psu-card" data-bind="board-card" hidden>
+     <header class="psu-card-head"><h3><i class="fa fa-mobile" aria-hidden="true"></i>Phone board</h3><span class="psu-pill muted" data-bind="board-pill">...</span>
+      <details class="psu-help"><summary aria-label="About the phone board">?</summary>
+       <p>A dashboard and remote control for your phone: what runs, and starting, extending and stopping a session. It listens on one
+        port of this server's LAN address, encrypted with this server's certificate, and answers in your own network only. Nobody gets
+        in but the devices you connected here with a one-time code. While it is turned on, it also starts by itself with the array.
+        See docs/board.md.</p></details></header>
+     <dl class="psu-kv" data-bind="board-details" hidden>
+      <dt>Address</dt><dd><a data-bind="board-url" target="_blank" rel="noopener noreferrer">-</a></dd>
+      <dt>Version</dt><dd data-bind="board-version">-</dd>
+     </dl>
+     <p class="psu-muted" data-bind="board-hint"></p>
+     <p class="psu-muted" data-bind="board-note"></p>
+     <div class="psu-devices" data-bind="board-devices" hidden>
+      <h4>Connected devices: <span data-bind="board-device-count"></span></h4>
+      <ul data-bind="board-device-rows"></ul>
+     </div>
+     <div class="psu-actions psu-card-actions">
+      <button type="button" class="psu-btn primary" data-do="board-on" disabled>Turn on</button>
+      <button type="button" class="psu-btn primary" data-do="board-connect" hidden disabled>Connect a device</button>
+      <button type="button" class="psu-btn danger" data-do="board-off" disabled>Turn off</button>
      </div>
     </section>
 
@@ -181,7 +212,7 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
     </section>
     <section class="psu-card"><header class="psu-card-head"><h3>Isolation</h3></header>
      <dl class="psu-kv">
-      <dt>Network</dt><dd data-bind="iso-network">No management listener, no bridge or firewall changes</dd>
+      <dt>Network</dt><dd data-bind="iso-network">No management listener on the network, no bridge or firewall changes</dd>
       <dt>GPU</dt><dd data-bind="iso-gpu">Not used in this build (CPU-only)</dd>
       <dt>Your data</dt><dd data-bind="iso-data">Seats, games and Incus state stay in the data directory and are never removed by the plugin</dd>
      </dl>
@@ -208,7 +239,8 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
    <section class="psu-card"><header class="psu-card-head"><h3>Logs</h3>
      <span class="psu-spacer"></span>
      <select class="psu-input" data-bind="log-which" aria-label="Log source">
-      <option value="controller">Controller</option><option value="incusd">Incus daemon (play)</option><option value="workloads">Incus daemon (workloads)</option></select>
+      <option value="controller">Controller</option><option value="incusd">Incus daemon (play)</option><option value="workloads">Incus daemon (workloads)</option>
+      <option value="board">Phone board</option></select>
      <select class="psu-input" data-bind="log-lines" aria-label="Lines">
       <option value="100">100 lines</option><option value="200" selected>200 lines</option><option value="500">500 lines</option></select>
      <button type="button" class="psu-btn" data-action="logs-refresh">Refresh</button></header>
@@ -223,5 +255,25 @@ $psu_cfg = ['csrf' => (string)($var['csrf_token'] ?? ''), 'gate' => 'closed', 's
    </section>
   </div>
  </div>
+
+ <dialog class="psu psu-modal psu-connect" data-bind="connect" aria-labelledby="psu-connect-title">
+  <h3 id="psu-connect-title">Connect a device</h3>
+  <p data-bind="connect-text" role="status"></p>
+  <div data-bind="connect-invitation" hidden>
+   <svg data-bind="connect-qr" role="img" aria-label="QR code with the address and the code" shape-rendering="crispEdges">
+    <rect x="-4" y="-4" width="100%" height="100%" fill="#fff"></rect>
+    <path fill="#000"></path>
+   </svg>
+   <p>Or open <strong data-bind="connect-address"></strong> in its browser and type this code:</p>
+   <p class="psu-code" data-bind="connect-code"></p>
+   <p class="psu-muted">Valid for <span data-bind="connect-left"></span> and for one device.</p>
+  </div>
+  <p class="psu-muted" data-bind="connect-note"></p>
+  <div class="psu-actions">
+   <a class="psu-btn" data-bind="connect-here" target="_blank" rel="noopener noreferrer" hidden>Open the board on this device</a>
+   <button type="button" class="psu-btn primary" data-bind="connect-again" hidden>New code</button>
+   <button type="button" class="psu-btn" data-do="connect-close">Close</button>
+  </div>
+ </dialog>
 </div>
 <?=psu_boot_script('psu-tool', 'initTool', $psu_cfg)?>

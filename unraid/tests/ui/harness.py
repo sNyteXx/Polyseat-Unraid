@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Local UI harness (dev tool, not run by CI): renders the real .page files with PHP in Docker inside a
-fake Unraid chrome (4 themes), and serves canned API responses on 127.0.0.1 only."""
+fake Unraid chrome (4 themes), and serves canned API responses on 127.0.0.1 only.
+/page/incus?theme=black&state=running&board=on picks the theme, the state (STATES) and the phone board's state (BOARDS). In the
+running state the board can be turned on and off, devices can be connected (a pretended phone uses the code after 12 s) and removed,
+and the session can be extended; every other change is refused."""
 
 from __future__ import annotations
 
 import http.server
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -45,6 +49,50 @@ BUNDLES = [{"sha": "a" * 64, "version": "7.5.1-polyseat.ci", "incus_version": "7
             "current": True, "previous": False, "has_archive": True, "has_signature": True},
            {"sha": "b" * 64, "version": "7.5.0-polyseat.ci", "incus_version": "7.5.0", "built_without": ["apparmor", "selinux"],
             "current": False, "previous": True, "has_archive": True, "has_signature": True}]
+BOARD_URL = "https://192-168-1-10.0123456789abcdef0123456789abcdef01234567.myunraid.net:8443/"
+
+
+def device(number: int, name: str, minutes: int, **marks) -> dict:
+    """One that is connected and was there so many minutes ago."""
+    return {"id": f"{number:012x}", "name": name, "added": 1766500000, "seen": int(time.time()) - 60 * minutes, "helper": False, "notify": False, **marks}
+
+
+DEVICES = [device(1, "Pixel", 1, notify=True), device(2, "<img src=x onerror=alert(1)>", 200), device(3, "Wohnzimmertabletmitdemlangenlangen Namen", 25, notify=True),
+           device(4, "Helper on the living room PC", 9000, helper=True)]
+
+
+def board(**change) -> dict:
+    return {"on": True, "state": "running", "url": BOARD_URL, "trusted": True, "version": "0.1.0", "note": "", "devices": [], **change}
+
+
+BOARDS = {  # what include/api.php?action=board answers (psu_board_view)
+    "none": None,
+    "on": board(devices=DEVICES),
+    "new": board(),  # on, and no device is connected yet
+    "off": board(on=False, state="off", url="", trusted=None),
+    "selfsigned": board(url="https://192.168.1.10:8443/", trusted=False, devices=DEVICES[:1], note="Unraid has only a self-signed certificate, so browsers warn "
+                        "about this address and phones get no notifications; Settings, Management Access has a button that gets a proper one"),
+    "closed": board(url="", trusted=None, devices=DEVICES[:1], note="port 8443 is in use by another program"),
+    "stopped": board(state="stopped", url="", trusted=None),
+    "update": board(devices=DEVICES[:1], version="", note="the version before the last update still runs"),
+    "gone": board(state="missing", url="", trusted=None, version=""),
+}
+
+
+def invitation() -> dict:
+    """An answer of board_invite. Its QR code looks like one and says nothing."""
+    size, code, dice = 37, "K7QF3MXN", random.Random(1)
+
+    def dark(x: int, y: int) -> bool:
+        for corner in ((3, 3), (size - 4, 3), (3, size - 4)):
+            if (far := max(abs(x - corner[0]), abs(y - corner[1]))) <= 4:
+                return far in (0, 1, 3)
+        return dice.random() < 0.5
+
+    path = "".join(f"M{x} {y}h1v1h-1z" for y in range(size) for x in range(size) if dark(x, y))
+    return {"url": f"{BOARD_URL}#{code}", "address": "192.168.1.10:8443", "code": f"{code[:4]}-{code[4:]}", "until": int(time.time()) + 600, "qr": {"size": size, "path": path}}
+
+
 LOG = "\n".join(["2026-10-30T19:16:36Z [info] staged bundle aaaaaaaaaaaa", "2026-10-30T19:16:37Z [info] activated bundle",
                  "2026-10-30T19:17:02Z [warn] apparmor is active; ACCEPT_NO_LSM=yes",
                  "2026-10-30T19:17:05Z [error] health: management socket missing", "2026-10-30T19:17:09Z [info] service started and healthy"])
@@ -87,6 +135,10 @@ def render_php(page: str, theme: str, workdir: Path) -> str:
 class Handler(http.server.BaseHTTPRequestHandler):
     workdir: Path
     cache: dict = {}
+    board = "on"
+    devices: list = []
+    joins = None  # when the pretended phone uses the code
+    extended = 0
 
     def log_message(self, *args):  # quiet
         pass
@@ -103,7 +155,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
-        self.rfile.read(length)
+        fields = urllib.parse.parse_qs(self.rfile.read(length).decode())
+        action = fields.get("action", [""])[0]
+        if "psu_state=running" in self.headers.get("Cookie", "") and action in ("board_on", "board_off", "board_invite", "board_disconnect", "play_extend"):
+            time.sleep(1.5 if action in ("board_on", "board_off", "play_extend") else 0.5)  # long enough to see what the page says meanwhile
+            now = int(time.time())
+            reply = {"ok": True, "detail": ""}
+            if action == "play_extend":
+                Handler.extended = min(Handler.extended + 60 * int(fields["minutes"][0]), 4 * 3600)
+                reply.update(now=now, expires_at=now + 7000 + Handler.extended, capped=Handler.extended == 4 * 3600)
+            elif action == "board_invite":
+                Handler.joins = now + 12
+                reply = {"ok": True, "now": now, "data": invitation()}
+            elif action == "board_disconnect":
+                Handler.devices = [d for d in Handler.devices if d["id"] != fields["id"][0]]
+            else:
+                Handler.board = {"board_on": "new", "board_off": "off"}[action]
+                reply["detail"] = "2026-12-24T12:00:00Z [info] the phone board is " + (f"on: {BOARD_URL}" if Handler.board == "new" else "off")
+            return self.send(200, "application/json", json.dumps(reply))
         self.send(423, "application/json", json.dumps({"ok": False, "error": "locked", "detail": "The release gate is closed: changes are disabled in this WIP build."}))
 
     def do_GET(self):
@@ -122,7 +191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                      {"name": "test", "status": "Stopped", "autostart": False, "ips": [], "cpu_pct": None, "mem_bytes": None, "mem_max": None}]
             wl = {"state": "running", "enabled": True, "policy_ok": True, "violations": [], "note": "", "memory_max_mb": 28672, "cpus": "0-15", "instances": boxes}
             play = {"ok": True, "state": "running" if running else "idle", "now": now, "reason": None, "last_end": None,
-                    "data": {"url": "https://192.168.178.24:47800", "alive": True, "seats": seats, "expires_at": now + 7000} if running else None}
+                    "data": {"url": "https://192.168.178.24:47800", "alive": True, "seats": seats, "expires_at": now + 7000 + Handler.extended} if running else None}
             if action == "play":
                 return self.send(200, "application/json", json.dumps(play))
             if action == "workloads":
@@ -132,6 +201,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if action == "gpu":
                 return self.send(200, "application/json", json.dumps({"ok": True, "now": now, "data": {"pci": "0000:01:00.0", "driver": "nvidia", "owner": "host",
                                                                                                         "holds": ["polyseat-play"] if running else []}}))
+            if action == "board":
+                if Handler.joins and now >= Handler.joins:
+                    Handler.devices, Handler.joins = [*Handler.devices, device(now, "A new phone", 0)], None
+                data = BOARDS[Handler.board] if running else None
+                if data and data["state"] == "running":
+                    data = {**data, "devices": Handler.devices}
+                return self.send(200, "application/json", json.dumps({"ok": True, "now": now, "data": data}))
             data = {"status": status, "metrics": metrics, "list": BUNDLES if state != "empty" else [], "logs": LOG, "diag": "== diagnostics (redacted)\nstate=" + status["state"] + "\n"}.get(action)
             return self.send(200, "application/json", json.dumps({"ok": True, "data": data}))
         if url.path.startswith("/plugins/polyseat-unraid/include/polyseatd.php"):
@@ -146,6 +222,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = url.path.split("/")[2]
             theme = q.get("theme", ["black"])[0]
             state = q.get("state", ["running"])[0]
+            Handler.board, Handler.extended, Handler.joins = q.get("board", ["on"])[0], 0, None
+            Handler.devices = (BOARDS[Handler.board] or {}).get("devices", [])
             files = {"tile": ("PolyseatTile.page", "Dashboard"), "incus": ("Incus.page", "Incus"), "tool": ("PolyseatTool.page", "Polyseat"), "settings": ("PolyseatSettings.page", "Polyseat Settings")}
             page, title = files[name]
             key = (page, theme)

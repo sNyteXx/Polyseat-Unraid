@@ -2,7 +2,9 @@
 
 Owner decisions of 2026-11-01: (1) an Unraid admin clicking in the WebUI replaces the signed per-session token, every
 other protection stays; (2) a real plugin is installed on the flash; (3) after an Unraid reboot **nothing starts by
-itself**, a session is started from the WebUI.
+itself**, a session is started from the WebUI. Two things the owner added later are exceptions, each behind a switch of
+its own that is off by default: the workloads daemon (`WORKLOADS_ENABLED`, see [workloads.md](workloads.md)) and the
+phone board (`board-on`, see *The phone board* below).
 
 Owner mode is a property of the **package build**, not a setting: `build-plugin-package.sh VERSION OUT canary` with
 `POLYSEAT_APPROVAL_MODE=owner` writes `POLYSEAT_APPROVAL_MODE="owner"` into the controller. Owner mode exists only
@@ -15,6 +17,7 @@ variable) keeps `"signed"`: nothing in this document applies to it, and the sign
 |---|---|
 | Install | The `.plg` (packaging is not part of this change) puts the controller, WebUI and the files below on the flash. It must **not** call `activate --approve` any more: in owner mode that needs the host-local approval that only `play-start` writes. `recover --approve` and `uninstall --approve` stay possible (emergency teardown). |
 | Start | WebUI → Polyseat card → **Start** (or `polyseatctl play-start` as root). See the sequence below. It returns as soon as polyseatd-play is launched. |
+| More time | Card → **Extend** (**+30 min**, **+1 h**, **+2 h**), the phone board, or `polyseatctl play-extend MINUTES` as root: the session ends later, at most 24 h after its start. See *More time for a running session* below. |
 | During | The card shows address, seats and the time left. Polyseat's own page (opened from the card) manages seats and pairing. |
 | Stop | Card → **Stop** → confirm **Stop**, or `polyseatctl play-stop`. Seats stop in upstream's order, Incus gets its clean-stop record, the host is restored. The session also ends by itself when `PLAY_SESSION_HOURS` are over. |
 | Array stop / shutdown | `event/stopping_svcs` asks a running session to stop and waits up to 5 minutes for it before Unraid unmounts the pools (`play-stop --wait 300`). Only then the emergency stop runs (`stop --emergency`). |
@@ -22,8 +25,8 @@ variable) keeps `"signed"`: nothing in this document applies to it, and the sign
 | Plugin update | The `.plg`'s pre-flight refuses an install or upgrade while a play session runs or is starting/stopping (`play-status`: `running` or `busy`): *"Polyseat: stop the play session first (Incus tab)"* (since 2026.11.02.4). A running workloads daemon does not block it (see [workloads.md](workloads.md), *Plugin upgrades*). |
 | Abnormal end | The card shows **Wiederherstellung nötig** with the reason and the **Wiederherstellen** button (typed confirmation `WIEDERHERSTELLEN`, or `polyseatctl play-recover` as root). Start stays refused until it has run. See *Recovery after an abnormal end* below. |
 | Between sessions | A finished session leaves `canary-session.json`, `canary-guardian.pid`, `canary-emergency-stop` and `play-evidence/` in RAM. `play-start` removes the records (and keeps the last evidence as `play-evidence.last`) because it holds the lock and nothing runs; it **refuses** over `play-host.json`/`play-console.json` (unrestored host), a watchdog `.reason`, a live cgroup or daemon, and a persistent workspace without a valid clean-stop record; each of these refusals points at **Wiederherstellen**. Incus' own gate stays: no clean-stop record, no start. |
-| Reboot | RAM is gone: the approval, the runtime slot, the staged seat image and daemon vanish with it, and the host is as Unraid boots it. `event/disks_mounted` runs `polyseatctl boot`, which in owner mode only verifies and logs. **Nothing starts.** A session that ended abnormally before the reboot still has no clean-stop record (it lives on the cache dataset); the card shows `no-clean-stop` and **Wiederherstellen** records it (the RAM records and cgroups are gone, so there is no host to restore). |
-| Uninstall | `plugin remove` runs `uninstall --approve` (stops anything running, removes exactly the manifest-listed runtime files, the staged seat image and daemon, the subuid block). Settings, the Incus state and the game library are never removed. |
+| Reboot | RAM is gone: the approval, the runtime slot, the staged seat image and daemon vanish with it, and the host is as Unraid boots it. `event/disks_mounted` runs `polyseatctl boot`, which in owner mode only verifies and logs. **Nothing starts**, except the workloads daemon and the phone board if the owner turned them on. A session that ended abnormally before the reboot still has no clean-stop record (it lives on the cache dataset); the card shows `no-clean-stop` and **Wiederherstellen** records it (the RAM records and cgroups are gone, so there is no host to restore). |
+| Uninstall | `plugin remove` runs `uninstall --approve` (stops anything running, removes exactly the manifest-listed runtime files, the staged seat image and daemon, the subuid block). The phone board is stopped. Settings (the board's in `board/` too, with its connected devices), the Incus state and the game library are never removed. |
 
 ## What `play-start` does (root, owner mode, takes the controller lock)
 
@@ -47,6 +50,29 @@ SHA-256, the actions `stage activate seat-image-stage daemon-stage polyseatd-pla
 `now + PLAY_SESSION_HOURS * 3600` (setting 1..24, default 6). The signed cap of 6 hours (`PLAY_MAX_WINDOW`) is **raised
 to 24 hours in owner mode only** (`PLAY_OWNER_MAX_WINDOW`), because otherwise the setting's range would be a lie and
 there is no human to re-sign; the budget watchdog applies the same window. A signed build still caps at 6 hours.
+
+## More time for a running session
+
+`polyseatctl play-extend MINUTES` (root, owner mode, whole minutes from 1 to 720) moves the end of the running session.
+The **Extend** buttons of the play card and the phone board call it. The answer, `{"ok":true,"expires_at":N}`, comes
+only when the session itself shows the new end, which takes a few seconds. After 20 s it gives up, so a caller should
+allow it 45 s.
+
+- **At most 24 h after the start** (`PLAY_OWNER_MAX_WINDOW`). A longer wish is cut to that, and the answer says so with
+  `"capped":true` and a `note`. The end never moves to an earlier time.
+- **Only while a session is up.** While it still starts or already ends (a stop was requested, the memory floor was
+  reached, its supervisor is gone), or with less time left than the clean stop needs (4 minutes), the call is refused
+  and changes nothing.
+- **The approval is the one place where the end is written.** `play-extend` replaces `owner-approval.json` with the same
+  approval and a later `expires_at`. The three loops that bound a session (the session, the supervisor, the witness
+  inside the workload's group) each look there once a round, and each takes a later end only while its old one has not
+  passed, and never beyond the 24 h it was given at the start. A file that is missing or implausible changes nothing. A
+  failure here can therefore shorten a session but never lengthen it, and whatever dies, the workload does not outlive
+  its bound. The full argument stands next to `PLAY_END_SOURCE` in the controller.
+- It needs no controller lock, because the session holds that for its whole life. Two calls at once are done one after
+  the other, and the second adds to what the first one reached.
+- Exit codes: 1 wrong use, 2 refused, 3 the session's end or approval cannot be read, 4 the session has not taken the
+  new end in time (one that was started by an older controller never does), 7 another call is still at work.
 
 ## Debugging on the Intel iGPU
 
@@ -246,8 +272,23 @@ the Seats tab. Details of the Overview's instances table and the other behaviour
   **Owner mode**. Other builds are unchanged.
 - **Start** and **Stop** of the play session go off as soon as the action is confirmed and read *Starting…* / *Stopping…* until the
   play state changes (Start: leaves `idle`; Stop: leaves `running`), or the request is refused, or 3 / 6 minutes have passed.
-- Isolation says what an owner build does: polyseatd on the LAN at `:47800` only while a session runs, seats and workload
-  containers bridged onto `br0`, the NVIDIA RTX by device access under the GPU admission guard (a VM that owns it wins), data in
+- **Extend** stands above them on the play card while a session runs: **+30 min**, **+1 h**, **+2 h** (API action
+  `play_extend`, argument `minutes`, one of 30, 60 and 120). It goes off without a dialog and then says when the session
+  ends now.
+- The **Phone board card** follows the Workloads card on the Overview: state, address, version, **Turn on** and **Turn
+  off** (with a dialog, without a phrase to type). The address is a link only if it reads exactly
+  `https://<host>:<port>/`. If something about a board that is on is not right, the card says what, and **Turn on
+  again** repairs it. A build without a board has no card. The page asks for it (API action `board`) apart from
+  everything else, so that a slow board holds up no other card.
+- **Connect a device** on that card opens a dialog with a QR code for the phone's camera, the same as an address and a
+  code to type, the time that is left, and a link that opens and connects the browser the page is open in. As soon as a
+  device has used the code, the dialog says which. After **Turn on** it opens by itself if no device is connected yet.
+  Below the address the card lists the **Connected devices**: name, when each was last seen, whether it gets
+  notifications or is the Windows helper, and **Remove**, which asks first. The API actions are `board_invite` and
+  `board_disconnect` (`id`). The code is in that one answer and in the open dialog, nowhere else.
+- Isolation says what an owner build does: polyseatd on the LAN at `:47800` only while a session runs, the phone board, if it is
+  turned on, on one port of the LAN address for connected devices only, seats and workload containers bridged onto `br0`, the
+  NVIDIA RTX by device access under the GPU admission guard (a VM that owns it wins), data in
   `/mnt/cache/polyseat` (seats, Incus), the game library (`LIBRARY_PATH`) and `/mnt/cache/polyseat/workloads`. The "Data directory: not
   configured" meter belongs to the old bounded canary; where it has no value the page lists the real directories instead
   (`metrics.persistent`: name, path, filesystem, size, free).
@@ -288,6 +329,8 @@ polyseatd's interface (static `/`, `/app.js`, `/style.css`, and `/api/...` with 
 | `play-stop`, `play-status` (aliases of `polyseatd-stop`, `polyseatd-status`) | token-free | token-free |
 | `play-recover` | refused | root only |
 | `workloads-instance-start NAME`, `workloads-instance-stop NAME`, `incus-overview` | refused | root only, token-free (see [workloads.md](workloads.md)) |
+| `play-extend MINUTES` | refused | root only, token-free |
+| `board-on [PORT]`, `board-off`, `board-start`, `board-stop`, `board-status`, `board-invite`, `board-disconnect ID` | refused | root only, token-free |
 | `stop` (legacy) | emergency stop | graceful `play-stop --wait 300` first, then the emergency path (`stop --emergency`: the emergency path alone) |
 
 ## Files on the flash (`/boot/config/plugins/polyseat-unraid/`)
@@ -300,10 +343,12 @@ polyseatd's interface (static `/`, `/app.js`, `/style.css`, and `/api/...` with 
 | `seat/polyseat-desktop.tar.xz`, `seat/seat.manifest.json`, `seat/seat.manifest.json.sig` | the signed seat image (namespace `polyseat-unraid-seat-image`) |
 | `daemon/polyseat-daemon.tar` (+ `daemon/polyseat-daemon.tar.sig` unless the controller pins its hash) | the polyseatd bundle |
 | `state/pointer.json`, `state/journal.json` | active bundle and transaction journal (existing) |
+| `board/enabled` | the phone board is turned on, and its port: `{"schema":1,"port":8443}`. Its existence is the switch; `board-off` removes it |
+| `board/board.json`, `board/adbkey.pem` | the phone board's own settings and its key for Android TV (never removed). They hold secrets, see [security-analysis.md](security-analysis.md) |
 
 In RAM (gone at reboot): the runtime slots, `/var/lib/polyseat-unraid-seat-image`, `/var/lib/polyseat-unraid-daemon`,
-`/var/run/polyseat-unraid/*` (approval, lock, status, evidence). Persistent state lives on `cache/polyseat` as before
-(Incus, polyseatd credentials, Steam) and in the game library dataset.
+`/var/run/polyseat-unraid/*` (approval, lock, status, evidence, the phone board's socket and pid file). Persistent state
+lives on `cache/polyseat` as before (Incus, polyseatd credentials, Steam) and in the game library dataset.
 
 ## What is restored after a session
 
@@ -333,6 +378,46 @@ run side by side (own `INCUS_DIR`, cgroup, lock, LXC state); `activate`, `rollba
 workloads daemon runs, because the runtime slot is its binary. Which play-side checks that scoped, and how, is the section *Next to
 the workloads daemon* above.
 
+## The phone board
+
+An info board and remote control for the owner's phone: one small service with a web app in it that is always there and
+can therefore also start a session. [board.md](board.md) says what it is, [security-analysis.md](security-analysis.md)
+what it means for the host. This section is about how the controller runs it.
+
+| Verb | Does |
+|---|---|
+| `board-on [PORT]` | Turns it on: remembers that on the flash, starts the service, waits until its address is open, and prints it. Once more, it repairs what is missing, or moves the board to the port that is named. If the address does not open within 15 s, everything is taken back and the last line says why. |
+| `board-off` | Turns it off: ends the service. Its settings and the connected devices stay. |
+| `board-start` | For the boot and for a plugin update. If the board is turned on, it starts the service, or replaces one from an earlier package. Otherwise it does nothing. An address that is not open yet is a warning and no failure, because the service keeps trying by itself. |
+| `board-stop` | Ends the service only. `board-start` or the next boot brings it back. |
+| `board-status` | One JSON line: `state` (`off`, `running`, `stopped`, `missing`), `url` (null while no address is open), `pid`, `rss_kb`, `version`, `port` (set while the board is turned on), `trusted` (false if there is only a self-signed certificate), `note`, one sentence about what is wrong, if anything is, and `devices` with `id`, `name`, `added`, `seen`, `helper` and `notify` for each connected device. |
+| `board-invite` | A new code that connects one device, as one JSON line: `url` with the code in it, `short` (the address for somebody who types), `code`, `until`, and `qr`, the QR code as an SVG path. Whoever reads that line gets in, so it is in no log. |
+| `board-disconnect ID` | Takes its access from the device with that ID in `board-status`. It needs a new code to get in again. |
+| `logs board [N]` | The last lines of its log. |
+
+- **While somebody plays** all of this works: no verb waits for the controller lock. Those that start or end the service
+  share a lock of their own (`board.lock`). The switch is a file and not a setting, because `config-set` needs the
+  controller lock.
+- **The port** is 8443, or the next free one up to 8452. `board-on PORT` takes another one from 1024 to 65535. A port on
+  which another program listens is refused and never taken over.
+- **The address** is this server's in the LAN, with the certificate that Unraid has for it (Settings, *Management
+  Access*): `https://192-168-1-10.<hash>.myunraid.net:8443/`, or `https://192.168.1.10:8443/` as long as there is only a
+  self-signed one, about which browsers warn. The service follows when Unraid changes the address or the certificate.
+- **A device is connected to one address.** With another port, another IP address of the server, or the proper
+  certificate in place of the self-signed one, the address is a new one, and each device has to be connected again. So
+  give the server a fixed IP address and get the proper certificate first.
+- **If the name is not found** in the LAN although Unraid shows it, the router keeps private addresses out of DNS answers
+  (DNS rebind protection). It then needs an exception for `myunraid.net`, as it does for Unraid's own pages.
+- **The service** runs in place from the package (`bin/polyseat-board`), since `/run` is mounted noexec and a copy would
+  cost its size in RAM once more. Before every start its SHA-256 is compared with the one pinned in the controller. It
+  is the leader of a session of its own, with nice 5 and a clean environment, outside the cgroups of both daemons. Its
+  supervisor starts it again when it fails.
+- **Reboot:** `boot` starts it, detached, if it is turned on, also if the network is not up yet. It opens its address as
+  soon as there is one.
+- **Array stop:** it keeps running. What it needs is on the flash and in RAM.
+- **Uninstall:** see the table at the top. An uninstall that is refused, for example because the workloads daemon runs,
+  leaves the board alone.
+
 ## Updating the installed owner build on Tower
 
 The installed `.plg` is the template: build the package (`POLYSEAT_APPROVAL_MODE=owner build-plugin-package.sh VERSION OUT
@@ -344,12 +429,26 @@ plugin by its file name, so a file called `polyseat-unraid-2026.12.14.1.plg` bec
 never with `plugin remove`, whose remove method uninstalls the runtime). Check afterwards that `/boot/config/plugins/` and
 `/var/log/plugins/` hold exactly one `polyseat-unraid.plg` and that `plugin version` prints the new version.
 
+**With the phone board** the package needs one more input and the installed `.plg` one more line:
+
+1. `sh unraid/scripts/build-board.sh OUT` (an existing directory, not on Unraid) builds the program with the pinned Rust
+   toolchain. It writes `polyseat-board`, its version, the licence texts of everything that is linked into it, and
+   `SHA256SUMS`. The same source gives the same bytes in any directory, as long as the C compiler is the same too
+   (`ring` has a few files in C).
+2. `POLYSEAT_BOARD=OUT/polyseat-board`, next to `POLYSEAT_APPROVAL_MODE=owner`, has `build-plugin-package.sh` put it
+   into the package and pin its hash and version in the controller. Without it the package has no board: `board-status`
+   says `missing`, and the card hides itself unless the board was turned on before.
+3. The last script of the installed `.plg` must call `"$CTL" board-start` after the package is in place, as the one in
+   the repo's template does. That is what replaces the running board of the version before. Without the call the old one
+   runs on until the next boot; the card says so and offers **Turn on again**.
+
 ## Still needs an owner GO
 
 - The `.plg` itself: its install script must drop the `activate --approve` line; flash placement of the seat image and
   daemon; rendering and signing; the actual installation on Tower.
 - Setting `PLAY_CPU_PERFORMANCE=yes` and CPU pinning on Tower for the first time (granted in principle on 2026-11-01).
 - Lengthening `PLAY_SESSION_HOURS` beyond 6 on the real host.
+- The first `board-on` on Tower: it opens a port of the server in the LAN.
 - The first start of the workloads daemon on Tower (kernel modules, a bridged container on br0), the quota of `cache/polyseat`, and the
   migration itself ([workloads.md](workloads.md)).
 - Anything not listed above: GPU, VM and br0 rules stay as in [gpu-path.md](gpu-path.md) and [steam.md](steam.md).

@@ -345,3 +345,35 @@ dialog.psu-modal {
 .psu-phase progress[value="5"] { accent-color: #19a974; }
 .psu-phase.is-error { border-left: 4px solid #db5151; }
 .psu-phase [hidden] { display: none; }
+
+/* ---------- the phone board's card ---------- */
+.psu [data-bind="board-card"] h3 { display: flex; align-items: center; gap: 10px; }
+.psu [data-bind="board-card"] h3 i { color: var(--psu-accent); font-size: 1.8rem; }
+.psu [data-bind="board-card"] .psu-card-actions { justify-content: flex-end; }
+.psu .psu-devices { margin: 0 0 14px; }
+.psu .psu-devices h4 { color: var(--psu-muted); font-weight: 400; }
+.psu .psu-devices ul { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
+.psu .psu-device { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--psu-border); }
+.psu .psu-device:last-child { border-bottom: 0; }
+.psu .psu-device > div { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.psu .psu-device bdi { font-weight: 600; }
+.psu .psu-device .psu-chips { display: flex; align-items: center; gap: 4px 8px; font-size: 1.25rem; }
+.psu .psu-device button.psu-btn { flex: none; padding: 4px 12px; }
+
+/* ---------- the dialog that connects a device ---------- */
+.psu-connect p { margin: 0 0 10px; }
+.psu-connect p:empty { display: none; }
+.psu-connect [data-bind="connect-invitation"] { text-align: center; }
+.psu-connect svg { display: block; width: 240px; max-width: 100%; aspect-ratio: 1; margin: 14px auto; border-radius: 6px; } /* black on white in every theme */
+.psu-connect .psu-code { font-family: var(--font-bitstream, ui-monospace, monospace); font-size: 3rem; line-height: 1.2; font-weight: 600; letter-spacing: 0.1em; }
+.psu-connect .psu-muted { color: var(--psu-muted); }
+
+/* ---------- moving the end of a session ---------- */
+.psu .psu-extend { margin: 8px 0; }
+.psu .psu-extend button.psu-btn { padding: 4px 12px; }
+/* where the cards are flex columns, the extend row belongs to the details above and the buttons stay at the bottom */
+.psu .psu-extend { order: 1; }
+.psu [data-bind="play-card"] .psu-card-actions { order: 2; }
+@media (max-width: 680px) {
+  .psu .psu-extend button.psu-btn { flex: 1 1 0; }
+}

@@ -24,6 +24,32 @@ case "$1" in
       bogus-state) echo '{"state":"exploding"}'; exit 2 ;;
       *) echo "no polyseatd session is running" >&2; exit 2 ;;
     esac ;;
+  board-status)
+    case "$(get board)" in
+      on) echo '{"state":"running","url":"https://192-168-1-10.0123456789abcdef0123456789abcdef01234567.myunraid.net:8443/","pid":4711,"rss_kb":2048,"version":"0.1.0","port":8443,"trusted":true,"note":null,"devices":[{"id":"4f0c9a1be27d","name":"Pixel","added":1766570000,"seen":1766580000,"helper":false,"notify":true,"key":"secret"}],"evil":"<b>"}'; exit 0 ;;
+      off) echo '{"state":"off","url":null,"pid":null,"rss_kb":null,"version":"0.1.0","port":null,"trusted":null,"note":null,"devices":[]}'; exit 0 ;;
+      self-signed) echo '{"state":"running","url":"https://192.168.1.10:8443/","pid":1,"rss_kb":1,"version":"0.1.0","port":8443,"trusted":false,"note":"browsers warn about the \u001b[31mcertificate\u001b[0m","devices":[]}'; exit 0 ;;
+      closed) echo '{"state":"running","url":null,"pid":1,"rss_kb":1,"version":"0.1.0","port":8443,"trusted":null,"note":"this server has no LAN address yet","devices":[]}'; exit 0 ;;
+      absent) echo '{"state":"missing","url":null,"pid":null,"rss_kb":null,"version":null,"port":null,"trusted":null,"note":null,"devices":[]}'; exit 0 ;;
+      left-on) echo '{"state":"missing","url":null,"pid":null,"rss_kb":null,"version":null,"port":8443,"trusted":null,"note":null,"devices":[]}'; exit 0 ;;
+      damaged) echo '{"state":"missing","url":null,"pid":null,"rss_kb":null,"version":null,"port":null,"trusted":null,"note":"not the program of this package","devices":[]}'; exit 0 ;;
+      evil) echo '{"state":"<script>","url":["x"],"version":{"a":1},"port":"8443","trusted":"yes","note":7,"devices":{"id":"4f0c9a1be27d"}}'; exit 0 ;;
+      broken) exit 3 ;;
+      *) echo "the phone board needs an owner-mode canary build" >&2; exit 2 ;;
+    esac ;;
+  board-invite)
+    case "$(get invite)" in
+      junk) echo 'no json'; exit 0 ;;
+      odd) echo '{"url":"https://evil.example/#K7QF3MXN","code":"K7QF-3MXN","until":2000000000,"qr":{"size":33,"path":"M0 0h7v1h-7z"}}'; exit 0 ;;
+      *) [[ -n $fail ]] || { echo '{"url":"https://192-168-1-10.0123456789abcdef0123456789abcdef01234567.myunraid.net:8443/#K7QF3MXN","short":"192.168.1.10:8443","code":"K7QF-3MXN","until":2000000000,"qr":{"size":33,"path":"M0 0h7v1h-7z"},"evil":"<b>"}'; exit 0; } ;;
+    esac ;;
+  play-extend)
+    case "$(get extend)" in
+      capped) echo '{"ok":true,"expires_at":2000000000,"capped":true,"note":"a session ends 24 h after its start at the latest"}'; exit 0 ;;
+      refused) echo "2026-12-24T00:00:00Z [error] less than 10 minutes are left" >&2; exit 2 ;;
+      junk) echo 'no json'; exit 0 ;;
+      *) echo '{"ok":true,"expires_at":2000000000}'; exit 0 ;;
+    esac ;;
   workloads-status)
     case "$(get workloads)" in
       up) echo '{"ok":true,"state":"running","supervised":true,"enabled":true,"cgroup":true,"clean_stop_recorded":false,"pid":4711,"note":"","since":1,"updated":1900000000,"policy":{"ok":false,"violations":["instance ubuntudev: device usb","instance x: <b>bad</b>\u0001"]},"instances":[{"name":"ubuntudev","type":"container","status":"Running","autostart":"true","ips":["192.168.178.144","fe80::1","300.1.1","<i>"]},{"name":"Bad Name","status":"Running","ips":[]},{"name":"test","status":"Stopped","autostart":"false","ips":"x"}]}'; exit 0 ;;

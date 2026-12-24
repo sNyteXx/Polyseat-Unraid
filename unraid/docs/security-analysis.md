@@ -1,5 +1,113 @@
 # 🚧 WIP — DO NOT USE — Runtime security analysis (supply chain and exposure)
 
+## The phone board of an owner build (2026-12-24)
+
+[board.md](board.md) describes the board and [plugin-owner-mode.md](plugin-owner-mode.md) says how the controller runs it.
+This section is about what the board adds to a host whose owner turns it on. It is off by default, and a signed build
+has none.
+
+| | |
+|---|---|
+| Process | `polyseat-board`, a supervisor and the service, as root, all the time while it is turned on, at nice 5 |
+| Listeners | HTTPS (TLS 1.2 and 1.3) on this server's LAN address, port 8443 or the one chosen. For root, one Unix socket, 0600, in the run directory (0700) |
+| Certificate | the one Unraid has for this server (Settings, *Management Access*), or its self-signed one if there is no other |
+| Way out | only what is listed below |
+| On the flash | `board/board.json` and `board/adbkey.pem`, 0600, both with secrets |
+
+**Who gets in.** Being in the network is no login. A device is connected once, with a code, and is known by a key of its
+own from then on.
+
+- **The code** has 8 characters out of 32. It is valid for ten minutes and once, and ten wrong tries void all codes. It
+  comes from the Incus page, behind Unraid's login, from the app on a device that is connected already, or from
+  `polyseatctl board-invite` as root. It is in no log. In the QR code it stands behind the `#` of the address, a part
+  that a browser never sends.
+- **The key** is 32 random bytes. The page keeps it in the storage of its own origin and sends it as `Authorization:
+  Bearer` with each request, for the WebSocket as a subprotocol. The flash drive holds only its SHA-256. A key does not
+  run out. It ends with **Remove** on the Incus page or in the app, or with `board-disconnect`.
+- **There is no cookie.** Cookies do not tell ports apart, so every other HTTPS page on this server would get the
+  board's. Without one, a browser sends nothing by itself that opens the board, and a page of somebody else in the
+  owner's browser can neither send the key nor guess it.
+- **The Windows helper** has a key that is good for the helper's part only: it fetches its orders and reports back.
+- **Root on this server** gets in through the Unix socket.
+- **Without a key** the board gives out the app's own files, the answer to a one-time code, and a cover picture to
+  somebody who already knows the first 12 hex digits of its SHA-256, because an `<img>` cannot send a key. A plain HTTP
+  request on the port gets a redirect to the https address and nothing else.
+
+**What somebody in the same network can try.**
+
+- **To connect.** Only private and link-local addresses are answered. A port that a router forwards from the internet
+  leads nowhere, unless the router or a proxy puts a local address in the place of the sender's.
+- **To guess a code.** With ten tries the chance is about one in a hundred billion, and only while a code is open. The
+  ten tries do void the owner's code; the next one is a click away.
+- **To take all the connections.** Their number is limited, in all and for each address. A few devices together can keep
+  the phones out as long as they try, and gain nothing else.
+- **To read along, or to pretend to be this server.** With the proper certificate TLS prevents both. With the
+  self-signed one it cannot: the browser warns about the right server too, and nobody sees the difference. Whoever can
+  redirect the traffic then gets the codes and the keys. That is why the card and `board-status` ask for the proper one.
+- **To wait for somebody who types the address.** The short form that the dialog shows, `192.168.1.10:8443`, starts
+  without TLS. Whoever can redirect the traffic can answer that first request with a page that asks for the code. The QR
+  code and the link name the https address and do not have this gap. The Incus page says which device has used the code
+  and lists all of them.
+
+**What somebody who is in can do.** The list is fixed. No path, command or program can be sent, and names are looked up
+in lists that the board made itself.
+
+- Start, stop, recover and extend a play session, with the controller verbs and the checks behind the WebUI's own
+  buttons.
+- Start, stop, restart and update seats, and pair or unpair Moonlight devices, through polyseatd. For that the board
+  signs itself a polyseatd session of ten minutes with polyseatd's own key. Root on this host could always read that
+  key.
+- See the picture of a seat, move its pointer, type, start an entry of the seat's own list, close a window, end the
+  game. Whoever can type in a seat can do there what its user can, a command line included. The seat stays what it was:
+  an unprivileged container on the LAN.
+- Open and leave Moonlight on the owner's devices, and enter the address of such a device, from the private ranges only.
+- Hand the GPU to the owner's virtual machine and take it back, with a script of the owner's own. Its path can only be
+  written into `board.json` by hand, and it must belong to root and be writable for nobody else.
+- Connect further devices, and remove any.
+
+It cannot change the controller's settings, touch the runtime or the workloads daemon, update or remove the plugin.
+
+**What goes out.**
+
+- Notifications to the push services of Google, Mozilla, Microsoft and Apple and to no other host. They are encrypted
+  for the browser; the service sees when there was one and how long it is.
+- ADB to an Android TV, and Home Assistant with a token, both at private addresses and both in clear text on the LAN.
+- polyseatd and Sunshine at their own addresses, polyseatd with its certificate pinned.
+- The Windows helper is a script on the owner's PC. It comes to the board and fetches its two orders, open and leave,
+  through the same port as the phone.
+
+**What was decided.**
+
+- The board listens on the one address that Unraid names as this server's in the LAN, never on all of them. A port that
+  another program uses is refused and never taken over. Nothing is changed in the router, the firewall or the network.
+- The certificate stays Unraid's. The board makes none, and it follows when Unraid renews it.
+- There is no password. Each device has its own key, so one can be shut out without the others.
+- The program runs only if it has the SHA-256 that the package build pinned in the controller. It gets a clean
+  environment and no open descriptor of the caller.
+- What the program says about its address, its devices and an invitation is somebody else's data for the controller and
+  the WebUI. Both take known fields of the right form only. A device's name was typed on that device: the page shows it
+  as text and never as markup.
+
+**What remains.**
+
+- Whoever holds an unlocked phone that is connected controls the board, and can connect a device of their own with it.
+  The answer to a lost phone is to remove it on the Incus page, together with every device there that nobody knows, or
+  `board-off`.
+- A root process answers the LAN before anybody has logged in: the TLS handshake, the HTTP parser and the check of the
+  key. It is written in Rust, and the board's own code in that part has no `unsafe` but for one socket option. `ring`,
+  which does the arithmetic of TLS, has parts in C and assembly.
+- Behind the login the same process reads files, window titles and pictures from inside a seat, which whoever plays there
+  can shape. Paths are resolved inside the seat, and answers are limited in time and size. A few dozen `unsafe` blocks
+  around system calls are not memory-safe by themselves. There is no second barrier between a fault in there and root.
+- The board reads the private key of Unraid's certificate, the one that protects Unraid's own pages too. A fault that
+  gives away the board's memory gives away that key.
+- A copy or a backup of the flash drive holds the board's secrets: the key that signs notifications, the ADB key, and
+  a Home Assistant token if one was entered. The keys of the devices are not among them.
+- The scans below cover the Go programs, not the board. On 2026-12-24 all 50 foreign crates in `unraid/board/Cargo.lock`
+  were compared with the OSV database, which carries the RustSec advisories: none applies. Nothing repeats the comparison
+  by itself; do it again before a release.
+  `polyseat-board.licenses.txt` in the package names every crate that is linked in.
+
 ## Runtime with Incus 7.7.0 (2026-12-16, LOCAL-development build, not released)
 
 Pins: Incus v7.7.0, cowsql v1.15.10, Go 1.26.12 (`unraid/build-pins.env`). Everything below this section describes the
@@ -243,7 +351,8 @@ transition (no tag → old pseudo-version; real annotated tag → 7.5.1; go.mod 
 
 ## Exposure reduction already in place
 
-- No network listener: the controller starts `incusd` without `core.https_address`, and the health check fails if one appears.
+- No network listener of Incus: the controller starts `incusd` without `core.https_address`, and the health check fails
+  if one appears.
 - Management socket in `DATA_DIR/incus`, root-only; no Docker socket. The canary
   has private mount, cgroup and PID namespaces, but it still shares the host
   kernel and daemon network namespace. This is not VM isolation.

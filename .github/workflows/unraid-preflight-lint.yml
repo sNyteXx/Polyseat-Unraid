@@ -77,6 +77,45 @@ jobs:
           python3 -W error::ResourceWarning -m compileall -q unraid/lab
           python3 -m unittest discover -s unraid/tests -p 'test_*.py' -v
 
+  # The phone board (docs/board.md) is a Cargo workspace of its own with its own pinned toolchain; rustup reads the pin there.
+  phone-board:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CC_x86_64_unknown_linux_musl: gcc  # the runner has no musl-gcc, and gcc does for the few parts in C
+    defaults:
+      run:
+        working-directory: unraid/board
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pinned toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: ShellCheck
+        run: shellcheck helper/test.sh tests/*.sh tests/seatio/*.sh
+      - name: The service on a host that is a directory
+        run: |
+          # Its tests are root in a namespace of their own, with a network that leads nowhere.
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash tests/service.sh
+      - name: The controller with this program
+        run: bash tests/controller.sh
+      - name: The helper for Windows, in PowerShell's own container
+        run: bash helper/test.sh
+      - name: The program as the plugin package takes it (static, and every crate with its licence text)
+        run: |
+          mkdir "$RUNNER_TEMP/board"
+          sh ../scripts/build-board.sh "$RUNNER_TEMP/board"
+          cat "$RUNNER_TEMP/board/SHA256SUMS" "$RUNNER_TEMP/board/polyseat-board.version"
+
   hook-l2:
     if: github.event_name == 'push' && github.ref == 'refs/heads/wip/unraid-native-plugin'
     runs-on: ubuntu-24.04  # same runner image label as the pinned build: the runtime key includes it

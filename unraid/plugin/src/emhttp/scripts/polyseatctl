@@ -131,6 +131,10 @@ POLYSEATD_SHA256=""
 # Fast lane (owner, 2026-11-01: "mehr lokal selber machen"): a daemon bundle the release key signed under this namespace
 # is accepted as well, so a polyseatd fix reaches a test host without a new controller. allowed_signers must list it.
 POLYSEATD_NAMESPACE="polyseat-unraid-daemon"
+# The phone board (docs/board.md): the package build pins the hash and the version of the program it puts at
+# bin/polyseat-board. Empty = this build has no board, and everything else is as it was.
+BOARD_SHA256=""
+BOARD_VERSION=""
 POLYSEATD_STATE="$PERSIST_MOUNT/polyseatd"
 # Games (owner 2026-11-01): upstream's shared library on the download pool, its own dataset with a 500 GB quota. The
 # pool and every seat's copies live in it, so ZFS block cloning keeps one copy per game however many seats have it.
@@ -217,6 +221,14 @@ init_paths() {
   WL_CLIENT_DIR="$RUN_DIR/workloads-client"
   WL_LOG="$LOG_DIR/workloads-incusd.log"
   WL_OUT="$LOG_DIR/workloads-incusd.out"
+  # The phone board (see the board section): the switch and the settings on the flash drive, the rest in RAM.
+  BOARD_DIR="$FLASH_DIR/board"
+  BOARD_ENABLED="$BOARD_DIR/enabled"
+  BOARD_SOCK="$RUN_DIR/board.sock"
+  BOARD_PIDFILE="$RUN_DIR/board.pid"
+  BOARD_LOCK="$RUN_DIR/board.lock"
+  BOARD_LOG="$LOG_DIR/board.log"
+  BOARD_BIN="${CTL_SELF%/scripts/*}/bin/polyseat-board"
   # Every reader of the approval's end (budget, watchdog, session loops) looks at $CANARY_APPROVAL; in owner mode that
   # is the host-local file, so none of them needs to know the difference. The signed token is not consulted at all.
   if [[ $POLYSEAT_APPROVAL_MODE == owner ]]; then CANARY_APPROVAL=$OWNER_APPROVAL; fi
@@ -539,6 +551,8 @@ require_mutation_allowed() {
         play-status | play-stop) ;;  # the same two, under their owner-facing names
         # play-start writes the owner approval itself, so there is none to check yet; it exists in owner builds only.
         play-start) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-start exists only in an owner-mode build" ;;
+        # A signed token's end is part of what was signed: only an owner's session can be given more time.
+        play-extend) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-extend exists only in an owner-mode build" ;;
         # Recovery after an abnormal end writes the Incus clean-stop record and puts the host back: the admin's click is its
         # approval, and a signed build leaves it to the operator on the console.
         play-recover) [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-recover exists only in an owner-mode build" ;;
@@ -548,6 +562,9 @@ require_mutation_allowed() {
         workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
         workloads-instance-start | workloads-instance-stop | incus-overview)
           [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "the workloads daemon exists only in an owner-mode build" ;;
+        # The phone board starts and ends play sessions, and a phone cannot bring a signed token.
+        board-on | board-off | board-start | board-stop | board-status | board-invite | board-disconnect)
+          [[ $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "the phone board exists only in an owner-mode build" ;;
         # Owner mode: the admin's click (same-origin POST, CSRF token) is the approval of a settings change, not a
         # session; the canary whitelist still applies. boot only verifies and logs there (cmd_boot).
         config-set | config-reset | boot)
@@ -1678,6 +1695,10 @@ canary_monotonic_seconds() {
 
 canary_process_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 
+# A daemon runs at normal priority whoever asked for it. The phone board is niced and starts sessions through this
+# controller: without this, a game started from the phone would inherit that and lose to everything else on the host.
+priority_reset() { renice -n 0 -p "$BASHPID" >/dev/null 2>&1 || true; }
+
 canary_budget_check() {
   local kb bytes=0 file size
   if [[ ${CANARY_OPERATION:-0} -ge 6 && ${CANARY_OPERATION:-0} -le 8 ]]; then
@@ -1730,17 +1751,63 @@ canary_gpu_admission_write() { # allow|deny
     mv -f -- "$file.new" "$file"
 }
 
-canary_watchdog_loop() { # epoch deadline, monotonic deadline
-  local expiry=$1 deadline=$2 pid=$BASHPID started aborted=0 floor_deadline=0 verdict
+# How the end of a play session moves (play-extend, owner builds only). Three loops bound a session, each with its own copy
+# of the end: the session itself, which begins its graceful stop POLYSEATD_TEARDOWN_SECONDS earlier; the supervisor in its
+# own group; and the witness inside the workload's group. The last two kill the workload when the end has passed. The end is
+# written in one place, owner-approval.json, and each loop looks there once a round. Why the workload still cannot outlive its
+# bound, whatever dies:
+#  - A loop takes only a later end, only while its old one has not passed yet, and never one beyond the cap it was given when
+#    the session started (issued_at + PLAY_OWNER_MAX_WINDOW). Nothing in the file moves that cap: however often the end is
+#    moved, every loop by itself stops 24 h after the approval at the latest.
+#  - What cannot be read, is not this session's approval or is not private changes nothing: the old end stays in force. A
+#    failure here can shorten a session, never lengthen it.
+#  - The monotonic deadline moves by the difference of the two ends, so turning the clock back still gains nothing.
+#  - No loop waits for play-extend, for the file or for another loop in order to go on counting. If the session dies, the
+#    supervisor and the witness still count; if the supervisor dies, the witness kills the workload within a second; if
+#    play-extend dies, the approval is either the old one or the complete new one.
+#  - The session moves its graceful end only after the supervisor has recorded the new hard one, so the graceful stop always
+#    begins before the hard stop is due.
+PLAY_END_SOURCE=("" 0 0)
+
+play_end_source() { # PLAY_END_SOURCE = approval, its issued_at, the cap: what play_end_follow needs, fixed when a loop starts
+  local issued
+  # Everything but an owner's play session keeps the end it started with: no file to look at, so there is nothing to follow.
+  PLAY_END_SOURCE=("" 0 0)
+  [[ $POLYSEAT_APPROVAL_MODE == owner && $CANARY_OPERATION -eq 8 ]] || return 0
+  issued=$(jq -er '.issued_at | select(type == "number" and . == floor)' "$CANARY_APPROVAL") || return 1
+  PLAY_END_SOURCE=("$CANARY_APPROVAL" "$issued" "$(( issued + PLAY_OWNER_MAX_WINDOW ))")
+}
+
+# Up to the last checks nothing here forks: it runs every second, also inside the workload's own group, where a fork is what
+# would fail first. The text is the one line write_json_atomic writes (compact, sorted keys); any other form is no extension.
+play_end_follow() { # approval issued-at cap current-end : sets PLAY_END to a later end this session may have, or fails
+  local file=$1 issued=$2 cap=$3 current=$4 text new
+  [[ -n $file && -f $file && ! -L $file ]] || return 1
+  IFS= read -r -n 4096 text 2>/dev/null < "$file" || return 1
+  new=${text#*'"expires_at":'}
+  new=${new%%,*}
+  [[ $new =~ ^[1-9][0-9]{9}$ ]] || return 1
+  (( new > current && new <= cap )) || return 1
+  [[ $text == '{"actions":'*",\"issued_at\":$issued,\"mode\":\"owner\","*'}' ]] || return 1
+  check_private_file "$file" || return 1
+  PLAY_END=$new
+}
+
+canary_session_write() { # pid starttime expiry deadline : the supervisor's record of what it enforces right now
+  write_json_atomic "$CANARY_SESSION" "$(jq -n --argjson p "$1" --arg s "$2" --argjson e "$3" --argjson d "$4" \
+    '{schema:1,pid:$p,starttime:$s,expires_at:$e,deadline_monotonic:$d}')"
+}
+
+canary_watchdog_loop() { # epoch deadline, monotonic deadline [approval issued-at cap : where a later end may come from]
+  local expiry=$1 deadline=$2 approval=${3:-} issued=${4:-0} cap=${5:-0}
+  local pid=$BASHPID started aborted=0 floor_deadline=0 verdict
   printf '%s\n' "$pid" > "$CANARY_WATCHDOG_CGROUP/cgroup.procs" || return 1
   renice -n 19 -p "$pid" >/dev/null || return 1
   trap 'canary_gpu_admission_write deny; printf "1\n" > "$CANARY_CGROUP/cgroup.kill" 2>/dev/null || true' EXIT
   trap 'exit 1' TERM HUP INT
   canary_gpu_admission_write deny
   started=$(canary_process_starttime "$pid") || return 1
-  write_json_atomic "$CANARY_SESSION" "$(jq -n --argjson p "$pid" --arg s "$started" \
-    --argjson e "$expiry" --argjson d "$deadline" \
-    '{schema:1,pid:$p,starttime:$s,expires_at:$e,deadline_monotonic:$d}')" || return 1
+  canary_session_write "$pid" "$started" "$expiry" "$deadline" || return 1
   # This supervisor has its own small cgroup and survives a workload OOM.
   # It is not a security boundary against host root; host root is trusted.
   # SIGTERM/HUP/session closure still tears down the bounded workload first.
@@ -1749,6 +1816,12 @@ canary_watchdog_loop() { # epoch deadline, monotonic deadline
       [[ $aborted -ne 0 ]] || log error "canary: signed window expired; hard-stopping workload"
       [[ $aborted -ne 0 ]] || printf 'expired\n' > "$CANARY_SESSION.reason"
       aborted=1
+    fi
+    # After the check above, never before it: an end that has passed is final. The record is written first, because the
+    # session reads it there; if that fails, nothing has moved and the next round tries again.
+    if [[ $aborted -eq 0 ]] && play_end_follow "$approval" "$issued" "$cap" "$expiry" &&
+       canary_session_write "$pid" "$started" "$PLAY_END" "$(( deadline + PLAY_END - expiry ))"; then
+      deadline=$(( deadline + PLAY_END - expiry )) expiry=$PLAY_END
     fi
     if [[ $aborted -eq 0 && -n ${CANARY_GPU_PCI:-} ]] && ! gpu_guard_quick "$CANARY_GPU_PCI"; then
       log error "canary: GPU ownership changed (VM start, hand-over or driver change); releasing the GPU now"
@@ -1813,6 +1886,7 @@ canary_watchdog_start() {
   now=$(date -u +%s) mono=$(canary_monotonic_seconds) || return 1
   remaining=$((expiry - now))
   [[ $remaining -gt 0 && $remaining -le $(( CANARY_OPERATION == 8 ? $(play_max_window) : 1800 )) ]] || return 1
+  play_end_source || return 1
   # setsid via a function-exported bash keeps the supervisor independent of
   # SSH/interactive sessions. No child inherits controller lock descriptor 9.
   # shellcheck disable=SC2016  # arguments expand only in the child Bash
@@ -1833,9 +1907,9 @@ canary_watchdog_start() {
     setsid bash -u -o pipefail -c "$(declare -f canary_watchdog_loop canary_process_starttime write_json_atomic sync_path \
       canary_monotonic_seconds canary_cgroup_check canary_budget_check canary_host_pressure_check log sandbox \
       canary_mem_available_kb canary_memory_floor_verdict \
-      canary_gpu_admission_write \
+      canary_gpu_admission_write canary_session_write play_end_follow check_private_file fs_has_perms fs_type \
       gpu_guard_quick gpu_domain_active gpu_libvirt_owners gpu_lock_held host_path sys_root ci_real_system)"$'\n''canary_watchdog_loop "$@"' \
-    canary-watchdog "$expiry" "$((mono + remaining))" \
+    canary-watchdog "$expiry" "$((mono + remaining))" "${PLAY_END_SOURCE[@]}" \
     >/dev/null 2>&1 </dev/null 9>&- &
   pid=$!
   for ((i = 0; i < 50; i++)); do
@@ -1859,19 +1933,26 @@ canary_watchdog_check() {
   (( $(date -u +%s) < expiry && $(canary_monotonic_seconds) < deadline ))
 }
 
+play_end_recorded() { # end : the supervisor enforces this end, or a later one
+  local recorded
+  recorded=$(jq -er '.expires_at | select(type == "number" and . == floor)' "$CANARY_SESSION" 2>/dev/null) || return 1
+  (( recorded >= $1 ))
+}
+
 canary_guardian_start() {
   local pid started expiry deadline guardian i
   [[ $POLYSEAT_RELEASE_GATE == canary ]] || return 0
   canary_watchdog_check || return 1
   read -r pid started expiry deadline < <(jq -er \
     '[.pid,.starttime,.expires_at,.deadline_monotonic] | @tsv' "$CANARY_SESSION") || return 1
+  play_end_source || return 1
   # This tiny witness shares the WORKLOAD OOM group, not the supervisor group.
   # If the external supervisor disappears (including SIGKILL/OOM), it kills
   # its own entire workload tree. If the witness itself OOMs, oom.group=1 does
   # the same. Thus a watchdog-cgroup OOM cannot silently remove the TTL limit.
   # shellcheck disable=SC2016  # positional parameters expand in the witness
-  env -i PATH="$SAFE_PATH" setsid bash -u -o pipefail -c '
-    group=$1 ready=$2 supervisor=$3 expected=$4 expiry=$5 deadline=$6 me=$BASHPID
+  env -i PATH="$SAFE_PATH" setsid bash -u -o pipefail -c "$(declare -f play_end_follow check_private_file fs_has_perms fs_type)"'
+    group=$1 ready=$2 supervisor=$3 expected=$4 expiry=$5 deadline=$6 approval=$7 issued=$8 cap=$9 me=$BASHPID
     printf "%s\n" "$me" > "$group/daemon/cgroup.procs" || exit 1
     mine=$(awk "{print \$22}" "/proc/$me/stat") || exit 1
     printf "%s %s\n" "$me" "$mine" > "$ready" || exit 1
@@ -1882,9 +1963,13 @@ canary_guardian_start() {
       read -r uptime unused < /proc/uptime || exit 1
       [[ $actual == "$expected" ]] || exit 1
       (( ${uptime%%.*} < deadline && $(date -u +%s) < expiry )) || exit 1
+      # play-extend: by the same rules as the supervisor, but read here and held to a cap of its own.
+      if play_end_follow "$approval" "$issued" "$cap" "$expiry"; then
+        deadline=$(( deadline + PLAY_END - expiry )) expiry=$PLAY_END
+      fi
       sleep 1
     done
-  ' canary-guardian "$CANARY_CGROUP" "$RUN_DIR/canary-guardian.pid" "$pid" "$started" "$expiry" "$deadline" \
+  ' canary-guardian "$CANARY_CGROUP" "$RUN_DIR/canary-guardian.pid" "$pid" "$started" "$expiry" "$deadline" "${PLAY_END_SOURCE[@]}" \
     >/dev/null 2>&1 </dev/null 9>&- &
   guardian=$!
   # The cgroup deliberately kills this witness on stop; Bash must not report it as a crashed job.
@@ -3839,6 +3924,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   # play-start took the GPU hold for this session; every end gives it back (the full trap below takes this over).
   [[ $POLYSEAT_RELEASE_GATE == canary && $# -eq 0 ]] || die $EX_BLOCKED "polyseatd-play needs a canary build and takes no arguments"
   require_approval polyseatd-play
+  priority_reset
   if [[ $POLYSEAT_APPROVAL_MODE == owner ]]; then
     PLAY_GPU_MODE=$(jq -er '.play_gpu // "nvidia"' "$OWNER_APPROVAL") || die $EX_BLOCKED "missing session GPU selection"
   fi
@@ -3902,6 +3988,7 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
   (umask 077; jq -c --arg gpu "$PLAY_GPU_MODE" --argjson expires "$expires" '. + {gpu_mode: $gpu, expires_at: $expires}' <<< "$out" > "$RUN_DIR/polyseatd-status.json")
   log info "polyseatd: up at https://$ip:$POLYSEATD_PORT"
   deadline=$(( expires - POLYSEATD_TEARDOWN_SECONDS )) last=$(date -u +%s)
+  play_end_source || log warn "play phase: the approval has no usable start time; this session cannot be extended"
   while (( $(date -u +%s) < deadline )) && [[ ! -e $RUN_DIR/polyseatd-stop ]]; do
     polyseatd_alive "$pid" || {
       log error "polyseatd: exited on its own$([[ -e $CANARY_SESSION.reason ]] && echo " (the watchdog ended the session: $(head -c 40 -- "$CANARY_SESSION.reason" | tr -c '[:alnum:]-\n' '?'))")"
@@ -3910,6 +3997,11 @@ cmd_polyseatd_play() ( # steps 5+: polyseatd builds and runs seats with input, o
     canary_budget_check || exit $EX_HEALTH
     # polyseatd builds and changes seats through the Incus API itself: anything outside upstream's seat shape ends it.
     if (( ++guard % 5 == 0 )); then play_seat_guard || exit $EX_HEALTH; play_seat_priorities; play_seat_pin; fi
+    # play-extend moved the end. Taken only once the supervisor has recorded it (see PLAY_END_SOURCE), and shown at once.
+    if play_end_follow "${PLAY_END_SOURCE[@]}" "$expires" && play_end_recorded "$PLAY_END"; then
+      expires=$PLAY_END deadline=$(( PLAY_END - POLYSEATD_TEARDOWN_SECONDS )) last=0
+      log info "play phase: the session now ends by itself at $(date -u -d "@$expires" +%Y-%m-%dT%H:%M:%SZ) (play-extend)"
+    fi
     if (( $(date -u +%s) - last >= 30 )); then
       last=$(date -u +%s)
       out=$(polyseatd_status "$ip" "$pid" | jq -c --argjson seats "$(play_instances 2>/dev/null || echo null)" \
@@ -4123,9 +4215,78 @@ cmd_play_stop() { # [--wait SECONDS] : ask the session to stop; with --wait (arr
   log info "play-stop: ended after $(( SECONDS - start ))s"
 }
 
-# After the session in an owner build, whatever way it ended: the approval does not outlive it.
+play_extend_blocker() { # prints why the running session cannot get more time now; fails when nothing is in the way
+  local pid status=$RUN_DIR/polyseatd-status.json
+  if play_lock_free; then
+    printf 'no play session is running\n'
+  elif [[ -e $RUN_DIR/polyseatd-stop || -e $RUN_DIR/play-end-reason || -e $RUN_DIR/canary-emergency-stop || -e $CANARY_SESSION.reason ]]; then
+    printf 'the play session is already ending\n'
+  elif [[ ! -f $status || -L $status ]] || ! check_private_file "$OWNER_APPROVAL"; then
+    # The lock alone says little: a session that is starting or tearing down holds it, and so does any other operation.
+    printf 'no play session is up yet (it is still starting), or it has just ended\n'
+  elif ! { pid=$(< "$RUN_DIR/polyseatd.pid") && polyseatd_alive "$pid" && canary_watchdog_check; } 2>/dev/null; then
+    printf 'the play session is not healthy (its daemon or its watchdog is gone) and will end\n'
+  else
+    return 1
+  fi
+}
+
+# More time for the running session, from the card or the phone. Like play-stop it needs no controller lock, which the session
+# holds for its whole life, and like it, it only leaves a file for the session: the approval with a later end. The three loops
+# that bound the session take that end by their own rules (see PLAY_END_SOURCE), and the answer waits until the session shows
+# it, so "ok" means that it happened and not that it was asked for.
+PLAY_EXTEND_MAX_MINUTES=720
+PLAY_EXTEND_WAIT=20
+cmd_play_extend() ( # MINUTES : prints {"ok":true,"expires_at":N}, with "capped":true when the 24 h limit cut the wish short
+  local issued cap current new text blocker shown=0 capped=false i
+  [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner ]] || die $EX_BLOCKED "play-extend needs an owner-mode build"
+  { [[ $# -eq 1 && $1 =~ ^[0-9]{1,3}$ ]] && (( 10#$1 >= 1 && 10#$1 <= PLAY_EXTEND_MAX_MINUTES )); } ||
+    die $EX_USAGE "usage: play-extend MINUTES (whole minutes, 1..$PLAY_EXTEND_MAX_MINUTES)"
+  [[ -d $RUN_DIR && ! -L $RUN_DIR ]] || die $EX_BLOCKED "no play session is running; nothing was changed"
+  [[ -d $LOG_DIR && ! -L $LOG_DIR ]] && LOG_ENABLED=1
+  # One at a time, for the whole call: the second of two quick presses adds to the end the first one reached. The same lock
+  # keeps owner_session_end from removing the approval between the look at it and the write, which would put it back.
+  exec 8> "$RUN_DIR/play-extend.lock" || die $EX_BLOCKED "cannot open the lock of play-extend"
+  flock -w "$PLAY_EXTEND_WAIT" 8 || die $EX_PENDING "another play-extend is still at work; nothing was changed"
+  if blocker=$(play_extend_blocker); then die $EX_BLOCKED "$blocker; nothing was changed"; fi
+  # The current end is the one the session shows (the card's), not the one in the approval: after a call that was never
+  # confirmed the two differ, and a second press must not add to a wish that did not come true.
+  { current=$(jq -er '.expires_at | select(type == "number" and . == floor)' "$RUN_DIR/polyseatd-status.json") &&
+    issued=$(jq -er 'select(.schema == 1 and .mode == "owner") | .issued_at | select(type == "number" and . == floor)' "$OWNER_APPROVAL"); } 2>/dev/null ||
+    die $EX_CORRUPT "the session's end or its approval cannot be read; nothing was changed"
+  # Less than the graceful stop needs: the session is about to begin it, or has.
+  (( current - $(date -u +%s) >= POLYSEATD_TEARDOWN_SECONDS )) ||
+    die $EX_BLOCKED "the play session is about to end: less than $((POLYSEATD_TEARDOWN_SECONDS / 60)) minutes are left, and its clean stop needs them; nothing was changed"
+  cap=$(( issued + PLAY_OWNER_MAX_WINDOW ))
+  (( current < cap )) ||
+    die $EX_BLOCKED "the play session already ends $((PLAY_OWNER_MAX_WINDOW / 3600)) h after its start, the most a session may last; nothing was changed"
+  new=$(( current + 10#$1 * 60 ))
+  if (( new > cap )); then new=$cap capped=true; fi
+  { text=$(jq -c --argjson end "$new" '.expires_at = $end' "$OWNER_APPROVAL") && [[ -n $text ]] && write_json_atomic "$OWNER_APPROVAL" "$text"; } ||
+    die $EX_HEALTH "cannot write the approval; the play session keeps its end"
+  log info "play-extend: $((10#$1)) min more asked for; the session's end moves from $(date -u -d "@$current" +%H:%M) to $(date -u -d "@$new" +%H:%M) UTC$([[ $capped == false ]] || echo " (the most, $((PLAY_OWNER_MAX_WINDOW / 3600)) h after its start)")"
+  for ((i = 0; i < PLAY_EXTEND_WAIT * 2; i++)); do
+    shown=$(jq -er '.expires_at | select(type == "number" and . == floor)' "$RUN_DIR/polyseatd-status.json" 2>/dev/null) || shown=0
+    if (( shown >= new )); then
+      jq -nc --argjson end "$shown" --argjson capped "$capped" --arg note "a session ends $((PLAY_OWNER_MAX_WINDOW / 3600)) h after its start at the latest" \
+        '{ok: true, expires_at: $end} + (if $capped then {capped: true, note: $note} else {} end)'
+      exit 0
+    fi
+    if blocker=$(play_extend_blocker); then die $EX_BLOCKED "the end was not moved in time: $blocker"; fi
+    sleep 0.5
+  done
+  # The approval stays as written: the session takes it as soon as it can. One that was started by an older version of this
+  # script never will, and nothing else reads the approval of a running session.
+  die $EX_HEALTH "the play session has not taken the new end within ${PLAY_EXTEND_WAIT}s (one that was started before the last plugin update cannot); what counts is the end that play-status shows"
+)
+
+# After the session in an owner build, whatever way it ended: the approval does not outlive it. A play-extend that is at work
+# is let finish first (it notices within a second that the session has ended); a later one finds no session any more.
 owner_session_end() { # exit code of the session
-  if [[ $POLYSEAT_APPROVAL_MODE == owner ]]; then rm -f -- "$OWNER_APPROVAL"; fi
+  if [[ $POLYSEAT_APPROVAL_MODE == owner ]]; then
+    { flock -w 5 8 || true; } 8> "$RUN_DIR/play-extend.lock"
+    rm -f -- "$OWNER_APPROVAL"
+  fi
   return "$1"
 }
 
@@ -5031,6 +5192,7 @@ cmd_workloads_run() ( # internal: the supervisor, started detached by workloads-
   local mode=${1:-run} slot_real="" active_sha i deadline guard=0 started=0 ended=0 stop=0 rc
   [[ $POLYSEAT_RELEASE_GATE == canary && $POLYSEAT_APPROVAL_MODE == owner && $# -le 1 && ( $mode == run || $mode == adopt ) ]] ||
     die $EX_BLOCKED "workloads-run exists only in an owner-mode build, and is started by workloads-start and workloads-stop"
+  priority_reset
   wl_log_enable
   wl_enter
   [[ -e /proc/self/fd/8 && /proc/self/fd/8 -ef $WL_LOCKFILE ]] ||
@@ -5836,6 +5998,7 @@ cmd_uninstall() {
   # The runtime slot is the workloads daemon's binary: it is stopped (workloads-stop) before anything is removed.
   wl_runtime_change_guard
   svc_stop full || die $EX_BLOCKED "could not stop the daemon; uninstall aborted before any removal"
+  board_uninstall || true
   switch_current ""
   for f in "$SLOTS"/*; do
     [[ -d $f && ! -L $f ]] || continue
@@ -5869,6 +6032,9 @@ cmd_uninstall() {
 
 cmd_boot_owner() { # owner decision 2026-11-01: after a reboot nothing starts by itself; this only logs and verifies
   ensure_state_dirs
+  # Two exceptions, each by the owner's own switch and never a play session: the phone board, first because it needs
+  # nothing of what is checked below and is there to show what is wrong, and the permanent workloads daemon at the end.
+  board_boot || true
   read_journal
   [[ -z $JR_PHASE ]] || log warn "boot: unfinished transaction ($JR_PHASE); 'recover' finishes it"
   read_pointer
@@ -5876,7 +6042,6 @@ cmd_boot_owner() { # owner decision 2026-11-01: after a reboot nothing starts by
   verify_bundle_files "$PTR_CURRENT" || die $EX_VERIFY "boot: bundle $PTR_CURRENT on the flash failed verification"
   log info "boot: bundle $PTR_CURRENT verified on the flash; nothing is started (a play session is started from the WebUI)"
   share_roots_reclaim
-  # The one exception, by the owner's setting: the permanent workloads daemon (never a play session).
   if [[ $(cfg_get WORKLOADS_ENABLED no) == yes ]]; then workloads_boot || log error "boot: the workloads daemon was not started"; fi
 }
 
@@ -6058,14 +6223,15 @@ cmd_metrics() { # read-only
      data_dir:$data, incus:$inc, persistent:$persistent}'
 }
 
-cmd_logs() { # [controller|incusd|workloads] [lines]
+cmd_logs() { # [controller|incusd|workloads|board] [lines]
   local which=${1:-controller} nlines=${2:-100} file
   [[ $nlines =~ ^[0-9]{1,3}$ && $nlines -ge 1 && $nlines -le 500 ]] || die $EX_USAGE "lines must be 1..500"
   case "$which" in
     controller) file="$LOG_DIR/$PLUGIN.log" ;;
     incusd) file="$LOG_DIR/incusd.log" ;;
     workloads) file="$LOG_DIR/workloads-incusd.log" ;;
-    *) die $EX_USAGE "usage: logs [controller|incusd|workloads] [lines]" ;;
+    board) file=$BOARD_LOG ;;
+    *) die $EX_USAGE "usage: logs [controller|incusd|workloads|board] [lines]" ;;
   esac
   [[ -f $file && ! -L $file ]] || return 0
   tail -n "$nlines" -- "$file" |
@@ -6414,13 +6580,348 @@ cmd_gpu_preflight() { # [--pci ADDR] [--json] : read-only
   [[ $failed -eq 0 ]] || exit $EX_BLOCKED
 }
 
+# --------------------------------------------------------------- board ----
+# The phone board (docs/board.md): one small static program of this package that shows the machine on the owner's phone and
+# starts, ends and extends play sessions with the verbs above. It belongs to neither daemon: it runs in place from the
+# package's bin directory, outside both cgroups, with a lock, a pid file and a log of its own, and it outlives both.
+#
+# It is the second thing an owner build starts by itself after a reboot, and only while <flash>/board/enabled exists. That
+# switch is a file and not a setting because config-set needs the controller lock, which a play session holds for its whole
+# life, and the board is turned on and off while somebody plays.
+#
+# It has two ways in. One port on this server's LAN address, over HTTPS, is for the owner's devices: the program opens it by
+# itself, takes the address and the certificate from Unraid, follows their changes, and decides which device gets in. This
+# section only names the port and waits until the address is open. The Unix socket in $RUN_DIR is for root: through it the
+# same program, called with another verb, asks the running service.
+BOARD_FIRST_PORT=8443     # the board's port unless the owner names one; if it is taken, the next free one
+BOARD_PORTS_TRIED=10
+BOARD_NICE=5              # it must never cost a game a frame
+BOARD_START_SECONDS=10
+BOARD_STOP_SECONDS=5      # it promises two
+BOARD_ASK_SECONDS=8       # it promises five
+BOARD_ADDRESS_SECONDS=15  # how long board-on waits for the address
+BOARD_URL_RE='https://[A-Za-z0-9.-]+:[1-9][0-9]{0,4}/'   # what the WebUI makes a link of
+BOARD_WHY=""              # why the last step was refused or failed, as one sentence for the owner
+BOARD_PID="" BOARD_STARTED="" BOARD_RUNS="" BOARD_RUNS_ON=""  # board_find: the supervisor, its start time, its program's hash, its port
+BOARD_ANSWER=""           # board_ask: the service's answer
+BOARD_FACTS="" BOARD_URL=""   # board_facts: its state (JSON), and its address if that is open
+
+board_enter() { # the log and, for the rest of this process, the board's own lock (descriptor 6)
+  mkdir -p -- "$RUN_DIR" "$LOG_DIR" || die $EX_BLOCKED "cannot create runtime directories"
+  LOG_ENABLED=1
+  exec 6> "$BOARD_LOCK" || die $EX_BLOCKED "cannot open the lock of the phone board"
+  flock -w 30 6 || die $EX_PENDING "the phone board is being turned on or off already; try again in a moment"
+}
+
+board_wanted() { [[ -f $BOARD_ENABLED && ! -L $BOARD_ENABLED ]]; }
+
+board_port() { # the port it was turned on with; the file's existence is the switch, so an unreadable one still means "on"
+  local port
+  port=$(jq -r 'select(.schema == 1) | .port | select(type == "number" and . == floor and . >= 1024 and . <= 65535) | floor' \
+    "$BOARD_ENABLED" 2>/dev/null) || port=""
+  printf '%s\n' "${port:-$BOARD_FIRST_PORT}"
+}
+
+board_remember() { # port
+  if mkdir -p -- "$BOARD_DIR" && [[ -d $BOARD_DIR && ! -L $BOARD_DIR ]] && write_json_atomic "$BOARD_ENABLED" "{\"schema\":1,\"port\":$1}"; then return 0; fi
+  BOARD_WHY="the choice cannot be written to the flash drive"
+  return 1
+}
+
+board_usable() { # this build has a board, and the program on disk is the one the package was built with
+  if [[ ! $BOARD_SHA256 =~ $SHA_RE ]]; then BOARD_WHY="this build has no phone board"; return 1; fi
+  if [[ ! -f $BOARD_BIN || -L $BOARD_BIN || ! -x $BOARD_BIN ]]; then
+    BOARD_WHY="the phone board's program is missing; install the plugin again"
+    return 1
+  fi
+  [[ $(file_sha256 "$BOARD_BIN") == "$BOARD_SHA256" ]] ||
+    { BOARD_WHY="the phone board's program is not the one this plugin was built with; install the plugin again"; return 1; }
+}
+
+board_port_taken() { # port : a program on this host listens on it, whatever the address
+  local hex
+  printf -v hex '%04X' "$1"
+  # Without IPv6 the second file does not exist; that must not hide what the first one says.
+  { cat -- "$(host_path /proc/net/tcp)" "$(host_path /proc/net/tcp6)" 2>/dev/null || true; } |
+    awk -v port="$hex" '$4 == "0A" && substr($2, length($2) - 3) == port { found = 1 } END { exit !found }'
+}
+
+# ---- the service
+board_alive() { # pid starttime : exactly that process, and not only its remains
+  awk -v start="$2" '{ alive = ($3 != "Z" && $3 != "X" && $22 == start) } END { exit !alive }' "/proc/$1/stat" 2>/dev/null
+}
+
+board_find() { # the running supervisor, from the pid file it was recorded in
+  local pid start sha port
+  BOARD_PID="" BOARD_STARTED="" BOARD_RUNS="" BOARD_RUNS_ON=""
+  check_private_file "$BOARD_PIDFILE" && read -r pid start sha port < "$BOARD_PIDFILE" || return 1
+  [[ $pid =~ ^[1-9][0-9]{0,9}$ && $start =~ ^[1-9][0-9]*$ && $sha =~ $SHA_RE && $port =~ ^[1-9][0-9]{3,4}$ ]] || return 1
+  board_alive "$pid" "$start" || return 1
+  BOARD_PID=$pid BOARD_STARTED=$start BOARD_RUNS=$sha BOARD_RUNS_ON=$port
+}
+
+board_listening() { # somebody accepts connections on our socket now; the file alone also stays behind after a crash
+  awk -v path="$BOARD_SOCK" '$4 == "00010000" && $8 == path { found = 1 } END { exit !found }' \
+    "$(host_path /proc/net/unix)" 2>/dev/null
+}
+
+board_launch() { # port : prints the supervisor's pid, the leader of a session and a process group of its own
+  local fd
+  (
+    cd / || exit 1
+    # It stays for months: what we hold open must not live on in it, neither our locks nor whatever a web server left us.
+    for fd in /proc/self/fd/*; do
+      fd=${fd##*/}
+      [[ $fd -le 2 || $fd -eq 255 ]] || exec {fd}>&-
+    done
+    # /run is mounted noexec on Unraid, and a copy elsewhere would cost its size in RAM again: it runs where it is installed.
+    # What it says before it has opened its log, and the last words of a crash, end up in that log too.
+    # shellcheck disable=SC2094
+    exec env -i PATH="$SAFE_PATH" HOME=/root setsid nice -n "$BOARD_NICE" \
+      "$BOARD_BIN" supervise --socket "$BOARD_SOCK" --state "$BOARD_DIR" --port "$1" --log "$BOARD_LOG" >> "$BOARD_LOG" 2>&1
+  ) < /dev/null > /dev/null 2>&1 &
+  printf '%s\n' "$!"
+}
+
+board_service_start() { # port, under the lock : this package's program runs with that port and answers, whatever ran before
+  local pid start i
+  board_usable || return 1
+  if board_find && [[ $BOARD_RUNS == "$BOARD_SHA256" && $BOARD_RUNS_ON == "$1" ]] && board_facts; then return 0; fi
+  [[ -z $BOARD_PID || $BOARD_RUNS == "$BOARD_SHA256" ]] || log info "board: the plugin brought another version; restarting it"
+  board_service_stop || return 1
+  if [[ -L $LOG_DIR || -L $BOARD_LOG ]]; then BOARD_WHY="the phone board's log is not usable"; return 1; fi
+  pid=$(board_launch "$1")
+  start=$(canary_process_starttime "$pid")
+  printf '%s %s %s %s\n' "$pid" "${start:-0}" "$BOARD_SHA256" "$1" > "$BOARD_PIDFILE"
+  for ((i = 0; i < BOARD_START_SECONDS * 10; i++)); do
+    board_find || break
+    if board_listening; then log info "board: running (pid $pid, port $1)"; return 0; fi
+    sleep 0.1
+  done
+  board_service_stop
+  BOARD_WHY="the phone board did not start; polyseatctl logs board says more"
+  return 1
+}
+
+board_service_stop() { # under the lock; 0 = nothing of it is left
+  local i
+  if board_find; then
+    kill -TERM "$BOARD_PID" 2>/dev/null
+    for ((i = 0; i < BOARD_STOP_SECONDS * 10; i++)); do board_alive "$BOARD_PID" "$BOARD_STARTED" || break; sleep 0.1; done
+    if board_alive "$BOARD_PID" "$BOARD_STARTED"; then
+      log warn "board: it did not end within ${BOARD_STOP_SECONDS} s; killing it"
+      # The supervisor and the service. What the board runs, this controller for example, has a process group of its own.
+      kill -KILL -- "-$BOARD_PID" 2>/dev/null || kill -KILL "$BOARD_PID" 2>/dev/null
+    else
+      log info "board: stopped"
+    fi
+  fi
+  rm -f -- "$BOARD_PIDFILE"
+  for ((i = 0; i < 20; i++)); do board_listening || break; sleep 0.1; done
+  if board_listening; then BOARD_WHY="a process that is not ours to end still uses the phone board's socket"; return 1; fi
+  rm -f -- "$BOARD_SOCK"
+}
+
+# ---- what the running service says
+# Its answers carry names that somebody chose on a device: nothing of them is used that was not checked by name and type.
+board_ask() { # VERB [args...] : BOARD_ANSWER is what the service says to that; 1 = it cannot, and BOARD_WHY says why
+  local verb=$1 rc=0
+  shift
+  BOARD_ANSWER=$(env -i PATH="$SAFE_PATH" HOME=/root timeout -k 2 "$BOARD_ASK_SECONDS" \
+    "$BOARD_BIN" "$verb" --socket "$BOARD_SOCK" "$@" < /dev/null 2>&1 6>&-) || rc=$?
+  BOARD_ANSWER=${BOARD_ANSWER##*$'\n'}  # one line, whichever of the two it is
+  [[ $rc -ne 0 ]] || return 0
+  BOARD_WHY=${BOARD_ANSWER//[^[:print:]]/ } BOARD_ANSWER=""
+  BOARD_WHY=${BOARD_WHY:0:300} BOARD_WHY=${BOARD_WHY%.}
+  # 124 and 137: it was still silent when its time was up.
+  if [[ -z $BOARD_WHY || $rc -eq 124 || $rc -eq 137 ]]; then BOARD_WHY="the phone board does not answer at the moment; its log says why"; fi
+  return 1
+}
+
+board_facts() { # BOARD_FACTS, and BOARD_URL if the address is open; BOARD_WHY is what is wrong all the same; 1 = no usable answer
+  local -a found=()
+  BOARD_FACTS="" BOARD_URL="" BOARD_WHY=""
+  board_ask status || return 1
+  BOARD_FACTS=$(jq -sce --arg url "\\A$BOARD_URL_RE\\z" '
+    def text($most): if type == "string" then gsub("[[:cntrl:]]"; "") | .[:$most] else "" end;
+    def time: if type == "number" and . == floor and . >= 0 and . < 100000000000 then . else null end;
+    select(length == 1) | .[0] | select(type == "object") |
+    (.url | if type == "string" and test($url) then . else null end) as $open | {
+      url: $open,
+      trusted: (.trusted | if $open != null and type == "boolean" then . else null end),
+      why: (.why | text(300)),
+      devices: [.devices | select(type == "array") | .[] | select(type == "object") |
+        select(.id | type == "string" and test("\\A[0-9a-f]{12}\\z")) |
+        {id, name: (.name | text(40)), added: (.added | time), seen: (.seen | time), helper: (.helper == true), notify: (.notify == true)}]
+    }' <<< "$BOARD_ANSWER" 2>/dev/null) ||
+    { BOARD_FACTS="" BOARD_WHY="the phone board's answer makes no sense; its log may say more"; return 1; }
+  mapfile -t found < <(jq -r '(.url // ""), .why' <<< "$BOARD_FACTS")
+  BOARD_URL=${found[0]:-} BOARD_WHY=${found[1]:-}
+  [[ -n $BOARD_URL || -n $BOARD_WHY ]] || BOARD_WHY="its address in the LAN is not open yet"
+}
+
+board_address() { # seconds : waits until the address is open; 1 = it is not, and BOARD_WHY says why
+  local end=$(($(canary_monotonic_seconds) + $1))
+  until board_facts && [[ -n $BOARD_URL ]]; do
+    (( $(canary_monotonic_seconds) < end )) || return 1
+    sleep 0.3
+  done
+  # The board can be used, but not without a question first: phones warn about a certificate that nobody vouches for.
+  [[ -z $BOARD_WHY ]] || log warn "board: $BOARD_WHY"
+}
+
+board_port_open() { # port : the board may have it
+  board_port_taken "$1" || return 0
+  # What listens there is our own service, unless that says itself that it could not get the port.
+  board_find && [[ $BOARD_RUNS_ON == "$1" ]] && { ! board_facts || [[ -n $BOARD_URL ]]; }
+}
+
+# ---- the verbs
+cmd_board_on() { # [PORT] : whatever can be refused is refused first; what fails later is taken back, so that it can be tried again
+  local port=${1:-} before="" why last=$((BOARD_FIRST_PORT + BOARD_PORTS_TRIED - 1))
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 1 && $1 =~ ^[1-9][0-9]{3,4}$ && $1 -ge 1024 && $1 -le 65535 ]] || die $EX_USAGE "usage: board-on [PORT] (1024..65535)"
+  fi
+  board_enter
+  board_usable || die $EX_BLOCKED "$BOARD_WHY; nothing was changed"
+  if board_wanted; then before=$(board_port); fi
+  port=${port:-$before}
+  if [[ -n $port ]]; then
+    board_port_open "$port" || die $EX_BLOCKED "port $port is in use by another program on this server (board-on PORT takes another one); nothing was changed"
+  else
+    # The address is shown wherever it is needed, so another program on the usual port is no reason to give up.
+    for ((port = BOARD_FIRST_PORT; port <= last; port++)); do board_port_open "$port" && break; done
+    (( port <= last )) || die $EX_BLOCKED "ports $BOARD_FIRST_PORT to $last are all in use (board-on PORT takes another one); nothing was changed"
+  fi
+  board_remember "$port" || die $EX_BLOCKED "$BOARD_WHY; nothing was changed"
+  if board_service_start "$port" && board_address "$BOARD_ADDRESS_SECONDS"; then
+    log info "the phone board is on: $BOARD_URL"
+    return 0
+  fi
+  why=$BOARD_WHY
+  if [[ -n $before ]]; then
+    [[ $before == "$port" ]] || { board_remember "$before" && board_service_start "$before"; } || log error "board: $BOARD_WHY"
+    die $EX_HEALTH "$why; the phone board stays turned on for port $before"
+  fi
+  rm -f -- "$BOARD_ENABLED"
+  board_service_stop || log error "board: $BOARD_WHY"
+  die $EX_HEALTH "$why; the phone board stays off"
+}
+
+cmd_board_off() { # its settings and the connected devices stay
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: board-off"
+  board_enter
+  rm -f -- "$BOARD_ENABLED"
+  [[ ! -e $BOARD_ENABLED && ! -L $BOARD_ENABLED ]] || die $EX_BLOCKED "the choice cannot be written to the flash drive; nothing was changed"
+  [[ ! -d $BOARD_DIR ]] || sync_path "$BOARD_DIR"
+  board_service_stop || die $EX_HEALTH "$BOARD_WHY; it does not start again by itself"
+  log info "the phone board is off"
+}
+
+cmd_board_start() { # at boot, after an update, and by hand; does nothing unless the owner turned the board on
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: board-start"
+  if ! board_wanted; then printf 'the phone board is turned off; nothing was started\n'; return 0; fi
+  board_enter
+  board_wanted || return 0  # turned off while we waited
+  if [[ -z $BOARD_SHA256 ]]; then
+    # An update to a build without a board: the old one must not stay behind with nobody left to update it.
+    board_service_stop || die $EX_HEALTH "$BOARD_WHY"
+    log info "board: this build has no phone board; nothing was started"
+    return 0
+  fi
+  board_service_start "$(board_port)" || die $EX_HEALTH "$BOARD_WHY"
+  # At boot this may well be earlier than the server's address in the LAN. The service keeps trying, so nobody waits here.
+  if board_address 3; then log info "the phone board runs: $BOARD_URL"
+  else log warn "the phone board runs, but no device can reach it yet: $BOARD_WHY"; fi
+}
+
+cmd_board_stop() { # the service only: the switch stays, board-start and the next boot start it again
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: board-stop"
+  board_enter
+  board_service_stop || die $EX_HEALTH "$BOARD_WHY"
+}
+
+cmd_board_status() { # read-only: one JSON line; "note" says what is wrong, if anything is
+  local state=off port="" version="" note="" rss=0 pid kb
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: board-status"
+  if board_wanted; then state=stopped port=$(board_port); fi
+  if board_find; then
+    for pid in $(pgrep -g "$BOARD_PID"); do
+      kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+      [[ ! $kb =~ ^[0-9]+$ ]] || rss=$((rss + kb))
+    done
+    if [[ $BOARD_RUNS == "$BOARD_SHA256" ]]; then version=$BOARD_VERSION; else note="the version before the last update still runs"; fi
+    if board_listening; then
+      state=running
+      board_usable && board_facts
+      note=${note:-$BOARD_WHY}
+    else
+      state=stopped note="the phone board does not answer at the moment; its log says why"
+    fi
+  elif board_usable; then
+    version=$BOARD_VERSION
+  else
+    state=missing
+    [[ -z $BOARD_SHA256 ]] || note=$BOARD_WHY
+  fi
+  jq -nc --arg state "$state" --argjson facts "${BOARD_FACTS:-null}" --arg pid "$BOARD_PID" --argjson rss "$rss" \
+    --arg version "$version" --arg port "$port" --arg note "$note" '
+    def text: if . == "" then null else . end; def number: if . == "" then null else tonumber end;
+    {state: $state, url: $facts.url, pid: ($pid | number), rss_kb: (if $pid == "" then null else $rss end), version: ($version | text),
+     port: ($port | number), trusted: $facts.trusted, note: ($note | text), devices: ($facts.devices // [])}'
+}
+
+board_reachable() { # for the two verbs about devices, which ask the service and change nothing here: they need no lock
+  board_wanted || die $EX_BLOCKED "the phone board is turned off"
+  board_usable || die $EX_BLOCKED "$BOARD_WHY"
+  board_listening || die $EX_HEALTH "the phone board is not running; turn it on again"
+}
+
+cmd_board_invite() { # a new code that connects one device, as one JSON line; whoever reads that gets in, so it goes into no log
+  local answer
+  [[ $# -eq 0 ]] || die $EX_USAGE "usage: board-invite"
+  board_reachable
+  board_ask invite || die $EX_HEALTH "$BOARD_WHY"
+  # "short" is the address for whoever has to type it: without TLS and a long name, a browser is led on from there.
+  answer=$(jq -sce --arg url "\\A$BOARD_URL_RE#[A-Z2-9]{8}\\z" '
+    def matches($re): type == "string" and test($re); def whole: type == "number" and . == floor;
+    select(length == 1) | .[0] | select(type == "object") | {
+      url, short: (.short | if matches("\\A[0-9.]{7,15}:[1-9][0-9]{0,4}\\z") then . else null end), code, until,
+      qr: (.qr | select(type == "object") | {size, path})
+    } | select((.url | matches($url)) and (.code | matches("\\A[A-Z2-9]{4}-[A-Z2-9]{4}\\z")) and (.until | whole) and
+      (.qr.size | whole) and (.qr.path | matches("\\A[Mhvz0-9 -]+\\z")))' <<< "$BOARD_ANSWER" 2>/dev/null) ||
+    die $EX_HEALTH "the phone board's answer makes no sense; its log may say more"
+  printf '%s\n' "$answer"
+}
+
+cmd_board_disconnect() { # ID, from board-status : that device needs a new code to get in again
+  [[ $# -eq 1 && $1 =~ ^[0-9a-f]{12}$ ]] || die $EX_USAGE "usage: board-disconnect ID (12 hex digits, see board-status)"
+  board_reachable
+  board_ask disconnect --id "$1" || die $EX_HEALTH "$BOARD_WHY"
+}
+
+board_boot() { # the boot of an owner build: detached, so that the board never holds up the array
+  local out="$LOG_DIR/$PLUGIN.log"
+  board_wanted || return 0
+  [[ -d $LOG_DIR && ! -L $LOG_DIR && ! -L $out ]] || { log error "boot: the controller log is not usable; the phone board was not started"; return 1; }
+  log info "boot: the phone board is turned on; starting it (detached)"
+  POLYSEAT_DETACHED=1 setsid -f "$CTL_SELF" board-start >> "$out" 2>&1 < /dev/null 9>&-
+}
+
+board_uninstall() { # the service goes with the plugin; <flash>/board stays like every other setting
+  [[ $POLYSEAT_APPROVAL_MODE == owner ]] && [[ -e $BOARD_PIDFILE || -e $BOARD_SOCK ]] || return 0
+  # In a subshell: whatever goes wrong here must not leave an uninstall half done.
+  ( board_enter
+    board_service_stop || log error "board: $BOARD_WHY" )
+}
+
 # ---------------------------------------------------------------- main ----
 usage() {
   cat >&2 <<'EOF'
 usage: polyseatctl COMMAND [args]
  read-only:  status [--json] | verify [SHA] | health | preflight | diagnose | version
              gpu-preflight [--pci ADDR] [--json]
-             list | metrics | logs [controller|incusd] [N] | config-get
+             list | metrics | logs [controller|incusd|workloads|board] [N] | config-get
  settings:   config-set KEY=VALUE... | config-reset
  service:    start | stop [--emergency] | restart | boot  (owner build: stop first ends a running play session like play-stop --wait 300)
  canary:     canary-smoke --approve (fixed local image; one-shot CPU-only run)
@@ -6435,6 +6936,7 @@ usage: polyseatctl COMMAND [args]
              polyseatd-play --approve (polyseatd builds and runs seats with keyboard, mouse and gamepads; up to 6 h)
  owner mode: play-start [--intel] (default RTX, or Intel iGPU with the RTX available to local AI)
              play-stop [--wait SECONDS] | play-status (aliases of polyseatd-stop/-status, no token)
+             play-extend MINUTES (1..720: moves the running session's end, at most 24 h after its start)
              play-recover (after a session ended without a clean stop: prove nothing runs, restore the host, record it)
              workloads-start | workloads-stop [--wait SECONDS] | workloads-status (the permanent Incus; docs/workloads.md)
              workloads-instance-start NAME | workloads-instance-stop NAME (one listed container; the daemon must be running)
@@ -6442,6 +6944,9 @@ usage: polyseatctl COMMAND [args]
              workloads-recover --approve (reopen a workspace without a clean-stop record, once nothing of it runs)
              runtime-upgrade --approve (the newest bundle on the flash, with both workspaces taken to its Incus version;
                                         everything must be stopped) | runtime-revert --approve (the way back)
+             board-on [PORT] | board-off (the phone board, on one port of this server's LAN address, remembered on the flash; docs/board.md)
+             board-start | board-stop (its service only; start does nothing while it is off) | board-status (as JSON)
+             board-invite (a code that connects one device, as JSON) | board-disconnect ID (that device needs a new code)
  installs (need --approve): stage ARCHIVE MANIFEST SIG | activate SHA | update ARCHIVE MANIFEST SIG
                             rollback | recover | uninstall
 EOF
@@ -6473,10 +6978,11 @@ main() {
     config-get) cmd_config_get; return ;;
     stage | config-set | config-reset | activate | update | rollback | recover | uninstall | start | stop | restart | boot | canary-smoke | seat-image-stage | desktop-smoke | gpu-smoke | steam-smoke | steam-session | steam-session-pin | \
     steam-session-status | steam-session-stop | persist-smoke | daemon-stage | polyseatd-session | polyseatd-play | \
-    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-recover | \
+    polyseatd-status | polyseatd-stop | play-start | play-stop | play-status | play-extend | play-recover | \
     runtime-upgrade | runtime-revert | \
     workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
-    workloads-instance-start | workloads-instance-stop | incus-overview) ;;
+    workloads-instance-start | workloads-instance-stop | incus-overview | \
+    board-on | board-off | board-start | board-stop | board-status | board-invite | board-disconnect) ;;
     *) usage ;;
   esac
   require_mutation_allowed "$cmd" "${args[@]}"
@@ -6509,6 +7015,7 @@ main() {
       polyseatd-status | play-status) cmd_polyseatd_status; return ;;
       polyseatd-stop) cmd_polyseatd_stop; return ;;
       play-stop) cmd_play_stop "${args[@]}"; return ;;
+      play-extend) cmd_play_extend "${args[@]}"; return ;;
       # The permanent workloads daemon has a lock of its own: none of these queues behind a play session.
       workloads-status) cmd_workloads_status; return ;;
       workloads-start) cmd_workloads_start "${args[@]}"; return ;;
@@ -6518,6 +7025,14 @@ main() {
       workloads-instance-stop) cmd_workloads_instance_stop "${args[@]}"; return ;;
       incus-overview) cmd_incus_overview "${args[@]}"; return ;;
       workloads-run) cmd_workloads_run "${args[@]}"; return ;;
+      # So has the phone board, which is used while somebody plays.
+      board-on) cmd_board_on "${args[@]}"; return ;;
+      board-off) cmd_board_off "${args[@]}"; return ;;
+      board-start) cmd_board_start "${args[@]}"; return ;;
+      board-stop) cmd_board_stop "${args[@]}"; return ;;
+      board-status) cmd_board_status "${args[@]}"; return ;;
+      board-invite) cmd_board_invite "${args[@]}"; return ;;
+      board-disconnect) cmd_board_disconnect "${args[@]}"; return ;;
       # A second click must be refused at once, not queued behind the running session for two minutes.
       play-start) play_lock_free || die $EX_PENDING "a play session or another controller operation is already running" ;;
       runtime-upgrade | runtime-revert) play_lock_free || die $EX_PENDING "a play session or another controller operation is running; stop it first" ;;
@@ -6549,11 +7064,14 @@ main() {
     polyseatd-play) cmd_polyseatd_play "${args[@]}"; owner_session_end $? ;;
     play-start) cmd_play_start "${args[@]}" ;;
     play-recover) cmd_play_recover "${args[@]}" ;;
+    play-extend) die $EX_BLOCKED "play-extend needs an owner-mode canary build" ;;
     runtime-upgrade) cmd_runtime_upgrade "${args[@]}" ;;
     runtime-revert) cmd_runtime_revert "${args[@]}" ;;
     workloads-start | workloads-stop | workloads-status | workloads-recover | workloads-run | \
     workloads-instance-start | workloads-instance-stop | incus-overview)
       die $EX_BLOCKED "the workloads daemon needs an owner-mode canary build" ;;
+    board-on | board-off | board-start | board-stop | board-status | board-invite | board-disconnect)
+      die $EX_BLOCKED "the phone board needs an owner-mode canary build" ;;
     start)
       require_no_journal
       read_pointer

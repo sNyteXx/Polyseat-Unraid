@@ -2,7 +2,8 @@
 # WIP / DO NOT USE. Builds the controller/WebUI/event package as a deterministic
 # Slackware-style .txz. Build host only: refuses on Unraid and never installs anything.
 # usage: build-plugin-package.sh VERSION OUTDIR GATE   (GATE: closed | test-host)
-# Optional environment: POLYSEATD_SHA256 (pin the daemon bundle), POLYSEAT_APPROVAL_MODE=signed|owner (default signed).
+# Optional environment: POLYSEATD_SHA256 (pin the daemon bundle), POLYSEAT_APPROVAL_MODE=signed|owner (default signed),
+# POLYSEAT_BOARD=DIR/polyseat-board (owner builds: the phone board as build-board.sh wrote it, with its three companions).
 # Owner approval mode (an Unraid admin's click in the WebUI replaces the signed per-session token) exists only together
 # with GATE canary, and GATE canary is only built here for it: the signed canary package stays build-canary-package.py's.
 set -eu
@@ -33,6 +34,26 @@ case "$gate" in
   *) die 'GATE must be closed or test-host; "open" is reserved for a separately approved release job' ;;
 esac
 if [ ! -d "$outdir" ] || [ -L "$outdir" ]; then die 'OUTDIR must be an existing real directory'; fi
+board=${POLYSEAT_BOARD:-}
+if [ -n "$board" ]; then
+  # A signed build refuses every verb of the board, and on Unraid the files of a package take up memory.
+  [ "$mode" = owner ] || die 'POLYSEAT_BOARD needs POLYSEAT_APPROVAL_MODE=owner: a signed build cannot use the phone board'
+  case "$board" in
+    */polyseat-board) board=${board%/*} ;;
+    *) die 'POLYSEAT_BOARD must be the path of the polyseat-board that build-board.sh wrote' ;;
+  esac
+  for f in polyseat-board polyseat-board.licenses.txt polyseat-board.version SHA256SUMS; do
+    if [ ! -f "$board/$f" ] || [ -L "$board/$f" ]; then die "missing for the phone board: $board/$f"; fi
+  done
+  # The list must name all three: a file it leaves out would pass unseen.
+  [ "$(awk '{printf "%s ", $2}' "$board/SHA256SUMS")" = 'polyseat-board polyseat-board.licenses.txt polyseat-board.version ' ] ||
+    die "the phone board's SHA256SUMS does not list what build-board.sh writes"
+  (cd "$board" && sha256sum --check --strict --status SHA256SUMS) || die "the phone board's files do not match their SHA256SUMS"
+  board_version=$(cat "$board/polyseat-board.version")
+  case "$board_version" in
+    '' | *[!0-9A-Za-z.-]*) die 'the phone board has no usable version' ;;
+  esac
+fi
 # The archive is written after changing into the staging directory, so the path must be absolute.
 outdir=$(cd "$outdir" && pwd -P)
 
@@ -67,6 +88,17 @@ if [ -n "${POLYSEATD_SHA256:-}" ]; then
   sed -i "s/^POLYSEATD_SHA256=\"\"$/POLYSEATD_SHA256=\"$POLYSEATD_SHA256\"/" "$ctl"
   grep -q "^POLYSEATD_SHA256=\"$POLYSEATD_SHA256\"$" "$ctl" || die 'could not pin polyseatd'
 fi
+# The controller runs the board in place, from the package's own directory, and only if it is the program pinned here.
+if [ -n "$board" ]; then
+  mkdir "$dest/bin"
+  cp -- "$board/polyseat-board" "$board/polyseat-board.licenses.txt" "$dest/bin/"
+  for pin in "BOARD_SHA256 $(sha256sum -- "$dest/bin/polyseat-board" | awk '{print $1}')" "BOARD_VERSION $board_version"; do
+    name=${pin%% *}
+    [ "$(grep -c "^$name=\"\"\$" "$ctl")" -eq 1 ] || die "$name line not found exactly once"
+    sed -i "s/^$name=\"\"\$/$name=\"${pin#* }\"/" "$ctl"
+    grep -q "^$name=\"${pin#* }\"\$" "$ctl" || die "could not pin $name"
+  done
+fi
 
 # Normalize every shipped directory, including install/usr/local ancestors.
 # The outer mktemp directory stays private (0700); it is not part of the archive.
@@ -74,6 +106,7 @@ fi
 find "$stage" -mindepth 1 -type d -exec chmod 0755 {} +
 find "$dest" -type f -exec chmod 0644 {} +
 chmod 0755 "$dest/scripts/polyseatctl" "$dest/event/disks_mounted" "$dest/event/stopping_svcs"
+[ -z "$board" ] || chmod 0755 "$dest/bin/polyseat-board"
 printf '%s\n' \
   'polyseat-unraid: Polyseat/Incus runtime controller (WIP, gated)' \
   'polyseat-unraid:' \
