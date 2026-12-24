@@ -135,7 +135,7 @@ const TESTS = {
   },
   async 'room for the seats'(T) {
     const t = await T({ space: 30 }), w = await t.h.watch(), said = () => w.S.alerts?.map(a => `${a.k} ${a.lv} ${a.t}`).join(); await t.till('it has a row of its own', () => same(w.S.pools?.map(p => [p.n, p.size]), [['Seats', 30], ['cache', 928], ['Array', 16762]])); t.is('no word while there is enough', w.S.alerts, []);
-    t.h.room(11); await t.till('little is said while nobody plays, too', () => said() === 'disk 2 Nur noch 11,0 GB Platz für die Seats' && w.S.alerts[0].b === 'Unter 8 GB bricht eine Session sofort ab.'); t.h.room(8.5); await t.till('it gets urgent', () => said() === 'disk 3 Nur noch 8,5 GB Platz für die Seats'); t.h.room(7); await t.till('and too late', () => /startet erst wieder/.test(w.S.alerts[0]?.b)); t.h.room(13); await t.till('it stays until there is room again', () => said() === 'disk 2 Nur noch 13,0 GB Platz für die Seats'); t.h.room(14); await t.till('then goes', () => w.S.alerts.length === 0); await t.done();
+    t.h.room(11); await t.till('little is said while nobody plays, too', () => said() === 'disk 2 Nur noch 11,0 GB Platz' && w.S.alerts[0].b === 'Unter 8 GB gehen die Seats sofort aus.'); t.h.room(8.5); await t.till('it gets urgent', () => said() === 'disk 3 Nur noch 8,5 GB Platz'); t.h.room(7); await t.till('and too late', () => w.S.alerts[0]?.b === 'Erst ab 8 GB startet Polyseat wieder.'); t.h.room(13); await t.till('it stays until there is room again', () => said() === 'disk 2 Nur noch 13,0 GB Platz'); t.h.room(14); await t.till('then goes', () => w.S.alerts.length === 0); await t.done();
   },
   /* No phone can be reached from here. What counts is that each message is tried, and when. */
   async 'notifications'(T) {

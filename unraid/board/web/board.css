@@ -41,9 +41,9 @@ small { font-size: 14px; color: var(--dim); font-weight: 400 }
 .note > span { flex: 1; min-width: 0 } .note b { display: block; font-weight: 500; line-height: 1.2 } .note small { display: block; line-height: 1.25; margin-top: 2px }
 .note.hot { background: var(--ink); color: var(--on) } .note.hot small { color: rgba(20,17,20,.72) }
 .note.hot .pill { background: var(--on); color: var(--ink) } .note.hot .pill.quiet { background: rgba(20,17,20,.1); color: var(--on) }
-.note .pill { padding: 0 15px }
+.note .pill { padding: 0 15px } .note { position: relative } .note .look { width: 44px; padding: 0; display: grid; place-items: center } .look::after { content: ""; position: absolute; inset: 0 }
 
-.hero { position: relative; flex: 1 1 280px; min-height: 230px; margin: 0 calc(var(--pad) * -1) }
+.hero { position: relative; flex: 1 1 280px; min-height: 230px; margin: 0 calc(var(--pad) * -1) } .notes:not(:empty) ~ .hero { min-height: 196px } .p-start:has(.note) { gap: 10px }
 .hero canvas, .lead { position: absolute; inset: 0; width: 100%; height: 100% }
 .lead { pointer-events: none } .lead path { fill: none; stroke: rgba(244,241,236,.42); stroke-width: 1 } .lead circle { fill: var(--ink) }
 .ro { position: absolute; display: flex; flex-direction: column; gap: 5px; pointer-events: none }

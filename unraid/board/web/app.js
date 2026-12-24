@@ -232,7 +232,7 @@ function notes() {
   const p = S.play || {}, out = U.link === 'off' ? [] : (S.pair || []).map(x => h`<div class="note hot" data-key="p${x.id}">${ic('link')}<span><b>${x.name} möchte zu ${seats().find(s => s.n === x.seat)?.label || x.seat}</b></span><button class="pill" data-act="pairing" data-v="${x.id}">PIN eingeben</button></div>`);
   for (const a of U.link === 'off' ? [] : [...S.alerts || []].sort((a, b) => b.lv - a.lv)) {
     const pill = (act, v, t, q) => h`<button class="pill${q && ' quiet'}" data-act="${act}" data-v="${v}">${t}</button>`;
-    const look = () => pill('tab', 'system', 'Ansehen'), does = { ram: look, disk: look, end: () => p.extend && pill('extend', 60, '+1 h'), sleep: () => [pill('sleep', 30, '+30 min'), pill('sleep', 0, 'Aus', true)] }[a.k];
+    const look = () => h`<button class="pill look" data-act="tab" data-v="system" aria-label="Ansehen">${ic('go')}</button>`, does = { ram: look, disk: look, end: () => p.extend && pill('extend', 60, '+1 h'), sleep: () => [pill('sleep', 30, '+30 min'), pill('sleep', 0, 'Aus', true)] }[a.k];
     if (does) out.push(h`<div class="note${a.lv > 1 && ' hot'}" data-key="a${a.k}">${ic({ ram: 'warn', disk: 'warn', sleep: 'moon' }[a.k] || 'later')}<span><b>${a.t}</b>${a.b && h`<small>${a.b}</small>`}</span>${does()}</div>`);
   }
   part('notes', out);

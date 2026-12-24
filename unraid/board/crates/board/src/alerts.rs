@@ -142,11 +142,11 @@ impl Alerts {
             (m.room, m.room_said) = (None, false);
             return;
         };
-        let t = format!("Nur noch {} GB Platz für die Seats", german(free));
+        let t = format!("Nur noch {} GB Platz", german(free));
         let b = if free < ROOM {
-            format!("Polyseat startet erst wieder, wenn mehr als {ROOM} GB frei sind.")
+            format!("Erst ab {ROOM} GB startet Polyseat wieder.")
         } else {
-            format!("Unter {ROOM} GB bricht eine Session sofort ab.")
+            format!("Unter {ROOM} GB gehen die Seats sofort aus.")
         };
         m.room = Some(Alert {
             k: "disk",
