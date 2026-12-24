@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ pub struct Seat {
     pub pid: i32,
     pub uid: u32,
     root: PathBuf,
+    cut: Arc<Mutex<Vec<IpAddr>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +70,7 @@ fn gone() -> io::Error {
 
 impl Seat {
     pub fn find(paths: &Paths, name: &str) -> io::Result<Option<Seat>> {
-        let seat = Seat { name: name.into(), pid: 0, uid: 1000, root: paths.root.clone() };
+        let seat = Seat { name: name.into(), pid: 0, uid: 1000, root: paths.root.clone(), cut: Arc::default() };
         Ok(seat.now().ok().and_then(|v| v["run"].as_i64()).map(|run| Seat { pid: run as i32, ..seat }))
     }
 
@@ -100,7 +102,32 @@ impl Seat {
             Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
             one => one.as_str().into_iter().collect(),
         };
-        Ok((!all.is_empty()).then(|| all.iter().filter_map(|p| p.parse().ok()).collect()))
+        let cut = self.cut.lock().unwrap().clone();
+        Ok((!all.is_empty()).then(|| all.iter().filter_map(|p| p.parse().ok()).filter(|p| !cut.contains(p)).collect()))
+    }
+
+    /// Like the real one it returns when Sunshine has let go, which is said by the test: these are no longer in the list.
+    pub fn cut(&self, who: &[IpAddr]) -> io::Result<()> {
+        self.told(&json!(["cut", who]))?;
+        if self.now()?["uncut"] == true {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let set = |to: &[IpAddr]| *self.cut.lock().unwrap() = to.to_vec();
+        set(who);
+        let there = |all: Value| who.iter().any(|ip| all["peer"].to_string().contains(&format!("\"{ip}\"")));
+        for _ in 0..100 {
+            if !there(self.now()?) {
+                set(&[]);
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        set(&[]);
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    pub fn pardon(&self) -> io::Result<()> {
+        fs::write(self.root.join(format!("seatio/{}.pardon", self.name)), self.pid.to_string())
     }
 
     pub fn windows(&self) -> io::Result<Vec<Window>> {

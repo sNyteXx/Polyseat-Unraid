@@ -5,8 +5,10 @@
 //! - It opens an entry only while none is open. Everybody after that joins the one that is.
 //! - Its commands for the size, the frame rate and the note about who plays run for whoever comes while nobody else is
 //!   there. For one who joins they do not.
-//! - A device whose permission is taken away loses its stream at once, and the others do not notice. If it was the last
-//!   one, the entry ends too, and with it the game.
+//! - A device that is not to be reached for five seconds loses its stream. The others do not notice, and the game goes on
+//!   even if it was the last one. [`seatio::Seat::cut`] is that.
+//! - A device whose permission is taken away loses its stream at once. But if it is the last one, the entry ends too, and
+//!   with it the game, and whoever else was there may have left a second ago without anybody knowing it yet.
 //! - When the entry is closed, every stream ends.
 
 use std::net::IpAddr;
@@ -19,15 +21,18 @@ use serde_json::{Value, json};
 use crate::app::{App, Note};
 use crate::config::{Device, Open};
 use crate::devices::{Goal, Told};
-use crate::games::{self, Client, Game, Shelf};
+use crate::games::{self, Game, Shelf};
 use crate::jobs::{self, No, OFF, Plan, Run, Way, begin};
 use crate::play::State;
-use crate::seats::{AppView, DESKTOPS, SeatView};
+use crate::seats::{AppView, DESKTOPS, SeatView, Turn};
 use crate::util::{self, lock, read};
 use crate::watch;
 use crate::words::DIRTY;
 
 const SUNSHINE_WEB: u16 = 47990;
+
+/// How the programs begin that Sunshine runs in a seat.
+const BIN: &str = "/usr/local/bin/polyseat";
 
 pub struct Go {
     pub device: String,
@@ -186,19 +191,16 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     if !here && sleeps(app, &d) {
         plan = plan.step("wake", format!("Warten, bis {} wach ist", d.name), 10);
     }
-    let gone = format!("Bild {} beenden", at(app, &others));
-    let obey = obey(app, &others);
-    // What Sunshine closes takes every picture with it.
-    let closes = !here && !stays && (differs || joins && running.is_none() && !obey);
-    let leaves = joins && !stays && !closes;
-    let cuts = leaves && two && !obey;
-    if leaves && !cuts {
-        plan = plan.step("leave", gone.clone(), 4);
-    }
     if let Some(old) = ends {
         plan = plan.step("quit", format!("„{old}“ beenden"), 8);
-    } else if closes && joins {
-        plan = plan.step("quit", gone.clone(), 4);
+    }
+    // What is closed takes every picture with it.
+    if joins && !stays && !differs {
+        plan = plan.step(
+            "leave",
+            format!("Bild {} beenden", at(app, &others)),
+            ending(app, &others),
+        );
     }
     if starts && (here || stays) {
         plan = plan.step("launch", format!("„{what}“ starten"), 2);
@@ -207,9 +209,6 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
         plan = plan
             .step("open", format!("Moonlight am {} öffnen", d.name), 5)
             .step("picture", "Auf das Bild warten", 8);
-    }
-    if cuts {
-        plan = plan.step("cut", gone, 3);
     }
     if fronts {
         plan = plan.step(
@@ -330,27 +329,22 @@ fn to_screen(
             r => r,
         };
     }
-    let mut old = !stays && !others.is_empty();
-    let mut asked = false;
-    if !here {
-        let goal = goal(app, &v, &shelf, new.as_ref().filter(|_| !inside))?;
-        if ends && !inside {
-            close(run, &v)?;
-            old = false;
-        } else if old {
-            old = !clear(run, &v, &others, at_stake(&v, &shelf).is_none())?;
-            asked = true;
+    let leaves = !stays && !others.is_empty();
+    if here {
+        // Somebody has opened it there while the others still had the picture.
+        if leaves {
+            end(run, &v, |id| id != d.id)?;
+            resize(app, name, d);
         }
-        show(run, d, &v, &goal)?;
+        return Ok(());
     }
-    if old {
-        run.step("cut");
-        if asked || !obey(app, &others) || !dismissed(run, name, &others)? {
-            cut(run, name, &others, std::slice::from_ref(&d.id))?;
-        }
-        resize(app, name, d);
+    let goal = goal(app, &v, &shelf, new.as_ref().filter(|_| !inside))?;
+    if ends && !inside {
+        close(run, &v)?;
+    } else if leaves {
+        end(run, &v, |_| true)?;
     }
-    Ok(())
+    show(run, d, &v, &goal)
 }
 
 /// What Moonlight has to open: the new entry, or else the one Sunshine has open, by its own number for it. A desktop if
@@ -565,50 +559,34 @@ fn which(app: &App, v: &SeatView, device: Option<String>, question: &str) -> Res
     }
 }
 
+/// How long it takes to end these, in seconds.
+fn ending(app: &App, ids: &[String]) -> u32 {
+    if obey(app, ids) { 4 } else { 7 }
+}
+
 /// Ends the picture on one device. The game goes on.
 pub fn leave(app: &Arc<App>, name: &str, device: Option<String>) -> Result<u64, No> {
     let v = app.seats.view(name).ok_or("Diesen Seat gibt es nicht")?;
-    let shelf = app.seats.shelf(name).ok_or("Diesen Seat gibt es nicht")?;
     let id = which(app, &v, device, "Wo soll das Bild enden?")?;
-    let place = at(app, std::slice::from_ref(&id));
-    let left = others(&v, &id);
-    if v.streams.iter().filter(|s| **s == id).count() > 1 {
-        return Err("Dort sind mehrere Geräte, die das Board nicht auseinanderhalten kann".into());
-    }
-    let own = obey(app, std::slice::from_ref(&id));
-    if !own && left.is_empty() && at_stake(&v, &shelf).is_some() {
-        return Err(No::Because(format!(
-            "Beende den Stream {place} selbst. Von hier aus ginge das nur zusammen mit dem Spiel."
-        )));
-    }
-    let mut plan = Plan::new("leave", format!("Bild {place} beenden")).step(
+    let ids = std::slice::from_ref(&id);
+    let mut plan = Plan::new("leave", format!("Bild {} beenden", at(app, ids))).step(
         "leave",
         "Den Stream dort beenden",
-        4,
+        ending(app, ids),
     );
     plan.dev.clone_from(&id);
     plan.seat.clone_from(&v.n);
     begin(app, plan, move |run| {
         let (app, name) = (&run.app, &v.n);
-        run.step("leave");
-        let these = std::slice::from_ref(&id);
-        if !(own && dismissed(run, name, these)?) {
-            match app.seats.watched(name)? {
-                None => {}
-                Some(now) if now.len() > 1 => cut(run, name, these, &left)?,
-                Some(_) => {
-                    // A game may have begun since somebody asked for this.
-                    watch::seats(app);
-                    let free = |v: &SeatView| at_stake(v, &shelf).is_none();
-                    let v = app.seats.view(name).filter(free);
-                    close(run, &v.ok_or_else(|| still(&place))?)?;
-                }
-            }
-        }
+        // A game may have begun since somebody asked for this, or another device come.
+        let look = || {
+            watch::seats(app);
+            app.seats.view(name).ok_or("Diesen Seat gibt es nicht mehr")
+        };
+        end(run, &look()?, |x| x == id)?;
         // The one that is left gets the size it would have had alone.
-        watch::seats(app);
-        if let Some(v) = app.seats.view(name)
-            && let [last] = &v.streams[..]
+        let v = look()?;
+        if let [last] = &v.streams[..]
             && v.app.as_ref().is_some_and(|a| a.dev != *last)
             && let Some(d) = app.device(last)
         {
@@ -618,44 +596,73 @@ pub fn leave(app: &Arc<App>, name: &str, device: Option<String>) -> Result<u64, 
     })
 }
 
-fn still(place: &str) -> String {
-    format!("Der Stream {place} läuft noch")
-}
-
-/// Lets go of the pictures there are before somebody else comes, and of the entry with them if that is `free`. False: nobody
-/// but Sunshine can end them, and only once the new one is there.
-fn clear(run: &Run, v: &SeatView, others: &[String], free: bool) -> Result<bool, String> {
+/// Ends the pictures on some of the devices, for whom `which` is true. Whatever game there is goes on.
+fn end(run: &Run, v: &SeatView, which: impl Fn(&str) -> bool) -> Result<(), String> {
     let (app, name) = (&run.app, &v.n);
-    if app.seats.watched(name)?.is_none() {
-        return Ok(true);
-    }
-    if obey(app, others) {
-        run.step("leave");
-        if dismissed(run, name, others)? {
-            return Ok(true);
+    run.step("leave");
+    let devices = app.store.get(|c| c.devices.clone());
+    let Some(all) = app.seats.viewers(name, &devices)? else {
+        return Ok(());
+    };
+    // Somebody is there, but nobody can tell who.
+    let unknown = all.is_empty();
+    let named: Vec<_> = if unknown {
+        v.streams.clone()
+    } else {
+        all.iter().map(|(_, id)| id.clone()).collect()
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for id in named.into_iter().filter(|id| which(id)) {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
-    if free {
-        close(run, v)?;
-        return Ok(true);
+    if ids.is_empty() {
+        return Ok(());
     }
-    if games::shares(&app.paths, name) {
-        return Ok(false);
+    let last = all.iter().all(|(_, id)| which(id));
+    let all = all.into_iter().filter(|(_, id)| which(id));
+    let these: Vec<_> = all.map(|(ip, _)| ip).collect();
+    // The device itself does it best: its Moonlight does not take it for an error then.
+    if obey(app, &ids) && dismissed(run, name, &ids, &these)? {
+        return Ok(());
     }
-    run.step("leave");
-    let place = at(app, others);
+    let shelf = app.seats.shelf(name).unwrap_or_default();
+    if last && at_stake(v, &shelf).is_none() {
+        return close(run, v);
+    }
+    if !unknown {
+        let (seat, who) = (app.seats.open(name)?, these.clone());
+        let done = run.beside(move |_| seat.cut(&who).map_err(|e| e.to_string()));
+        match run.wait(60, "it takes too long", || lock(&done).clone()) {
+            Err(e) if e != OFF => crate::log!("the picture cannot be ended: {e}"),
+            r => return r,
+        }
+    }
+    let place = at(app, &ids);
     run.hint(&format!(
         "Beende den Stream {place}. Das Spiel läuft weiter."
     ));
-    run.wait(180, &still(&place), || match app.seats.watched(name) {
-        Ok(None) => Some(Ok(true)),
-        Ok(Some(_)) => None,
-        Err(e) => Some(Err(e)),
+    run.wait(
+        180,
+        &format!("Der Stream {place} läuft noch"),
+        || match app.seats.watched(name) {
+            Ok(now) => gone(now, &these).then_some(Ok(())),
+            Err(e) => Some(Err(e)),
+        },
+    )
+}
+
+/// Whether nothing is heard any more of `these`. If it is not known who they are, nobody at all may be there.
+fn gone(now: Option<Vec<IpAddr>>, these: &[IpAddr]) -> bool {
+    // An empty list is somebody, and nobody can tell who.
+    now.is_none_or(|now| {
+        !now.is_empty() && !these.is_empty() && !now.iter().any(|ip| these.contains(ip))
     })
 }
 
 /// Tells these devices to end their streams, and waits until nothing is heard of them any more. False if one does not.
-fn dismissed(run: &Run, name: &str, ids: &[String]) -> Result<bool, String> {
+fn dismissed(run: &Run, name: &str, ids: &[String], these: &[IpAddr]) -> Result<bool, String> {
     let app = &run.app;
     let home = app.store.get(|c| c.home.clone());
     let told: Vec<_> = ids
@@ -666,24 +673,13 @@ fn dismissed(run: &Run, name: &str, ids: &[String]) -> Result<bool, String> {
             run.beside(move |app| app.devices.leave(&d, &home).map_err(|e| of(&d, e)))
         })
         .collect();
-    let devices = app.store.get(|c| c.devices.clone());
-    let silent = |now: Option<Vec<IpAddr>>| {
-        now.is_none_or(|now| {
-            let stays = |ip: &IpAddr| {
-                app.seats
-                    .at(&devices, *ip)
-                    .is_some_and(|d| !ids.contains(&d))
-            };
-            !now.is_empty() && now.iter().all(stays)
-        })
-    };
     let heard = told
         .iter()
         .try_for_each(|done| run.wait(40, "keine Antwort", || lock(done).clone()))
         .and_then(|()| {
             run.wait(20, "der Stream läuft weiter", || {
                 match app.seats.watched(name) {
-                    Ok(now) => silent(now).then_some(Ok(())),
+                    Ok(now) => gone(now, these).then_some(Ok(())),
                     Err(e) => Some(Err(e)),
                 }
             })
@@ -696,68 +692,6 @@ fn dismissed(run: &Run, name: &str, ids: &[String]) -> Result<bool, String> {
             Ok(false)
         }
     }
-}
-
-/// Has Sunshine end the streams to these devices, and not to those that are `left`. One of those has to be there: when the
-/// last stream goes like this, the game goes, too.
-fn cut(run: &Run, name: &str, ids: &[String], left: &[String]) -> Result<(), String> {
-    let app = &run.app;
-    let place = at(app, ids);
-    let shelf = app
-        .seats
-        .shelf(name)
-        .ok_or("Diesen Seat gibt es nicht mehr")?;
-    let devices = app.store.get(|c| c.devices.clone());
-    let owns = |ids: &[String], c: &Client| {
-        let of = |d: &&Device| ids.contains(&d.id) && d.clients.contains(&c.n);
-        devices.iter().any(|d| of(&d))
-    };
-    // If it is not known who that is, it is anybody but those that stay.
-    let known = ids.iter().all(|id| devices.iter().any(|d| d.id == *id));
-    let these = shelf
-        .clients
-        .iter()
-        .filter(|c| c.on && !owns(left, c) && (!known || owns(ids, c)));
-    let stays = |ip: &IpAddr| {
-        let id = app.seats.at(&devices, *ip).unwrap_or_default();
-        !ids.contains(&id)
-    };
-    let before = app.seats.watched(name)?.unwrap_or_default().len();
-    for c in these {
-        let there = app.seats.watched(name)?.unwrap_or_default();
-        if !there.iter().any(stays) {
-            return Err(still(&place));
-        }
-        if there.len() == 1 {
-            return Ok(());
-        }
-        let permit = |on: bool| {
-            let body = json!({ "uuid": c.id, "enabled": on });
-            sunshine(app, name, "/api/clients/update", &body, 15)
-        };
-        let gone = permit(false);
-        // Whatever came of that: without this the device could never come back.
-        let mut back = permit(true);
-        for _ in 0..4 {
-            if back.is_ok() || !app.hub.pause(Duration::from_secs(1)) {
-                break;
-            }
-            back = permit(true);
-        }
-        back.map_err(|e| {
-            format!(
-                "Sunshine lässt „{}“ nicht wieder zu ({e}). Das geht dort unter Clients.",
-                c.n
-            )
-        })?;
-        gone?;
-    }
-    // A Moonlight that has lost its stream like this goes on calling for ten seconds before it notices.
-    run.wait(25, &still(&place), || match app.seats.watched(name) {
-        Ok(Some(now)) => (now.len() + ids.len() <= before).then_some(Ok(())),
-        Ok(None) => Some(Err("Alle Bilder sind weg".into())),
-        Err(e) => Some(Err(e)),
-    })
 }
 
 // ---------------------------------------------------------------------- size
@@ -792,7 +726,35 @@ pub fn fit(app: &App, name: &str, device: Option<String>) -> Result<(), No> {
     let d = app.device(&id).filter(|d| mode(&d.mode).is_some()).ok_or(
         "Dieses Gerät hat seine Bildgröße noch nie genannt. Starte dort einmal etwas direkt in Moonlight.",
     )?;
+    if v.streams.len() > 1 && !games::shares(&app.paths, name) {
+        return Err(No::Because(format!(
+            "Solange mehrere Geräte zuschauen, kann das Sunshine auf {} dabei abstürzen. Beende das Bild erst auf den anderen.",
+            v.label
+        )));
+    }
     Ok(settle(app, name, &d)?)
+}
+
+/// After every look at the seats: whoever joins a stream or stays behind has no way to tell the seat.
+pub fn tend(app: &App) {
+    let rate = |id: &str| app.device(id).and_then(|d| mode(&d.mode)).map(|m| m.2);
+    for (name, turn) in app.seats.turns(rate) {
+        match turn {
+            Turn::Alone(id) => {
+                if let Some(d) = app.device(&id) {
+                    resize(app, &name, &d);
+                }
+            }
+            // A game that would draw more of them only has a longer queue on the slower screen.
+            Turn::Rate(fps) => {
+                let line = format!("{BIN}-fps {fps}");
+                let told = app.seats.open(&name).map(|s| s.exec(&line));
+                if let Err(e) = told.and_then(|r| r.map_err(|e| e.to_string())) {
+                    crate::log!("{name} keeps its frame rate: {e}");
+                }
+            }
+        }
+    }
 }
 
 /// The same for a picture that has moved. What cannot be done stays as it is: there is a picture, only not as large as it
@@ -813,7 +775,16 @@ fn settle(app: &App, name: &str, d: &Device) -> Result<(), String> {
         .clients
         .iter()
         .find(|c| c.on && d.clients.contains(&c.n));
-    let of = app.seats.view(name).and_then(|v| v.app).unwrap_or_default();
+    let v = app.seats.view(name).unwrap_or_default();
+    let of = v.app.unwrap_or_default();
+    // Sunshine takes up another frame rate only along with another size. If the size stays, it is a little smaller for a
+    // moment.
+    let first = if of.fps != fps && v.out.is_some_and(|o| (o.w, o.h) == (w, h)) {
+        let less = w.saturating_sub(2);
+        format!("SUNSHINE_CLIENT_WIDTH={less} {BIN}-resize; sleep 0.4; ")
+    } else {
+        String::new()
+    };
     let env = environment(
         &AppView {
             w,
@@ -824,11 +795,14 @@ fn settle(app: &App, name: &str, d: &Device) -> Result<(), String> {
         },
         client.map(|c| c.n.as_str()),
     );
-    let bin = "/usr/local/bin/polyseat";
     app.seats
         .open(name)?
-        .exec(&format!("{env}; {bin}-resize; {bin}-fps; {bin}-session"))
-        .map_err(|e| e.to_string())
+        .exec(&format!(
+            "{env}; {first}{BIN}-resize; {BIN}-fps; {BIN}-session"
+        ))
+        .map_err(|e| e.to_string())?;
+    app.seats.fits(name);
+    Ok(())
 }
 
 /// What Sunshine tells the programs it starts.
@@ -974,6 +948,17 @@ mod tests {
         assert_eq!(arrived(&before, Some(vec![])), None, "it may be them");
         let now = vec![ip(2), ip(3)];
         assert_eq!(arrived(&before, Some(now)), Some(Some(ip(3))));
+    }
+
+    #[test]
+    fn who_has_to_be_gone() {
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        assert!(gone(None, &[ip(1)]));
+        assert!(gone(None, &[]));
+        assert!(gone(Some(vec![ip(2)]), &[ip(1)]));
+        assert!(!gone(Some(vec![ip(2), ip(1)]), &[ip(1)]));
+        assert!(!gone(Some(vec![]), &[ip(1)]), "it may be the one");
+        assert!(!gone(Some(vec![ip(2)]), &[]), "so may this");
     }
 
     #[test]

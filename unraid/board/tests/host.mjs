@@ -168,14 +168,12 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
     // What every Moonlight asks Sunshine, without a login.
     h.asks = 0; const info = createServer((q, r) => { h.asks++; if (h.open === null || q.url !== '/serverinfo') return q.socket.destroy(); r.setHeader('Content-Type', 'application/xml'); r.end(`<?xml version="1.0" encoding="utf-8"?>\n<root status_code="200"><hostname>Seat 1</hostname><currentgame>${h.open}</currentgame></root>`); });
     await new Promise((d, no) => { info.on('error', no); info.listen(47989, ip, d); }); h.closed.push(() => { info.closeAllConnections(); info.close(); });
-    // Its own page, the way the board ends what it started. When the entry is closed every stream ends, and when the last stream is taken away so does the entry.
-    const over = () => { h.show('seat1', { peer: null, game: null, windows: [] }, null); h.open = 0; }, lives = { c1: '192.168.77.9', c2: '192.168.77.30', c3: '192.168.77.20' };
+    // Its own page, the way the board ends what it started. When the entry is closed every stream ends.
+    const over = () => { h.show('seat1', { peer: null, game: null, windows: [] }, null); h.open = 0; };
     const sun = createTls({ key, cert }, (q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => {
       h.sun = [...(h.sun || []), [q.method, q.url, q.headers.authorization, b]]; if (q.headers.authorization !== `Basic ${Buffer.from('polyseat:geheim-seat1').toString('base64')}`) { r.writeHead(401); return r.end(); }
-      if (q.url === '/api/apps/close') over(); else if (q.url === '/api/clients/update') {
-        const { uuid, enabled } = JSON.parse(b), f = `${seatRoot('seat1')}/home/player/.config/sunshine/sunshine_state.json`, all = JSON.parse(readFileSync(at(f))); if (enabled && h.stuck > 0) { h.stuck--; return r.end('{"status":false,"error":"not now"}'); }
-        all.root.named_devices.find(d => d.uuid === uuid).enabled = enabled; put(f, all); const { peer } = JSON.parse(readFileSync(at('seatio/seat1.json'))), left = [peer || []].flat().filter(x => x !== lives[uuid]); if (!enabled && peer) left.length ? h.show('seat1', { peer: left }) : over();
-      } r.end('{"status":true}'); }); });
+      if (q.url === '/api/apps/close') over();
+      r.end('{"status":true}'); }); });
     await new Promise((d, no) => { sun.on('error', no); sun.listen(47990, ip, d); }); h.closed.push(() => { sun.closeAllConnections(); sun.close(); });
   }
 

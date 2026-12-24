@@ -143,11 +143,26 @@ who can do it, in this order:
 1. Something else is to start: Sunshine closes the entry that is open, and every stream ends with it.
 2. The board opens Moonlight on that device: then it also ends the stream there.
 3. Nothing runs that could be lost, only a desktop: as 1.
-4. Two devices are possible (below): the new one opens first, and as soon as it has the picture the board has Sunshine
-   end the other stream. For that it takes away the permission of that device and gives it back at once
-   (`/api/clients/update`). Never the last stream: with that one Sunshine ends the game as well.
-5. Somebody has to end the stream there by hand. The board says so, waits for three minutes and gives up after that, and
-   nothing has changed.
+4. The board cuts the device off (below), and nobody has to do anything there. This takes about six seconds.
+5. If not even that works, somebody has to end the stream there by hand. The board says so, waits for three minutes and
+   gives up after that, and nothing has changed.
+
+The new device gets the picture when the old one has lost it. What works for a move also works for *Bild beenden* alone,
+and the game goes on without anybody watching.
+
+**Cut off** is a device by a route in the seat's own network that leads everything meant for it back into the seat
+(`ip route … dev lo proto 213`, `Seat::cut` in `crates/seatio/src/stream.rs`). Sunshine gets no answer from it any more
+and lets go of its stream after five seconds, as it does when a device loses its Wi-Fi. The board sees that nothing goes
+there any more and makes the route a dead end (`blackhole`), and from an address without a way to it the seat takes
+nothing. That matters: the old Moonlight calls for four more seconds, Sunshine would take this for a part of the next
+stream, not be able to read it and end that one. Moonlight says after ten seconds that the connection is gone, and three
+seconds later the route goes, and the device may come back. Everybody else who watches notices nothing.
+
+The seat hears the old device all the same if it uses IPv6, or if somebody has set `rp_filter` to 0 in the seat (systemd
+sets it to 2). There the next one has to wait until the old one has given up, thirteen seconds instead of six. If the
+board itself ends in the middle of all this, it removes the routes when it starts again. Sunshine's own way would be to
+take away the permission of the device for a moment (`/api/clients/update`), but if that was the last stream the game ends
+with it.
 
 **Two devices at once** need a Sunshine that loads CUDA's functions only once. The one in the seats, 2026.914.233613-1.2,
 does it anew for every stream while the streams that are there use them, and about one time in three that is the end of
@@ -155,9 +170,12 @@ all of them (upstream #6014, corrected on 2026-11-08). The board looks at the ve
 seat, and offers both only from the build 1.3 of that release or from Sunshine 2026.1109 on (`games::shares`).
 
 There is one picture, so both see the same, in the size and at the rate of the one that came first: Sunshine runs its
-commands for that only when a device comes while no other one is there. The board does the same for a device that is left
-alone because the board has ended the other pictures. For one that is left alone because somebody has ended a stream by
-hand, and at any other time, there is *Bild anpassen*. The board needs to have met a device alone once to know its size.
+commands for that only when a device comes while no other one is there. The board does what is missing, no matter whether
+it has sent the picture there or somebody has opened Moonlight by hand. While several devices watch, no game draws more
+pictures a second than the slowest of them can show. When only one of them is left, the picture takes its size and its
+rate, ten seconds later, because Sunshine may need so long to let go of a device that just vanished. *Bild anpassen* does
+it at any time, except while several devices watch and the older Sunshine might crash over it. The board needs to have met
+a device alone once to know its size.
 
 Who has the picture is not in Sunshine's interface, and nothing keeps a connection open during a stream. But every
 Moonlight says twice a second where its video is to go. While Sunshine streams, the board listens for that in the seat's
@@ -169,10 +187,11 @@ when Sunshine wrote its name down, or if the board had just sent the picture to 
 Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
 on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
 game was started from another one, and closes it in Sunshine before something else starts. Polyseat's own note about the
-stream is gone a minute after it ends, and then only Sunshine knows which entry it has open. It is asked, the way every
-Moonlight asks it, when something is about to be sent to a screen and at no other time: polyseatd takes a connection to
-that port for somebody who watches, and would let the seat run for longer. An entry whose game is over, because it was
-left or because it crashed, counts for nothing: its game starts anew.
+stream is gone a minute after it ends, and a Sunshine that has crashed leaves the note, but has nothing open any more. So
+when nobody watches, Sunshine itself is asked which entry it has open, the way every Moonlight asks it, when something is
+about to be sent to a screen and at no other time: polyseatd takes a connection to that port for somebody who watches, and
+would let the seat run for longer. An entry whose game is over, because it was left or because it crashed, counts for
+nothing: its game starts anew.
 
 A seat nobody watches is switched off by polyseatd if the owner set a standby, and a game from outside of Steam's
 libraries ends with it ([plugin-owner-mode.md](plugin-owner-mode.md), *Seats that nobody uses*). The board says until when
@@ -189,7 +208,8 @@ no shell takes its command apart.
 
 ## What the board does in a seat by itself
 
-Two things, in every seat that runs, and nothing of it is a setting.
+Three things, in every seat that runs, and nothing of it is a setting. The third is the size and the rate of the picture
+when several devices watch, or one of them stays behind (see above).
 
 **A program somebody added to Steam themselves gets an entry.** Polyseat asks Steam for the games it has installed, and
 such a program is not among them: Steam keeps it in a file of its own (`shortcuts.vdf`) and tells nobody. It was in no
@@ -222,7 +242,7 @@ puts that beside the window in front.
 | Play session | the files in `/var/run/polyseat-unraid/` that `polyseatctl play-status` reads |
 | Start, stop, recover, extend | `polyseatctl` with a fixed argument list |
 | Seats, pairing | polyseatd's own HTTPS API on the LAN address, certificate pinned |
-| The entry that is open | Polyseat's note in the seat: for whom, which size. Once that is gone Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
+| The entry that is open | Polyseat's note in the seat: for whom, which size. When nobody watches, Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
@@ -341,7 +361,7 @@ A helper has a key of another kind, which is good for these three and nothing el
 |---|---|
 | `GET /api/helper/next?v=1&wait=` | waits up to `wait` seconds (25 without it, 900 at most) for something to do. 204 is nothing, otherwise `{"id", "cmd": "open", "host", "app", "uuid", "app_id"}` with the seat's address, read fresh, and the entry's name, and both once more as the numbers Moonlight knows them by; or `{"id", "cmd": "leave"}`, and from `v=2` on also `"cmd": "front"`: bring the stream to the front |
 | `POST /api/helper/done` | `{"id", "ok": true}`, with `"locked": true` if nobody sees it before the screen is unlocked, or `{"id", "ok": false, "error"}` |
-| `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what somebody has to do there first (`moonlight`, `overlay`, `battery`, `notify`). The sheet of the device shows it. The one for Windows does not say this |
+| `POST /api/helper/hello` | `{"model", "system", "moonlight", "missing"}`: what it is on, which Moonlights are there, and what is missing there: `moonlight`, `overlay` and `battery`, which the sheet of the device shows for somebody to do, and `notify`, which it can do without. The one for Windows does not say this |
 
 `GET /helper/windows.ps1?code=` is the Windows helper with the board's address and its key in it, once per code; with the
 key itself a helper gets it again. The one for Android is the same file for everybody, `GET /helper/android.apk`, and gets
@@ -415,6 +435,10 @@ Seen on a real server on 24 December 2026:
   seats. The board read there what Moonlight had to say about a seat it did not know. Sunshine said which entry it had
   open after somebody had left it.
 - A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
+- The helper on a Windows laptop had the picture there fourteen seconds after a tap on the phone.
+
+Seen in a copy of a seat with the seats' own Sunshine and an NVIDIA card, but not in a seat yet: a device that is cut off,
+alone and beside another one, and two devices at once with the build 1.3.
 
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
@@ -423,7 +447,8 @@ back; and a television can have two Moonlights, of which only one is paired. The
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
-- Moonlight opened by the board: on a Shield, by the helper on a Windows PC, and by the Home Assistant app.
+- Moonlight opened by the board on a Shield, by the helper on an Android tablet and by the Home Assistant app, and brought
+  to the front on a Windows PC.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
 - An update of a real seat that goes through, and the virtual machine's script.

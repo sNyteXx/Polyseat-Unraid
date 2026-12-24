@@ -475,21 +475,21 @@ impl About {
         there.cloned().collect::<Vec<_>>().join(" mit ")
     }
 
-    /// What is still to be done on the device, for a person.
+    /// What is still to be done on the device, for a person. That it may show no notification is none of it: the only one
+    /// it has says that it runs.
     pub fn todo(&self) -> Vec<String> {
         let say = |what: &String| match what.as_str() {
             "moonlight" => "Moonlight installieren und einmal mit dem Seat koppeln".into(),
-            "overlay" => {
-                "»Über anderen Apps einblenden« erlauben, sonst darf er Moonlight nicht öffnen"
-                    .into()
-            }
+            "overlay" => "»Über anderen Apps einblenden« erlauben, bei Samsung »Am Anfang \
+                          anzeigen«, sonst darf er Moonlight nicht öffnen"
+                .into(),
             "battery" => {
                 "Akku auf »Nicht eingeschränkt« stellen, sonst schläft er mit dem Gerät ein".into()
             }
-            "notify" => "Benachrichtigungen erlauben".into(),
             other => other.to_owned(),
         };
-        self.missing.iter().map(say).collect()
+        let needed = self.missing.iter().filter(|m| *m != "notify");
+        needed.map(say).collect()
     }
 
     fn verdict(&self) -> Result<String, String> {
@@ -895,7 +895,7 @@ mod tests {
         assert_eq!(h.about("tab").verdict().unwrap(), "Der Helfer meldet sich");
         assert!(!h.online("tab"));
         assert_eq!(
-            verdict(about(&["com.limelight"], &[])).unwrap(),
+            verdict(about(&["com.limelight"], &["notify"])).unwrap(),
             "Tab S9 mit Android 16 meldet sich. Der Helfer dort öffnet Moonlight."
         );
         assert!(h.online("tab"));

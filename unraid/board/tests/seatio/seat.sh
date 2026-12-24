@@ -11,6 +11,8 @@ set -eu
 case ${1:-} in
 boot)
 	ip link set lo up
+	# As systemd does it: nothing is taken from an address that no route leads to.
+	echo 2 >/proc/sys/net/ipv4/conf/default/rp_filter
 	# A second step, because a new /proc may not be mounted from new users as long as docker covers parts of the old one.
 	exec unshare --user --map-users=0:1000000:65536 --map-groups=0:1000000:65536 --setuid 0 --setgid 0 --mount "$0" inside
 	;;

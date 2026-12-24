@@ -6,12 +6,15 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
-use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1479,30 +1482,51 @@ fn in_network<T: Send + 'static>(seat: &Seat, run: impl FnOnce() -> T + Send + '
     thread.join().unwrap()
 }
 
+/// What a command of the host says.
+fn run(command: &str) -> String {
+    let words: Vec<_> = command.split(' ').collect();
+    let done = Command::new(words[0]).args(&words[1..]).output().unwrap();
+    let said = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    assert!(done.status.success(), "{command}: {}", said(&done.stderr));
+    said(&done.stdout)
+}
+
+/// The same for `ip` in the seat's network.
+fn ip_inside(seat: &Seat, words: &str) -> String {
+    run(&format!("nsenter --target {} --net ip {words}", seat.pid))
+}
+
+/// Something for the shell, with the rights of the host in the seat's network and files.
+fn inside(seat: &Seat, command: &str) {
+    let pid = seat.pid.to_string();
+    let done = Command::new("nsenter")
+        .args(["--target", &pid, "--net", "--mount", "sh", "-c", command])
+        .status();
+    assert!(done.unwrap().success(), "{command}");
+}
+
+/// Connects the seat, which is .2, to the host, which plays the devices with its other addresses.
+fn wire(seat: &Seat) {
+    run(&format!(
+        "ip link add seat1 type veth peer name eth0 netns {}",
+        seat.pid
+    ));
+    for n in [1, 3, 4] {
+        run(&format!("ip address add 10.77.0.{n}/24 dev seat1"));
+    }
+    run("ip -6 address add fd77::3/64 dev seat1 nodad");
+    run("ip link set seat1 up");
+    ip_inside(seat, "address add 10.77.0.2/24 dev eth0");
+    ip_inside(seat, "-6 address add fd77::2/64 dev eth0 nodad");
+    ip_inside(seat, "link set eth0 up");
+}
+
 #[test]
 #[ignore = "needs the container of tests/seatio/run.sh"]
 fn everybody_who_streams_is_heard() {
     let seat = seat();
-    // The host is .1 and plays the first device, .3 is the second one, and the seat is .2.
-    let pid = seat.pid.to_string();
-    let run = |command: &str| {
-        let words: Vec<_> = command.split(' ').collect();
-        let done = Command::new(words[0]).args(&words[1..]).status().unwrap();
-        assert!(done.success(), "{command}");
-    };
-    run(&format!(
-        "ip link add seat1 type veth peer name eth0 netns {pid}"
-    ));
-    run("ip address add 10.77.0.1/24 dev seat1");
-    run("ip address add 10.77.0.3/24 dev seat1");
-    run("ip -6 address add fd77::3/64 dev seat1 nodad");
-    run("ip link set seat1 up");
-    let inside = format!("nsenter --target {pid} --net ip");
-    run(&format!("{inside} address add 10.77.0.2/24 dev eth0"));
-    run(&format!(
-        "{inside} -6 address add fd77::2/64 dev eth0 nodad"
-    ));
-    run(&format!("{inside} link set eth0 up"));
+    wire(&seat);
+    let pid = seat.pid;
     assert_eq!(seat.streams().unwrap(), None);
 
     // Moonlight asks for the state of a seat as long as it shows its list. That is no stream.
@@ -1520,7 +1544,7 @@ fn everybody_who_streams_is_heard() {
     let ping = |from: &str, to: &str| {
         let socket = UdpSocket::bind(from).unwrap();
         socket.connect(to).unwrap();
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (stop, stopped) = channel::<()>();
         std::thread::spawn(move || {
             while stopped.recv_timeout(ms(250)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 let _ = socket.send(b"PING");
@@ -1568,6 +1592,375 @@ fn everybody_who_streams_is_heard() {
     let _sunshine = bind(47998);
     let _one = ping("10.77.0.1:0", "10.77.0.2:47998");
     hears(&[first]);
+}
+
+/// A Moonlight, as far as this is about it: it calls, and gets packets for as long as Sunshine sends them.
+struct Viewer {
+    here: SocketAddr,
+    /// When the last packet came, and the longest time without one.
+    got: Arc<Mutex<(Instant, Duration)>>,
+    _stop: Sender<()>,
+}
+
+impl Viewer {
+    fn new(from: &str, to: &str) -> Viewer {
+        let socket = UdpSocket::bind(from).unwrap();
+        socket.connect(to).unwrap();
+        socket.set_read_timeout(Some(ms(20))).unwrap();
+        let here = socket.local_addr().unwrap();
+        let got = Arc::new(Mutex::new((Instant::now(), Duration::ZERO)));
+        let (stop, stopped) = channel();
+        let last = got.clone();
+        std::thread::spawn(move || {
+            let mut called = None;
+            while stopped.try_recv() == Err(TryRecvError::Empty) {
+                if called.is_none_or(|t: Instant| t.elapsed() > ms(250)) {
+                    let _ = socket.send(b"PING");
+                    called = Some(Instant::now());
+                }
+                if socket.recv(&mut [0; 64]).is_ok() {
+                    let mut last = last.lock().unwrap();
+                    *last = (Instant::now(), last.1.max(last.0.elapsed()));
+                }
+            }
+        });
+        let viewer = Viewer {
+            here,
+            got,
+            _stop: stop,
+        };
+        until("a picture", || viewer.sees().then_some(()));
+        *viewer.got.lock().unwrap() = (Instant::now(), Duration::ZERO);
+        viewer
+    }
+
+    fn sees(&self) -> bool {
+        let (last, _) = *self.got.lock().unwrap();
+        last.elapsed() < ms(200)
+    }
+
+    fn gap(&self) -> Duration {
+        self.got.lock().unwrap().1
+    }
+}
+
+/// Sunshine: whoever calls gets packets until it lets go of them.
+struct Sunshine {
+    dropped: Arc<Mutex<Vec<SocketAddr>>>,
+    /// Whoever has called, and when they last did.
+    heard: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+    stop: Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Sunshine {
+    fn new(seat: &Seat) -> Sunshine {
+        let socket = in_network(seat, || UdpSocket::bind("[::]:47998").unwrap());
+        socket.set_read_timeout(Some(ms(5))).unwrap();
+        let dropped: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+        let heard: Arc<Mutex<HashMap<SocketAddr, Instant>>> = Arc::default();
+        let (stop, stopped) = channel();
+        let (gone, calls) = (dropped.clone(), heard.clone());
+        let thread = std::thread::spawn(move || {
+            let mut all: Vec<SocketAddr> = Vec::new();
+            let real = |a: &SocketAddr| SocketAddr::new(a.ip().to_canonical(), a.port());
+            while stopped.try_recv() == Err(TryRecvError::Empty) {
+                if let Ok((_, from)) = socket.recv_from(&mut [0; 64]) {
+                    calls.lock().unwrap().insert(real(&from), Instant::now());
+                    if !all.contains(&from) {
+                        all.push(from);
+                    }
+                }
+                for to in &all {
+                    if !gone.lock().unwrap().contains(&real(to)) {
+                        let _ = socket.send_to(&[7; 1000], to);
+                    }
+                }
+            }
+        });
+        Sunshine {
+            dropped,
+            heard,
+            stop,
+            thread,
+        }
+    }
+
+    fn hears(&self, viewer: &Viewer) -> bool {
+        let last = self.heard.lock().unwrap().get(&viewer.here).copied();
+        last.is_some_and(|t| t.elapsed() < ms(600))
+    }
+
+    fn lets_go_of(&self, viewer: &Viewer) {
+        self.dropped.lock().unwrap().push(viewer.here);
+    }
+
+    /// The last stream is over.
+    fn closes(self) {
+        drop(self.stop);
+        self.thread.join().unwrap();
+    }
+}
+
+/// A seat with a Sunshine, and what the tests about ending a stream ask of it.
+struct Stage {
+    seat: Seat,
+}
+
+impl Stage {
+    fn new() -> Stage {
+        let seat = seat();
+        wire(&seat);
+        Stage { seat }
+    }
+
+    /// Those who are cut off, with IPv4 and with IPv6.
+    fn routes(&self) -> [String; 2] {
+        ["-4", "-6"].map(|f| ip_inside(&self.seat, &format!("{f} route show proto 213")))
+    }
+
+    fn no_routes(&self) {
+        assert_eq!(self.routes(), ["", ""], "a route is left");
+    }
+
+    /// They go when the Moonlight falls silent, which takes two seconds and a half to be seen.
+    fn no_routes_soon(&self) {
+        until("the end of the routes", || {
+            (self.routes() == ["", ""]).then_some(())
+        });
+    }
+
+    fn streams(&self, who: &[IpAddr]) {
+        assert_eq!(self.seat.streams().unwrap().as_deref(), Some(who));
+    }
+
+    /// The same for a whole second.
+    fn streams_on(&self, who: &[IpAddr]) {
+        for _ in 0..10 {
+            self.streams(who);
+            sleep(ms(100));
+        }
+    }
+
+    fn streams_soon(&self, who: &[IpAddr]) {
+        until(&format!("{who:?}"), || {
+            (self.seat.streams().unwrap().as_deref() == Some(who)).then_some(())
+        });
+    }
+
+    /// Cuts them off in a thread of its own, which has begun when this returns.
+    fn cut(&self, who: &[IpAddr]) -> Cutting {
+        let (seat, all, start) = (self.seat.clone(), who.to_vec(), Instant::now());
+        let cutting = std::thread::spawn(move || (seat.cut(&all), start.elapsed()));
+        until("the routes", || {
+            let there = self.routes().concat();
+            who.iter()
+                .all(|ip| there.contains(&ip.to_string()))
+                .then_some(())
+        });
+        cutting
+    }
+}
+
+type Cutting = std::thread::JoinHandle<(std::io::Result<()>, Duration)>;
+
+fn device(n: u8) -> (IpAddr, impl Fn() -> Viewer) {
+    let from = format!("10.77.0.{n}:0");
+    let viewer = move || Viewer::new(&from, "10.77.0.2:47998");
+    ([10, 77, 0, n].into(), viewer)
+}
+
+/// The threads of this program that keep a route.
+fn keepers() -> usize {
+    let names = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+    let names = names.filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok());
+    names.filter(|name| name == "hush\n").count()
+}
+
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn a_stream_is_cut_off() {
+    let stage = Stage::new();
+    let ((first, tv), (second, tablet), (third, phone)) = (device(1), device(3), device(4));
+    let sunshine = Sunshine::new(&stage.seat);
+    let one = tv();
+    stage.streams_soon(&[first]);
+    let two = tablet();
+    stage.streams_soon(&[first, second]);
+
+    // One of two. The other one must not notice.
+    let cutting = stage.cut(&[first]);
+    until("the end of the picture", || (!one.sees()).then_some(()));
+    stage.streams_on(&[second]);
+    stage.streams_on(&[second]);
+    assert!(!cutting.is_finished(), "Sunshine still sends");
+    sunshine.lets_go_of(&one);
+    let (done, took) = cutting.join().unwrap();
+    done.unwrap();
+    assert!(took < ms(5000), "{took:?}");
+    // It goes on calling for a while. That is no picture, and Sunshine must not hear it: what comes from there would
+    // hurt the next one.
+    assert_eq!(stage.routes(), ["blackhole 10.77.0.1 \n", ""]);
+    stage.streams_on(&[second]);
+    assert!(!sunshine.hears(&one) && sunshine.hears(&two));
+    stage.streams_on(&[second]);
+    assert_eq!(stage.routes(), ["blackhole 10.77.0.1 \n", ""]);
+    assert!(two.sees() && two.gap() < ms(100), "{:?}", two.gap());
+    // When it has given up, it may come back, and is there at once.
+    drop(one);
+    stage.no_routes_soon();
+    let one = tv();
+    stage.streams_soon(&[second, first]);
+
+    // Both at once, and so the last one. Then Sunshine closes its sockets.
+    let cutting = stage.cut(&[first, second]);
+    until("the end of the pictures", || {
+        (!one.sees() && !two.sees()).then_some(())
+    });
+    // Somebody is there, but who?
+    stage.streams(&[]);
+    sunshine.closes();
+    let (done, took) = cutting.join().unwrap();
+    done.unwrap();
+    assert!(took < ms(2000), "{took:?}");
+    assert_eq!(stage.seat.streams().unwrap(), None);
+    // The next one comes while these are still calling.
+    let sunshine = Sunshine::new(&stage.seat);
+    let next = phone();
+    stage.streams_soon(&[third]);
+    stage.streams_on(&[third]);
+    assert!(sunshine.hears(&next));
+    assert!(!sunshine.hears(&one) && !sunshine.hears(&two));
+    drop((one, two));
+    stage.no_routes_soon();
+    until("the end of the thread", || (keepers() == 0).then_some(()));
+
+    // Sunshine may already be through with it.
+    sunshine.lets_go_of(&next);
+    sleep(ms(200));
+    drop(next);
+    sleep(ms(1200));
+    stage.seat.cut(&[third]).unwrap();
+    stage.no_routes_soon();
+
+    // Nothing holds on to the network of a seat that has ended.
+    let last = tv();
+    stage.streams_soon(&[first]);
+    let cutting = stage.cut(&[first]);
+    until("the end of the picture", || (!last.sees()).then_some(()));
+    sunshine.lets_go_of(&last);
+    cutting.join().unwrap().0.unwrap();
+    assert_eq!(keepers(), 1);
+    let start = Instant::now();
+    let next = restarted(&stage.seat);
+    until("the end of the thread", || (keepers() == 0).then_some(()));
+    assert!(start.elapsed() < ms(1500), "{:?}", start.elapsed());
+    assert_eq!(ip_inside(&next, "route show proto 213"), "");
+}
+
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn cutting_off_waits_where_the_seat_hears_everybody() {
+    let stage = Stage::new();
+    let ((first, tv), (second, tablet)) = (device(1), device(3));
+    let sunshine = Sunshine::new(&stage.seat);
+    let two = tablet();
+    stage.streams_soon(&[second]);
+
+    // That is so with the other kind of address.
+    let third: IpAddr = "fd77::3".parse().unwrap();
+    let six = Viewer::new("[fd77::3]:0", "[fd77::2]:47998");
+    stage.streams_soon(&[second, third]);
+    let cutting = stage.cut(&[third]);
+    until("the end of the picture", || (!six.sees()).then_some(()));
+    sunshine.lets_go_of(&six);
+    sleep(ms(5500));
+    assert!(sunshine.hears(&six));
+    assert!(!cutting.is_finished(), "it still calls");
+    stage.streams(&[second]);
+    drop(six);
+    let (done, took) = cutting.join().unwrap();
+    done.unwrap();
+    assert!(took < ms(9500), "{took:?}");
+    stage.no_routes();
+    stage.streams(&[second]);
+
+    // And in a seat whose kernel is not told to be strict. This is the last one.
+    inside(
+        &stage.seat,
+        "echo 0 >/proc/sys/net/ipv4/conf/eth0/rp_filter",
+    );
+    let cutting = stage.cut(&[second]);
+    until("the end of the picture", || (!two.sees()).then_some(()));
+    sunshine.closes();
+    sleep(ms(1500));
+    let sunshine = Sunshine::new(&stage.seat);
+    // Somebody comes, and it is not the old one.
+    stage.streams_on(&[]);
+    assert!(sunshine.hears(&two));
+    assert!(!cutting.is_finished(), "it still calls");
+    drop(two);
+    let (done, took) = cutting.join().unwrap();
+    done.unwrap();
+    assert!(took < ms(6500), "{took:?}");
+    stage.no_routes();
+    // Either of the two settings is enough.
+    inside(&stage.seat, "echo 1 >/proc/sys/net/ipv4/conf/all/rp_filter");
+    let one = tv();
+    stage.streams_soon(&[first]);
+    let cutting = stage.cut(&[first]);
+    until("the end of the picture", || (!one.sees()).then_some(()));
+    sunshine.lets_go_of(&one);
+    let (done, took) = cutting.join().unwrap();
+    done.unwrap();
+    assert!(took < ms(3000), "{took:?}");
+    assert_eq!(keepers(), 1);
+    drop(one);
+    stage.no_routes_soon();
+}
+
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn cutting_off_fails_and_leaves_nothing() {
+    let stage = Stage::new();
+    let (first, tv) = device(1);
+    let _sunshine = Sunshine::new(&stage.seat);
+
+    // It has no effect if the seat sends its packets another way. Then the picture is still there.
+    let one = tv();
+    stage.streams_soon(&[first]);
+    ip_inside(&stage.seat, "route add 10.77.0.0/24 dev eth0 table 100");
+    ip_inside(&stage.seat, "rule add pref 100 table 100");
+    let error = stage.seat.cut(&[first]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    stage.no_routes();
+    assert!(one.sees());
+    stage.streams(&[first]);
+    ip_inside(&stage.seat, "rule del pref 100 table 100");
+    let local = "fe80::1".parse().unwrap();
+    assert_eq!(
+        stage.seat.cut(&[local]).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+
+    // Whatever ends the service in the middle of it, the next one makes up for that.
+    ip_inside(&stage.seat, "route add 10.77.0.1/32 dev lo proto 213");
+    ip_inside(&stage.seat, "route add blackhole 10.77.0.9/32 proto 213");
+    ip_inside(&stage.seat, "-6 route add fd77::9/128 dev lo proto 213");
+    until("the end of the picture", || (!one.sees()).then_some(()));
+    stage.seat.pardon().unwrap();
+    stage.no_routes();
+    until("the picture", || one.sees().then_some(()));
+    stage.seat.pardon().unwrap();
+
+    // And if the seat ends in the middle of it, nothing hangs.
+    let cutting = stage.cut(&[first]);
+    let start = Instant::now();
+    let next = restarted(&stage.seat);
+    let error = cutting.join().unwrap().0.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
+    assert!(start.elapsed() < ms(1500), "{:?}", start.elapsed());
+    assert_eq!(ip_inside(&next, "route show proto 213"), "");
 }
 
 // ---- a seat that is not nice

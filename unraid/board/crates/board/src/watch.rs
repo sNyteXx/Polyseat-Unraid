@@ -11,7 +11,7 @@ use crate::app::{App, Note, Pairing};
 use crate::host::{self, Cpu, CpuView, GB, History, MINUTE, MemView};
 use crate::play::{State, flocked};
 use crate::util::{self, lock, tenth};
-use crate::{games, jobs};
+use crate::{games, jobs, screens};
 
 const fn s(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -200,6 +200,7 @@ pub fn seats(app: &App) {
     let devices = app.store.get(|c| c.devices.clone());
     let wishes = app.seats.refresh(&app.daemon, api.as_ref(), &devices);
     app.seats.tend();
+    screens::tend(app);
     for w in wishes {
         if devices.iter().any(|d| d.id == w.device && d.mode != w.mode) {
             let saved = app.store.edit(|c| {

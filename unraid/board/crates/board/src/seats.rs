@@ -117,6 +117,18 @@ pub struct Wish {
     pub mode: String,
 }
 
+/// What a seat needs because of who watches. Sunshine sees to that only for whoever comes while nobody else is there.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Turn {
+    /// The slowest of several devices shows no more pictures a second than this.
+    Rate(u32),
+    /// Of several devices only this one is left.
+    Alone(String),
+}
+
+/// By then Sunshine has let go of a device that is not heard any more. Before that it is not to be disturbed.
+const LET_GO: i64 = 10;
+
 #[derive(Default, Clone)]
 struct Slot {
     view: SeatView,
@@ -131,6 +143,9 @@ struct Slot {
     rests: Option<i64>,
     /// Windows that share the width of their workspace, one for each of those.
     beside: Vec<(i32, i64)>,
+    /// When more than one device was last seen to show it, and the frame rate it has because of that.
+    shared: Option<i64>,
+    rate: Option<u32>,
     /// The sway that was told last to look for programs that were added to Steam, and what there was to see then.
     added: Option<(i32, shortcuts::Stamp)>,
     /// What the log was told last: why the seat cannot be looked into, and what does not work in it.
@@ -193,17 +208,22 @@ impl Seats {
 
     /// The same with the entry Sunshine has open, for whoever is about to send the seat to a screen. While somebody streams
     /// Polyseat's note tells. A minute after they left without quitting the note is gone, but Sunshine keeps the entry, and
-    /// Moonlight starts no other one before that is closed. Sunshine itself is asked only here and only then. To polyseatd
-    /// every connection to this port is somebody who watches, and it starts anew with the time after which it switches a
-    /// seat off. Sunshine also collects its children that ended, which must not cross the commands it runs for a stream.
+    /// Moonlight starts no other one before that is closed. A Sunshine that has crashed has none, but leaves the note. It is
+    /// asked only here and only then. To polyseatd every connection to this port is somebody who watches, and it starts anew
+    /// with the time after which it switches a seat off. Sunshine also collects its children that ended, which must not
+    /// cross the commands it runs for a stream.
     pub fn opened(&self, name: &str) -> Option<SeatView> {
         let (mut v, shelf, near) = {
             let all = util::lock(&self.all);
             let s = all.get(name)?;
             (s.view.clone(), s.shelf.clone(), s.near)
         };
-        if v.ready && v.app.is_none() {
-            v.app = near.and_then(open).map(|id| listed(&shelf, id));
+        if v.ready
+            && v.streams.is_empty()
+            && let Some(id) = near.and_then(open)
+        {
+            let noted = v.app.take().filter(|a| a.id == Some(id));
+            v.app = noted.or_else(|| (id != 0).then(|| listed(&shelf, id)));
         }
         Some(v)
     }
@@ -237,14 +257,21 @@ impl Seats {
         if let Some(s) = known.filter(|s| s.alive()) {
             return Ok(s);
         }
-        let found = seatio::Seat::find(&self.io, name)
-            .map_err(|e| e.to_string())?
-            .map(Arc::new);
+        let found = self.find(name).map_err(|e| e.to_string())?;
         let found = found.ok_or_else(|| "Der Seat läuft nicht".to_owned())?;
         if let Some(slot) = util::lock(&self.all).get_mut(name) {
             slot.run = Some(found.clone());
         }
         Ok(found)
+    }
+
+    /// The seat's desktop, if it is up, for the first time since either of them was started.
+    fn find(&self, name: &str) -> io::Result<Option<Arc<seatio::Seat>>> {
+        let found = seatio::Seat::find(&self.io, name)?;
+        if let Some(Err(e)) = found.as_ref().map(seatio::Seat::pardon) {
+            crate::log!("{name}: a device may still be cut off: {e}");
+        }
+        Ok(found.map(Arc::new))
     }
 
     /// Where this host reaches the seat's Sunshine, and where a device in the home network does.
@@ -294,9 +321,39 @@ impl Seats {
         util::lock(&self.from).insert(peer, device.to_owned());
     }
 
+    /// What is to be done since the last look because somebody joined a stream or left the others. `rate` is what a device
+    /// asks for.
+    pub fn turns(&self, rate: impl Fn(&str) -> Option<u32>) -> Vec<(String, Turn)> {
+        let now = util::now();
+        let mut all = util::lock(&self.all);
+        let turn = |(n, s): (&String, &mut Slot)| Some((n.clone(), s.turn(&rate, now)?));
+        all.iter_mut().filter_map(turn).collect()
+    }
+
+    /// The seat has the size and the frame rate of the device that shows it.
+    pub fn fits(&self, name: &str) {
+        if let Some(s) = util::lock(&self.all).get_mut(name) {
+            (s.shared, s.rate) = (None, None);
+        }
+    }
+
     /// Who streams from the seat right now, asked fresh. None: nobody. An empty list: somebody, but nobody can tell who.
     pub fn watched(&self, name: &str) -> Result<Option<Vec<IpAddr>>, String> {
         self.open(name)?.streams().map_err(|e| e.to_string())
+    }
+
+    /// The same, each with the device as `streams` has it.
+    pub fn viewers(
+        &self,
+        name: &str,
+        devices: &[Device],
+    ) -> Result<Option<Vec<(IpAddr, String)>>, String> {
+        let Some(all) = self.watched(name)? else {
+            return Ok(None);
+        };
+        let app = self.view(name).and_then(|v| v.app).unwrap_or_default();
+        let who = self.who(devices, &all, devices.iter().find(|d| d.id == app.dev));
+        Ok(Some(all.into_iter().zip(who).collect()))
     }
 
     /// The device with this address, if the board has ever met it there.
@@ -310,13 +367,19 @@ impl Seats {
         known.filter(|id| devices.iter().any(|d| d.id == *id))
     }
 
-    /// The devices the streams go to. Whoever has no known address may be the one that Sunshine has written down.
+    /// The devices the streams go to. An address nobody knows may be that of the one that Sunshine has written down, unless
+    /// that one has another.
     fn who(&self, devices: &[Device], peers: &[IpAddr], noted: Option<&Device>) -> Vec<String> {
         let mut who: Vec<_> = peers.iter().map(|ip| self.at(devices, *ip)).collect();
+        let elsewhere = |d: &Device| {
+            !peers.is_empty()
+                && (matches!(d.open, Open::Adb { .. })
+                    || util::lock(&self.from).values().any(|id| *id == d.id))
+        };
         if who.is_empty() {
             who.push(None);
         }
-        if let Some(d) = noted.filter(|d| !who.iter().flatten().any(|id| *id == d.id))
+        if let Some(d) = noted.filter(|d| !elsewhere(d))
             && let Some(place) = who.iter_mut().find(|w| w.is_none())
         {
             *place = Some(d.id.clone());
@@ -392,8 +455,8 @@ impl Seats {
         slot.view.cores = slot.cores(&group);
         let run = match slot.run.take().filter(|s| s.alive()) {
             Some(s) => s,
-            None => match seatio::Seat::find(&self.io, &slot.view.n)? {
-                Some(s) => Arc::new(s),
+            None => match self.find(&slot.view.n)? {
+                Some(s) => s,
                 // Its desktop is not up yet.
                 None => return Ok(None),
             },
@@ -478,6 +541,32 @@ impl Seats {
 }
 
 impl Slot {
+    fn turn(&mut self, rate: impl Fn(&str) -> Option<u32>, now: i64) -> Option<Turn> {
+        if self.view.streams.is_empty() {
+            (self.shared, self.rate) = (None, None);
+        }
+        let app = self.view.app.as_ref()?;
+        match &self.view.streams[..] {
+            [] => None,
+            [last] => {
+                self.shared.filter(|t| *t + LET_GO <= now)?;
+                self.shared = None;
+                let other = self.rate.take().is_some() || app.dev != *last;
+                other.then(|| Turn::Alone(last.clone()))
+            }
+            all => {
+                self.shared = Some(now);
+                // Everybody gets as many as the first one asked for, if there are so many.
+                let least = all.iter().filter_map(|id| rate(id)).fold(app.fps, u32::min);
+                if self.rate.unwrap_or(app.fps) == least {
+                    return None;
+                }
+                self.rate = Some(least);
+                Some(Turn::Rate(least))
+            }
+        }
+    }
+
     /// Follows polyseatd's clock for a seat nobody uses. It starts with the seat, or a minute after the last picture.
     fn rest(&mut self, was: &SeatView, limit: i64, now: i64) {
         let idle = |v: &SeatView| v.ready && v.busy.is_empty() && v.streams.is_empty();
@@ -549,7 +638,7 @@ fn called(game: &mut GameView, app: Option<&AppView>, was: Option<&GameView>) {
     }
 }
 
-/// The number of the entry Sunshine has open, asked for the way every Moonlight does.
+/// The number of the entry Sunshine has open, asked for the way every Moonlight does. 0: it has none.
 fn open(ip: IpAddr) -> Option<u32> {
     let r = httpc::send(
         &httpc::Target::Tcp {
@@ -571,8 +660,7 @@ fn open(ip: IpAddr) -> Option<u32> {
 
 fn current(info: &str) -> Option<u32> {
     let (_, rest) = info.split_once("<currentgame>")?;
-    let id = rest.split_once('<')?.0.parse().ok()?;
-    (id != 0).then_some(id)
+    rest.split_once('<')?.0.parse().ok()
 }
 
 /// What is known about an entry by its number.
@@ -798,9 +886,78 @@ mod tests {
         s.remember("192.168.1.7".parse().unwrap(), "pc");
         assert_eq!(who(&["8", "7"], Some("tab")), ["tab", "pc"]);
         assert_eq!(who(&["7", "8", "9"], Some("pc")), ["pc", "", "tv"]);
+        assert_eq!(who(&["8"], Some("pc")), [""], "that one is elsewhere");
+        assert_eq!(who(&["8"], Some("tv")), [""]);
+        assert_eq!(who(&[], Some("pc")), ["pc"]);
         let ip = "192.168.1.7".parse().unwrap();
         assert_eq!(s.at(&devices, ip).as_deref(), Some("pc"));
         assert_eq!(s.at(&devices[..2], ip), None, "a device that was removed");
+    }
+
+    #[test]
+    fn whoever_joins_and_whoever_stays() {
+        let rate = |id: &str| {
+            [("tv", 60), ("tab", 120), ("pc", 90)]
+                .into_iter()
+                .find(|r| r.0 == id)
+                .map(|r| r.1)
+        };
+        let mut s = Slot::default();
+        let app = |dev: &str, fps| {
+            Some(AppView {
+                dev: dev.into(),
+                fps,
+                ..AppView::default()
+            })
+        };
+        let mut look = |now, app: Option<AppView>, streams: &[&str]| {
+            s.view.app = app;
+            s.view.streams = streams.iter().map(|x| (*x).into()).collect();
+            s.turn(rate, now)
+        };
+        let alone = |id: &str| Some(Turn::Alone(id.into()));
+        assert_eq!(look(0, None, &[]), None);
+        assert_eq!(look(1, app("tab", 120), &["tab"]), None);
+        assert_eq!(look(99, app("tab", 120), &["tab"]), None);
+        // The television cannot show as many as the tablet, whoever is to blame for that.
+        assert_eq!(
+            look(100, app("tab", 120), &["tab", "pc", "tv"]),
+            Some(Turn::Rate(60))
+        );
+        assert_eq!(look(102, app("tab", 120), &["tab", "pc", "tv"]), None);
+        assert_eq!(
+            look(104, app("tab", 120), &["tab", "pc"]),
+            Some(Turn::Rate(90))
+        );
+        // One of them is left, and its own size is there. Sunshine may still have the other one for a while.
+        assert_eq!(look(106, app("tab", 120), &["tab"]), None);
+        assert_eq!(look(113, app("tab", 120), &["tab"]), None);
+        assert_eq!(look(114, app("tab", 120), &["tab"]), alone("tab"));
+        assert_eq!(look(116, app("tab", 120), &["tab"]), None, "once");
+        // The one that is left is the one that came later, and nobody knows of any rate.
+        assert_eq!(look(200, app("tab", 120), &["tab", "tab2"]), None);
+        assert_eq!(look(210, app("tab", 120), &["tab2"]), alone("tab2"));
+        // Whoever comes back within a moment was only hard to hear.
+        assert_eq!(
+            look(300, app("tv", 60), &["tv", "tab"]),
+            None,
+            "it is slow enough"
+        );
+        assert_eq!(look(309, app("tv", 60), &["tab"]), None);
+        assert_eq!(look(311, app("tv", 60), &["tv", "tab"]), None);
+        assert_eq!(look(320, app("tv", 60), &["tv"]), None);
+        assert_eq!(
+            look(330, app("tv", 60), &["tv"]),
+            None,
+            "nothing has changed for it"
+        );
+        // All of them leave. Whoever comes next has a size of their own.
+        assert_eq!(
+            look(400, app("tab", 120), &["tab", "tv"]),
+            Some(Turn::Rate(60))
+        );
+        assert_eq!(look(402, None, &[]), None);
+        assert_eq!(look(420, app("pc", 90), &["pc"]), None);
     }
 
     #[test]
@@ -812,7 +969,8 @@ mod tests {
             )
         };
         assert_eq!(current(&info("31389422")), Some(31_389_422));
-        for nothing in [&*info("0"), &*info(""), &*info("-1"), "", "<currentgame>12"] {
+        assert_eq!(current(&info("0")), Some(0));
+        for nothing in [&*info(""), &*info("-1"), "", "<currentgame>12"] {
             assert_eq!(current(nothing), None);
         }
 
