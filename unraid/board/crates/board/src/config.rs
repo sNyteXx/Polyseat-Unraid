@@ -213,7 +213,10 @@ pub fn slug(name: &str, taken: impl Fn(&str) -> bool) -> String {
 pub fn guess(client: &str) -> (String, &'static str) {
     let l = client.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| l.contains(w));
-    if has(&["shield"]) {
+    if l == "roth" {
+        // What Moonlight says on every device whose owner did not type a name.
+        ("Unbenannt".into(), "pc")
+    } else if has(&["shield"]) {
         ("Shield".into(), "tv")
     } else if has(&["surface"]) {
         ("Surface".into(), "laptop")
@@ -290,5 +293,6 @@ mod tests {
         assert_eq!(guess("SHIELDAndroidTV"), ("Shield".into(), "tv"));
         assert_eq!(guess("TabS9-Ultra").1, "tablet");
         assert_eq!(guess("whatever"), ("whatever".into(), "pc"));
+        assert_eq!(guess("roth"), ("Unbenannt".into(), "pc"));
     }
 }

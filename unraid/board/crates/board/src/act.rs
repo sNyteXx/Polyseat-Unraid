@@ -573,9 +573,13 @@ fn save_device(app: &App, id: Option<String>, d: Draft) -> Answer {
         return Err("Dieses Gerät gibt es nicht mehr".into());
     }
     let offers = app.seats.offers();
+    // Paired with a seat, or a name some device here has already: two of them can become one.
+    let known: Vec<String> = app.store.get(|c| {
+        let all = c.devices.iter().flat_map(|x| &x.clients);
+        all.cloned().collect()
+    });
     let paired = |n: &String| {
-        offers.values().any(|o| o.clients.iter().any(|c| c.n == *n))
-            || old.as_ref().is_some_and(|o| o.clients.contains(n))
+        known.contains(n) || offers.values().any(|o| o.clients.iter().any(|c| c.n == *n))
     };
     if !d.clients.iter().all(paired) {
         return Err("Dieser Name ist an keinem Seat gekoppelt".into());

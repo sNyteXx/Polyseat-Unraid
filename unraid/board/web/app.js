@@ -94,7 +94,7 @@ const state = () => S.play?.state || '';
 const page = () => U.tab === 'start' && wide.matches ? 'seats' : U.tab;
 const view = () => U.view || (on(seat()) ? 'win' : 'games');
 
-const onto = d => d.kind === 'pc' ? `Auf den ${d.n}` : `Aufs ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1);
+const onto = d => d.kind !== 'pc' ? `Aufs ${d.n}` : /pc|rechner/i.test(d.n) ? `Auf den ${d.n}` : `Auf ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1);
 const what = s => s.game?.n || s.app?.n || 'Desktop';
 const SIZES = { '3840x2160': '4K', '2560x1440': '1440p', '1920x1080': '1080p', '1280x720': '720p' };
 const size = (w, h) => SIZES[`${w}x${h}`] || `${w}\u00a0×\u00a0${h}`;
@@ -111,6 +111,8 @@ function screens(s) {
   const rank = d => (d.seats.includes(s.n) ? 0 : 4) + (keep.dev[s.n] === d.id ? 0 : 1) + (d.by === 'hand' ? 1 : 0);
   return [...(S.devices || [])].sort((a, b) => rank(a) - rank(b));
 }
+/* Those with a button of their own, n at the most. Of many, one that this seat has never met is not among them. */
+const near = (s, n) => { const all = screens(s), met = all.filter(d => d.seats.includes(s.n)).length; return all.slice(0, all.length > 3 && met ? Math.min(met, n) : n); };
 /* The games, those started from here first. */
 function games(s) {
   const used = keep.used[s.n] || [], at = g => { const i = used.indexOf(g.id); return i < 0 ? 99 : i; };
@@ -203,7 +205,8 @@ async function model() {
 const code = () => { const t = location.hash.slice(1); if (/^[A-Za-z0-9-]{8,9}$/.test(t)) { U.code = t; history.replaceState(history.state, '', location.pathname + location.search); } };
 addEventListener('hashchange', () => { code(); if (U.code) { hush(); listen(); } });
 let toastT = 0;
-function toast(t, bad = false) { const e = $('.toast'); e.textContent = t; e.classList.toggle('bad', bad); e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), 2200 + t.length * (bad ? 70 : 30)); }
+/* Shown anew each time, because that puts it above everything, also above an open sheet. */
+function toast(t, bad = false) { const e = $('.toast'); e.textContent = t; e.classList.toggle('bad', bad); e.hidePopover?.(); e.showPopover?.(); e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), 2200 + t.length * (bad ? 70 : 30)); }
 function finished(j) { buzz([20, 60, 30]); toast(j.kind === 'go' ? `${j.title}: läuft` : `${j.title}: fertig`); setTimeout(() => { if (S.job?.id === j.id && S.job.done) api('dismiss'); }, 1500); }
 
 // ------------------------------------------------------------------ board
@@ -256,9 +259,11 @@ function jobView(j) {
   return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet" data-act="cancel">Doch nicht</button>`}</div>`;
 }
 function sendRow(s, g, act = 'go') {
-  const list = screens(s), can = !busy() && U.link === 'on';
+  const all = screens(s), list = near(s, 3), can = !busy() && U.link === 'on';
+  // The rest waits behind an arrow. If three are here and the rest has never met this seat, the names need its room more.
+  const more = all.length > list.length && (list.length < 3 || !all[0].seats.includes(s.n) || all[3].seats.includes(s.n));
   if (!list.length) return h`<p class="none">Noch kein Gerät gekoppelt. Öffne Moonlight auf dem Gerät und wähle ${s.label}, dann fragt das Board hier nach der PIN.</p>`;
-  return h`<div class="send">${list.slice(0, 3).map((d, i) => h`<button class="go${!i && ' main'}${!d.seats.includes(s.n) && ' far'}" data-key="${d.id}" data-act="${act}" data-dev="${d.id}" data-seat="${s.n}" data-app="${g?.id ?? ''}"${!can && h` disabled`}>${ic(d.kind, 20)}<span>${i ? d.n : onto(d)}</span></button>`)}${list.length > 3 && h`<button class="go" style="flex:0 0 54px" data-key="more" data-act="more" data-seat="${s.n}" data-app="${g?.id ?? ''}" aria-label="Weitere Geräte">${ic('go')}</button>`}</div>`;
+  return h`<div class="send">${list.map((d, i) => h`<button class="go${!i && ' main'}${!d.seats.includes(s.n) && ' far'}" data-key="${d.id}" data-act="${act}" data-dev="${d.id}" data-seat="${s.n}" data-app="${g?.id ?? ''}"${!can && h` disabled`}>${ic(d.kind, 20)}<span>${i ? d.n : onto(d)}</span></button>`)}${more && h`<button class="go" style="flex:0 0 54px" data-key="more" data-act="more" data-seat="${s.n}" data-app="${g?.id ?? ''}" aria-label="Weitere Geräte">${ic('go')}</button>`}</div>`;
 }
 function startView() {
   const s = seat(), g = s && chosen(s);
@@ -349,7 +354,7 @@ function seatsPage() {
     part('stack', h`${byId.map(([x, i]) => { const n = named(s, x), e = x.g != null && entry(s, x.g), shot = Live.pics.get(`${s.n}/${x.id}`); return h`<div class="win${!i && ' first'}" role="button" tabindex="0" data-key="${s.n}-${x.id}" data-win="${x.id}" style="--i:${i};--n:${shown.length - 1};z-index:${20 - i}" aria-label="${i ? `${n} nach vorne holen` : `${n}, vorne, groß ansehen`}"><div><b>${n}</b>${x.id !== 0 && h`<button class="x" data-act="shut" data-v="${x.id}" aria-label="${n} schließen">${ic('close', 17)}</button>`}</div>${shot ? h`<span class="pic"><img class="shot" src="${shot}" alt=""></span>` : cover(s, e || { n, art: '' })}</div>`; })}${!up && h`<div class="rest" data-key="rest">${restView(s)}</div>`}`);
   }
   if (v === 'games') { const run = s.game?.g ?? s.app?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
-  const to = s.stream?.dev, list = screens(s).slice(0, 4).sort((a, b) => a.id < b.id ? -1 : 1);
+  const to = s.stream?.dev, list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
   part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && d.id === to}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
   part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.stream), tap('update', 'up', 'Aktualisieren', s.updates > 0 ? `${s.updates} Updates` : 'alles aktuell', !(s.updates > 0))]);
@@ -374,6 +379,8 @@ async function front(id) {
 // ------------------------------------------------------------------ devices
 /* The service says this about a device that does not tell its name. */
 const NEW = 'Ein neues Gerät';
+/* And that is what it calls one that was paired without a name: Moonlight always says "roth" then. */
+const NAMELESS = 'Unbenannt';
 const BY = { hand: 'Moonlight öffnest du dort selbst', adb: 'Das Board öffnet Moonlight dort', helper: 'Das Board öffnet Moonlight dort', home: 'Home Assistant öffnet Moonlight dort' };
 function geraete() {
   const list = S.pair || [], p = list.find(x => x.id === U.pick) || list[0], s = p && seats().find(x => x.n === p.seat);
@@ -383,7 +390,7 @@ function geraete() {
       <div class="keys">${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'no', '0', 'x'].map(k => k === 'no' ? h`<button data-act="discard" style="font-size:15px"${U.pairing && h` disabled`}>Ablehnen</button>` : h`<button data-act="key" data-v="${k}"${k === 'x' && h` aria-label="Löschen"`}${U.pairing && h` disabled`}>${k === 'x' ? ic('back', 26) : k}</button>`)}</div>`
     : h`<h1>Geräte</h1><div class="how">${ic('link')}<span>Neues Gerät? Öffne dort <b>Moonlight</b> und wähle einen Seat. Die PIN tippst du dann hier ein.${state() !== 'running' && ' Dafür muss Polyseat laufen.'}</span></div>`;
   const pads = seats().flatMap(x => x.pads.map(n => h`<li><div class="line2">${ic(/tast|key/i.test(n) ? 'keys' : 'pad')}<span><b>${n}</b><small>angeschlossen am Server</small></span><div class="dots">${dots([x.n])}</div></div></li>`));
-  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${d.by !== 'hand' && !d.ready ? 'Einrichtung noch nicht fertig' : BY[d.by]}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}${pads}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}`);
+  part('geraete', h`${pairing}${p && h`<h2 style="margin-top:6px">Geräte</h2>`}<ul class="list">${(S.devices || []).map(d => h`<li data-key="${d.id}"><button data-act="sheet" data-v="device" data-id="${d.id}">${ic(d.kind)}<span><b>${d.n}</b><small>${d.n === NAMELESS ? 'Tipp es an und gib ihm einen Namen' : d.by !== 'hand' && !d.ready ? 'Einrichtung noch nicht fertig' : BY[d.by]}</small></span><div class="dots" aria-label="gekoppelt mit ${d.seats.length || 'keinem'} Seat">${dots(d.seats)}</div></button></li>`)}${pads}</ul>${!(S.devices || []).length && h`<p class="none">Sobald ein Gerät gekoppelt ist, steht es hier.</p>`}`);
 }
 const dots = mine => seats().map(s => h`<i class="${mine.includes(s.n) && 'yes'}">${num(s)}</i>`);
 async function key(k) {
@@ -410,7 +417,7 @@ function chart() {
 }
 document.addEventListener('pointermove', e => {
   const c = e.target.closest?.('[data-chart]'); $$('[data-chart].on').forEach(x => x !== c && x.classList.remove('on')); if (!c) return;
-  const r = c.getBoundingClientRect(), i = Math.round(clamp((e.clientX - r.left) / r.width) * 59), [, unit, a, b] = CHARTS[U.chart], H = S.hist || {}, at = k => H[k]?.[i - 60 + H[k].length], ago = Math.round((now() - (H.at || now())) / 60) + 59 - i;
+  const r = $('svg', c).getBoundingClientRect(), i = Math.round(clamp((e.clientX - r.left) / r.width) * 59), [, unit, a, b] = CHARTS[U.chart], H = S.hist || {}, at = k => H[k]?.[i - 60 + H[k].length], ago = Math.round((now() - (H.at || now())) / 60) + 59 - i;
   c.style.setProperty('--x', i / 59); c.classList.add('on');
   $('.tip', c).textContent = `${b ? `GPU ${at(a) ?? '–'}, CPU ${at(b) ?? '–'}` : at(a) == null ? '–' : de(at(a), 1)} ${unit} ${ago > 0 ? `vor ${ago} min` : 'jetzt'}`;
 });
@@ -453,7 +460,7 @@ const SHEETS = {
     const d = dev(x.id); if (!d) return h`<p>Dieses Gerät gibt es nicht mehr.</p>`;
     const by = x.by ?? d.by, kind = x.kind ?? d.kind;
     const way = (k, i, t, sub) => h`<button data-act="way" data-v="${k}" aria-pressed="${by === k}">${ic(i)}<span>${t}<small>${sub}</small></span></button>`;
-    return h`<h1>${d.n}</h1><label>Name<input data-keep class="f-name" maxlength="30" value="${d.n}"></label>
+    return h`<h1>${d.n}</h1><label>Name<input data-keep class="f-name" maxlength="30" value="${d.n === NAMELESS ? '' : d.n}" placeholder="zum Beispiel Surface"></label>${d.n === NAMELESS && h`<p class="note2">Beim Koppeln hat ihm niemand einen Namen gegeben. Steht es hier schon unter einem anderen, nimm denselben, dann wird eins daraus.</p>`}
       <div class="seg" role="group" aria-label="Art">${[['tv', 'Fernseher'], ['tablet', 'Tablet'], ['laptop', 'Laptop'], ['pc', 'PC']].map(([k, t]) => h`<button data-act="kind" data-v="${k}" aria-pressed="${kind === k}" aria-label="${t}">${ic(k)}</button>`)}</div>
       <h2>Wer öffnet dort Moonlight?</h2><div class="ways">${way('hand', 'touch', 'Du selbst', 'Das Board startet das Spiel und sagt Bescheid, wenn es losgeht')}${kind === 'tv' || by === 'adb' ? way('adb', 'tv', 'Das Board, über ADB', 'für Shield und Android TV') : ''}${['laptop', 'pc'].includes(kind) || by === 'helper' ? way('helper', kind === 'pc' ? 'pc' : 'laptop', 'Das Board, mit einem Helfer', 'ein kleines Skript auf dem Windows-Gerät') : ''}${kind === 'tablet' || by === 'home' ? way('home', 'home', 'Home Assistant', 'für Android-Tablets mit der App von Home Assistant') : ''}</div>
       ${by === 'adb' && h`<label>Adresse im Heimnetz<input data-keep data-key="addr" class="f-addr" inputmode="decimal" placeholder="192.168.0.20:5555" value="${d.addr}"></label><ol class="steps"><li><span>Am Fernseher in den Entwickleroptionen »Netzwerk-Debugging« einschalten.</span></li><li><span>Hier speichern und testen. Der Fernseher fragt dann einmal, ob er dem Board vertraut. Setz den Haken bei »Immer zulassen«.</span></li></ol>`}
@@ -534,8 +541,16 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-act]
 document.addEventListener('change', e => { if (e.target.dataset.act === 'ramgb') { const n = { ...S.set.notify, ram_gb: +e.target.value }; S.set.notify = n; api('settings', { notify: n }); paint(); } });
 async function saveDevice(close) {
   const x = U.sheet, d = dev(x.id); if (!d) return false;
+  const name = $('.f-name').value.trim(), twin = name !== d.n && S.devices.find(y => y !== d && y.n.toLowerCase() === name.toLowerCase());
+  if (twin) { if (await ask(`${twin.n} gibt es schon. Ist das dasselbe Gerät?`, 'Ja, dasselbe')) unite(twin, d); else toast('Dann braucht es einen anderen Namen', true); return false; }
   const r = await api('device_save', { id: d.id, name: $('.f-name').value, kind: x.kind ?? d.kind, clients: d.clients, by: x.by ?? d.by, addr: $('.f-addr')?.value.trim() || '', service: $('.f-service')?.value || '' });
   if (r && close) { shut(); toast('Gespeichert'); } return !!r;
+}
+
+/* One device that was paired under two names. The entry that is set up stays, and the other one goes with its names. */
+function unite(twin, d) {
+  const [a, b] = twin.by === 'hand' && d.by !== 'hand' ? [d, twin] : [twin, d];
+  return said('device_save', { id: a.id, name: twin.n, kind: a.kind, clients: [...a.clients, ...b.clients], by: a.by, addr: a.addr, service: a.service }, `${twin.n} steht jetzt nur noch einmal hier`);
 }
 
 /* Everything that costs somebody their game has to be held, not tapped. */
@@ -593,8 +608,10 @@ function draw() {
   if (at === 'seats') seatsPage(); else if (at === 'geraete') geraete(); else if (at === 'system') system();
   part('tabs', TABS.map(([k, i, n]) => h`<button data-act="tab" data-v="${k}" aria-current="${at === k ? 'page' : 'false'}">${ic(i)}<span>${n}</span>${k === 'geraete' && S.pair?.length > 0 && h`<u></u>`}</button>`));
   part('strip', busy() ? h`<button data-act="tab" data-v="start"><b>${S.job.hint || S.job.steps.find(s => s.s === 'now')?.t || S.job.title}</b>${safeBars(S.job)}</button>` : '');
-  drawSheet(); Live.want(); Remote.want();
+  drawSheet(); $$('.send, .to .seg').forEach(fit); Live.want(); Remote.want();
 }
+/* A name says more than the picture beside it: where one would be cut, the pictures go. */
+function fit(row) { row.classList.remove('tight'); row.classList.toggle('tight', $$('span', row).some(e => e.scrollWidth > e.clientWidth)); }
 const safeBars = j => new Html(jobView(j).t.match(/<div class="bars">.*?<\/div>/s)?.[0] || '');
 wide.addEventListener('change', paint);
 // remote.js is loaded after this file and starts everything.

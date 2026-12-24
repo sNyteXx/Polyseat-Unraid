@@ -107,6 +107,10 @@ In `board.json` only (stop the board first with `polyseatctl board-stop`, or it 
 Moonlight has to be paired with the seat on that device before. Leaving ends the stream and never the game: the board
 closes Moonlight's window and does not send its "quit".
 
+A device appears by itself under the name it was paired with. Moonlight calls itself "roth" everywhere, so one that was
+paired without typing a name is *Unbenannt* and asks for one. The name of another device makes one out of the two: that
+is for a device that was paired with each seat under a different name.
+
 A game that is started while a seat is already on a screen is started inside the seat, the way Sunshine would do it: with
 the variables of `apps.json` (the frame rate cap is in them), in the entry's folder, one preparation after the other, and
 no shell takes its command apart.
@@ -276,9 +280,11 @@ All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` te
 
 ## What only the real thing can show
 
-Nothing below was tried yet. Each has a stand-in in the tests.
+Seen on a real server on 24 December 2026, from another machine in its network: the package, `board-on`, the address with
+Unraid's own certificate, the page in Chrome, all the figures, and the games, covers and paired devices of two seats that
+were off. Nothing below was tried yet. Each has a stand-in in the tests.
 
-- The way of a phone to the board: WLAN, router, DNS, camera and Chrome's own certificate check.
+- The way of a phone to the board: WLAN, router, camera and its own browser.
 - A Shield, a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
 - A notification on a phone.
 - The picture of a seat that renders on the NVIDIA card, real Steam and real gamescope.

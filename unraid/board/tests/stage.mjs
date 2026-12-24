@@ -2,7 +2,7 @@
 // written down and answered the way the real service answers it. The numbers are invented.
 //
 //   node stage.mjs [port] [scene]      open the address it prints in a browser
-//   scenes: idle free vm running both job hand failed pair alerts recover empty busy
+//   scenes: idle free vm running both job hand failed pair alerts recover empty busy many
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
@@ -71,6 +71,8 @@ export function scene(name) {
     alerts() { running(); play.until = now() + 800; play.sleep = now() + 250; s.alerts = [{ k: 'sleep', lv: 2, t: 'Polyseat geht in 4 Minuten schlafen', b: '' }, { k: 'ram', lv: 3, t: 'Nur noch 4,8 GB RAM frei', b: 'Unter 4 GB beendet Polyseat die Session. Am meisten belegen: Seat 1 31,0 GB, Dev-Container 10,2 GB.' }]; s.mem.free = 4.8; },
     recover() { Object.assign(play, { state: 'recover', reason: 'Sie kam nicht zu Ende, zum Beispiel weil der Server neu startete.' }); s.alerts = [{ k: 'recover', lv: 3, t: 'Die letzte Session endete unsauber', b: '' }]; },
     empty() { s.devices = []; s.seats = [seat(1)]; for (const g of Object.values(s.games)) g.clients = []; s.host.vm = false; }, busy() { play.state = 'busy'; },
+    // More devices than there is room for, one of them paired without a name, and a container with a long one.
+    many() { s.devices.push({ id: 'unbenannt', n: 'Unbenannt', kind: 'pc', by: 'hand', ready: false, proven: false, clients: ['roth'], seats: ['seat2'], mode: '', addr: '', service: '' }); s.games.seat2.clients.push({ n: 'roth', id: 'c9', on: true }); s.top[1].n = 'modell-server-gross-q25'; },
   })[name]?.();
   return s;
 }
