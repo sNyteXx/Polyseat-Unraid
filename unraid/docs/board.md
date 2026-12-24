@@ -9,8 +9,9 @@ the Shield, and the board sends it there. It works **in the home network only**.
 ## What it can do
 
 - **One tap from nothing to the picture.** Choose a device and a game: the board starts the play session, the seat, the
-  game and Moonlight on that device, and shows each step while it happens. Whoever changes their mind is told if Polyseat
-  comes up all the same, and can send it off again at once.
+  game and Moonlight on that device, and shows each step while it happens. For the first five seconds it touches nothing,
+  so a tap by mistake costs nothing. Whoever changes their mind later is told that Polyseat comes up all the same, and can
+  send it off again at once.
 - **Move the picture, or show it twice.** While somebody plays, another device takes over and the game goes on. The board
   asks first what becomes of the picture where it is: it ends there, or it stays on both. Another game asks, too.
 - **Go on where it ended.** One tap on *Weiter*, or on *Weiterspielen* behind the app's icon, and the game that was
@@ -409,8 +410,8 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `play_start`, `play_stop`, `play_recover` | |
 | `play_extend`, `sleep` | `minutes`. The answer of the first has the new end in `until`, and `last` when the 24 h are used up. `sleep` with 0 ends the timer |
 | `mode` | `to`: `polyseat`, `vm` or `frei` |
-| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves |
-| `resume` | `device`?: the game in `last` once more, where it was or there. `force` and `other` as with `go` |
+| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves. `grace`: if Polyseat is off, nothing is touched for so many seconds (30 at most), and `cancel` costs nothing until then |
+| `resume` | `device`?: the game in `last` once more, where it was or there. `force`, `other` and `grace` as with `go` |
 | `leave` | `seat`, `device`?: the picture ends there, the game goes on |
 | `cancel`, `dismiss` | the job that runs, or the one that failed |
 | `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `kill_game` | `seat` |
@@ -526,7 +527,9 @@ Seen on a real server on 24 December 2026:
   open after somebody had left it.
 - A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
 - The helper on a Windows laptop had the picture there fourteen seconds after a tap on the phone.
-- A session called off while it starts. It came up all the same, as the board had said, and was ended from there.
+- Two starts called off within three seconds. Polyseat came up all the same, as the board had said, and was sent off with
+  *Wieder ausschalten*. That took a minute and fifty seconds, and other programs had lost the card for it, because a start
+  cannot be stopped halfway. That is why the first five seconds touch nothing now.
 
 And in a session on the processor's graphics, with Sunshine's build 1.3 in the seat, two small clients that speak
 Moonlight's language, and a test program that draws a cube:
@@ -555,5 +558,4 @@ Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
 - An update of a real seat that goes through, and the virtual machine's script.
-- *Wieder ausschalten* after a session was called off while it started.
 - The camera of a phone for the code, and a browser other than Chrome.

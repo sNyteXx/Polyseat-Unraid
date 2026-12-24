@@ -42,7 +42,12 @@ pub struct Go {
     /// Whatever has to end for it may end.
     pub force: bool,
     pub other: Option<Other>,
+    /// So many seconds to think it over, if Polyseat has to be started for it.
+    pub grace: u8,
 }
+
+/// Nobody thinks for longer than that, in seconds.
+const THINK: u8 = 30;
 
 /// What becomes of the picture where it is now.
 #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -182,6 +187,13 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
         .or_else(|| running.clone())
         .unwrap_or_else(|| v.label.clone());
     let mut plan = Plan::new("go", format!("{what} am {}", d.name));
+    let grace = match state {
+        State::Idle => g.grace.min(THINK),
+        _ => 0,
+    };
+    if grace > 0 {
+        plan = plan.step("soon", "Geht gleich los", grace.into());
+    }
     if !up {
         plan = plan.session();
     }
@@ -220,6 +232,7 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     plan.dev.clone_from(&d.id);
     plan.seat.clone_from(&v.n);
     begin(app, plan, move |run| {
+        run.grace(grace)?;
         to_screen(run, &d, &g.seat, wanted, g.force, stays)
     })
 }

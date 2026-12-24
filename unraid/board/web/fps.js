@@ -183,7 +183,7 @@ Object.assign(ACTS, {
   compare: () => { const fresh = plays().filter(p => p.test && now() - p.end < 3 * 3600).slice(0, 6); U.marks = U.marks ? null : fresh.length > 1 ? fresh.map(p => p.id) : []; }, against: d => { shut(); U.marks = [+d.v]; U.view = 'fps'; tab('seats'); },
   mark: d => { const id = +d.v; U.marks = U.marks.includes(id) ? U.marks.filter(x => x !== id) : [...U.marks, id].slice(-6); buzz(8); }, beside: () => { open('compare', { ids: U.marks }); },
   resume: async d => {
-    const y = lastOne(d.dev); if (!y) return; const { l, s } = y, to = y.d.id; buzz([20, 40, 60]); shut(); keep.seat = s.n; keep.dev[s.n] = to; used(s.n, l.app);
-    const r = await api('resume', to === l.dev ? {} : { device: to }); if (r) U.sent = { job: r.job, args: { device: to, seat: s.n, app: l.app } };
+    const y = lastOne(d.dev); if (!y) return; const { l, s } = y, to = y.d.id, thought = U.sheet?.k === 'resume'; buzz([20, 40, 60]); shut(); keep.seat = s.n; keep.dev[s.n] = to; used(s.n, l.app);
+    const r = await api('resume', { ...(to !== l.dev && { device: to }), ...(!thought && think()) }); if (r) U.sent = { job: r.job, args: { device: to, seat: s.n, app: l.app } };
   }, nope: () => shut(),
 });

@@ -50,6 +50,8 @@ pub struct JobView {
     pub error: String,
     /// Called off too late: Polyseat comes up all the same, and it stays until somebody ends it.
     pub stays: bool,
+    /// For so many seconds nothing is touched, and calling it off costs nothing. 0: that is over.
+    pub grace: u8,
     pub done: bool,
     pub since: i64,
     pub dev: String,
@@ -188,6 +190,31 @@ impl Run {
         self.change(|v| text.clone_into(&mut v.hint));
     }
 
+    /// Leaves everything as it is for a while. A start cannot be called back once it has begun, and by then other
+    /// programs have lost the card for it. Whoever has tapped by mistake notices at once.
+    pub fn grace(&self, seconds: u8) -> Result<(), String> {
+        if seconds == 0 {
+            return Ok(());
+        }
+        self.step("soon");
+        self.change(|v| v.grace = seconds);
+        let end = Instant::now() + Duration::from_secs(seconds.into());
+        let over = self.wait(u64::from(seconds) + 5, "", || {
+            (Instant::now() >= end).then_some(Ok(()))
+        });
+        self.change(|v| {
+            v.grace = 0;
+            if over.is_err() {
+                // Nothing has failed. It never began.
+                v.steps.iter_mut().for_each(|s| s.s = Stage::Wait);
+            }
+        });
+        over.map_err(|e| match e.as_str() {
+            OFF => "Abgebrochen. Es ist noch nichts passiert.".into(),
+            _ => e,
+        })
+    }
+
     /// Asks again and again until there is an answer.
     pub fn wait<T>(
         &self,
@@ -286,6 +313,7 @@ pub fn begin(
         hint: String::new(),
         error: String::new(),
         stays: false,
+        grace: 0,
         done: false,
         since: util::now(),
         dev: plan.dev,

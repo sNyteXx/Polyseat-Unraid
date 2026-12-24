@@ -265,7 +265,7 @@ function jobView(j) {
   const left = j.steps.reduce((a, x, i) => a + (x.s === 'wait' ? x.e : i === at ? Math.max(0, x.e - spent) : 0), 0);
   const bars = h`<div class="bars">${j.steps.map((x, i) => h`<i class="${x.s}" style="flex-grow:${Math.max(3, x.e)};${i === at && x.s === 'now' && `--w:${clamp(1 - Math.exp(-spent / x.e * 1.6), 0.04, 0.96).toFixed(2)}`}"></i>`)}</div>`;
   if (j.error) return h`<div class="job">${bars}<b>${j.stays || !s ? j.title : s.t}</b><p class="err" role="alert">${j.error}</p><div class="btns">${j.stays ? h`<button class="pill" data-act="undo">Wieder ausschalten</button>` : j.kind === 'go' && U.sent?.job === j.id && h`<button class="pill" data-act="again">Noch mal</button>`}<button class="pill quiet" data-act="dismiss">Schließen</button></div></div>`;
-  return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet" data-act="cancel">Doch nicht</button>`}</div>`;
+  return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet${j.grace > 0 && ' fuse'}" data-act="cancel">${j.grace > 0 && h`<i style="animation-duration:${j.grace}s"></i>`}<span>Doch nicht</span></button>`}</div>`;
 }
 function sendRow(s, g, act = 'go') {
   const all = screens(s), list = near(s, 3), can = !busy() && U.link === 'on';
@@ -518,11 +518,13 @@ const ask = (text, ways = 'Ja') => new Promise(done => { if (U.sheet) { U.sheet.
 async function services() { const x = U.sheet; if ((x.by ?? dev(x.id)?.by) !== 'home' || x.services || !S.set?.home?.set) return; x.services = []; const r = await api('home_services'); if (r && U.sheet === x) { x.services = r.services; paint(); } }
 
 // ------------------------------------------------------------------ actions
+/* While Polyseat is off, one tap sets a lot in motion that cannot be stopped halfway. For some seconds nothing happens yet. */
+const think = () => state() === 'idle' ? { grace: 5 } : {};
 async function go(device, s, app) {
   const st = seats().find(x => x.n === s); if (!st) return;
   buzz([20, 40, 60]); shut();
   keep.seat = s; keep.dev[s] = device; if (app) used(s, app); save();
-  const args = { device, seat: s, ...(app && { app }) }, r = await api('go', args);
+  const args = { device, seat: s, ...(app && { app }) }, r = await api('go', { ...args, ...think() });
   if (r) U.sent = { job: r.job, args };
 }
 function used(s, app) { keep.app[s] = app; keep.used[s] = [app, ...(keep.used[s] || []).filter(x => x !== app)].slice(0, 8); save(); }
