@@ -213,8 +213,8 @@ struct Take {
     end: i64,
     programs: Vec<(String, Stats)>,
     dev: Vec<String>,
-    size: (u32, u32),
-    cap: u32,
+    /// Width, height and limit of the frame rate, and how often it was that. Another device in the middle of it changes them.
+    screen: BTreeMap<(u32, u32, u32), u32>,
     temp: Mean,
     watt: Mean,
     load: Mean,
@@ -292,6 +292,8 @@ impl Take {
     /// None: too little was drawn to say anything.
     fn report(&self, least: f64, test: bool) -> Option<Report> {
         let (program, s) = self.main().filter(|p| p.1.seconds() >= least)?;
+        let most = self.screen.iter().max_by_key(|x| x.1);
+        let (w, h, cap) = most.map_or((0, 0, 0), |x| *x.0);
         Some(Report {
             id: self.start,
             end: self.end,
@@ -300,9 +302,9 @@ impl Take {
             g: self.entry,
             p: program.clone(),
             dev: self.dev.clone(),
-            w: self.size.0,
-            h: self.size.1,
-            cap: self.cap,
+            w,
+            h,
+            cap,
             test,
             s: s.seconds().round() as u32,
             avg: tenth(s.average()),
@@ -665,10 +667,8 @@ impl Take {
     /// What else there is to know while it goes on.
     fn about(&mut self, app: &App, v: &SeatView, program: &str, cap: u32) {
         self.end = util::now();
-        self.cap = cap;
-        if let Some(o) = &v.out {
-            self.size = (o.w, o.h);
-        }
+        let (w, h) = v.out.as_ref().map_or((0, 0), |o| (o.w, o.h));
+        *self.screen.entry((w, h, cap)).or_default() += 1;
         (self.name, self.entry) = called(v.game.as_ref(), program, &self.name, self.entry);
         for name in v.streams.iter().filter_map(|id| Some(app.device(id)?.name)) {
             if !self.dev.contains(&name) {
@@ -839,8 +839,8 @@ mod tests {
             start: 1000,
             end: 1100,
             dev: vec!["Tablet".into()],
-            size: (2960, 1848),
-            cap: 120,
+            // For a while it was on another device.
+            screen: BTreeMap::from([((2960, 1848, 120), 90), ((3840, 2160, 60), 10)]),
             ..Take::default()
         };
         let mut d = drawn("GTA6", 10.0, 100.0);
@@ -850,9 +850,10 @@ mod tests {
         t.temp.add(71.0);
         let r = t.report(60.0, false).unwrap();
         assert_eq!(
-            (r.id, r.end, r.s, r.hits, r.worst, r.cap),
-            (1000, 1100, 100, 1, 80, 120)
+            (r.id, r.end, r.s, r.hits, r.worst),
+            (1000, 1100, 100, 1, 80)
         );
+        assert_eq!((r.w, r.h, r.cap), (2960, 1848, 120));
         assert_eq!(
             (r.n.as_str(), r.p.as_str(), r.g),
             ("GTA VI", "GTA6", Some(7))

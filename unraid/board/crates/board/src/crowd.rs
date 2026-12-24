@@ -28,6 +28,8 @@ const APART: f64 = 10.0;
 const OFTEN: u32 = 3;
 /// So probable may it be at the most that all of it is chance.
 const CHANCE: f64 = 0.01;
+/// If this is how probable it is for one of them alone, it is too much to say that there was nobody.
+const PERHAPS: f64 = 0.1;
 /// This share of its memory, and the card has to move things out before others get in.
 const FULL: f64 = 0.95;
 
@@ -223,17 +225,14 @@ impl Watch {
         }
     }
 
-    /// None: the game has hardly stuttered, or nobody knows what else went on.
+    /// None: the game has hardly stuttered, nobody knows what else went on, or there was too little of it to tell.
     pub fn why(&self) -> Option<Why> {
         if self.moments < OFTEN {
             return None;
         }
-        let stands_out = |f: &Found| {
-            let chance = chance(self.moments, f.seconds / self.seconds, f.moments);
-            f.moments >= OFTEN
-                && f.hits * 3 >= self.hits
-                && chance * (self.found.len() as f64) < CHANCE
-        };
+        let there = |f: &Found| f.moments >= OFTEN && f.hits * 3 >= self.hits;
+        let by_chance = |f: &Found| chance(self.moments, f.seconds / self.seconds, f.moments);
+        let stands_out = |f: &Found| there(f) && by_chance(f) * (self.found.len() as f64) < CHANCE;
         let found = self.found.iter().filter(|(_, f)| stands_out(f));
         // Two of them can have the same moments. The one with more of them is it, then whoever has a name, and then the one
         // that needed less time.
@@ -248,7 +247,9 @@ impl Watch {
             cpu.filter(|(_, f)| f.seconds * 2.0 >= self.seconds)
         };
         let Some((what, f)) = best.or_else(packed) else {
-            return Some(Why::default());
+            // In a minute somebody can be there every time, and it is still no proof. But it is not nobody either.
+            let perhaps = |f: &Found| there(f) && by_chance(f) < PERHAPS;
+            return (!self.found.values().any(perhaps)).then(Why::default);
         };
         let most = self.most.iter().max_by(|a, b| a.1.total_cmp(b.1));
         let (k, n, work) = match what {
@@ -418,6 +419,29 @@ mod tests {
             cores: 7.2,
         };
         assert_eq!(w.why(), Some(want));
+    }
+
+    #[test]
+    fn a_minute_is_short() {
+        // Every fifteen seconds something works for six, and that is when the game stutters. Somebody else always works.
+        let play = |times: u32, much: f64| {
+            let mut w = Watch::default();
+            for i in 0..times * 5 {
+                let a = if i % 5 < 2 { much } else { 1.0 };
+                w.add(&Look {
+                    seconds: 3.0,
+                    hits: u32::from(i % 5 == 1),
+                    seat: "Seat 1",
+                    others: &others(vec![("Seat 1", 1.0), ("a", a), ("b", 13.0)]),
+                    vram: 0.0,
+                });
+            }
+            w.why()
+        };
+        // After a minute that can be chance, and nobody may be blamed. That there was nobody would be wrong as well.
+        assert_eq!(play(5, 7.0), None);
+        assert_eq!(play(5, 1.5), Some(Why::default()));
+        assert_eq!(play(12, 7.0).unwrap().n, "a");
     }
 
     #[test]

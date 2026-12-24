@@ -14,7 +14,9 @@ the Shield, and the board sends it there. It works **in the home network only**.
 - **Move the picture, or show it twice.** While somebody plays, another device takes over and the game goes on. The board
   asks first what becomes of the picture where it is: it ends there, or it stays on both. Another game asks, too.
 - **Go on where it ended.** One tap on *Weiter*, or on *Weiterspielen* behind the app's icon, and the game that was
-  played last opens on the device it was played on last.
+  played last opens on the device it was played on last. The address `/?p=go` does the same after three seconds, and
+  `/?p=go&d=DEVICE` does it on one device, for a link or an NFC sticker beside the television. It needs a phone that is
+  signed in.
 - **See how a game runs:** its frame rate, every single picture as a line that runs along, what stutters, and a report
   when it is over. A minute can be measured by itself, and reports can be put beside each other. In the *Cockpit* the
   phone stands next to the screen and shows nothing but that.
@@ -270,7 +272,8 @@ a notification as well, if the board is not open just then. With the picture awa
 play is over even if the game goes on. *60 Sekunden messen* leaves five seconds to take the controller and then makes a
 report on that minute alone, which is what makes several versions of a game comparable: the same place, the same time,
 the same device. *Vergleichen* puts two to six of them side by side. It names a winner only where the slow moments
-differ by more than 5 %, and it says when the reports are not about the same size of picture or the same limit.
+differ by more than 5 %, and it says when the reports are not about the same size of picture or the same limit. If another
+device took over in the middle, a report has the size and the limit of most of the time.
 
 Temperature, power, load and memory of the card are in a report only if the session runs on the NVIDIA card.
 
@@ -292,8 +295,9 @@ or two cores stands out as soon as it wants seven whenever the game stutters.
 The game itself is looked at in the same way (busy is half as much again as usual, and two cores more), and so are the
 card's memory (95 % full) and all cores together (90 % in use). If they are in use for half of the time or more, no moment
 can stand out, and a report says just that: *Der Prozessor war die meiste Zeit voll*, and who had most of it. If nothing
-stands out, a report with three such occasions says that, too. All of this is what came together, and not what caused
-what. It is about processor time only: a disk that is busy goes unnoticed.
+stands out, a report with three such occasions says that, too. It says nothing at all if somebody was there suspiciously
+often, but it can still be chance. That is what usually comes of a single minute. All of this is what came together, and
+not what caused what. It is about processor time only: a disk that is busy goes unnoticed.
 
 ## Where it gets things
 
@@ -522,10 +526,21 @@ Seen on a real server on 24 December 2026:
   open after somebody had left it.
 - A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
 - The helper on a Windows laptop had the picture there fourteen seconds after a tap on the phone.
+- A session called off while it starts. It came up all the same, as the board had said, and was ended from there.
 
-Seen in a copy of a seat with the seats' own Sunshine, but without a graphics card, and not in a seat yet: a device that is
-cut off, alone and beside another one, with the next one coming at once. And two devices at once with the build 1.3, with
-stand-ins for CUDA and NVENC, which show the crash of the older one and that the newer one does not have it.
+And in a session on the processor's graphics, with Sunshine's build 1.3 in the seat, two small clients that speak
+Moonlight's language, and a test program that draws a cube:
+
+- Both were paired with the PIN typed on the board, which told them apart by their addresses. Each had the picture alone,
+  and both had it at once at 60 a second. The board ended one of them, the other went on at its own 30, and the first
+  could come back at once.
+- The numbers while the cube turned, a measured minute, and a report half a minute after the end. All of the hitches made
+  on purpose were counted, twice six of six, and the report on the whole play said rightly that the rest of the server had
+  been busy then. On a server where somebody always has twelve cores, that took a second attempt.
+- The board needed 0.8 % of a core for all of it, 1.5 % with a page open, and 4 MB.
+
+Two devices at once on an NVIDIA card have only been seen in a copy of a seat, with stand-ins for CUDA and NVENC. They
+show the crash of the older build and that 1.3 does not have it.
 
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
@@ -536,8 +551,9 @@ Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
 - Moonlight opened by the board on a Shield, by the helper on an Android tablet and by the Home Assistant app, and brought
   to the front on a Windows PC.
+- How a real game runs on the NVIDIA card, and going on with the last one.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
 - An update of a real seat that goes through, and the virtual machine's script.
-- A session called off while it starts, and sent off again.
+- *Wieder ausschalten* after a session was called off while it started.
 - The camera of a phone for the code, and a browser other than Chrome.
