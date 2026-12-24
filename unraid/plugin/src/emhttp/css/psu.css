@@ -350,6 +350,7 @@ dialog.psu-modal {
 .psu [data-bind="board-card"] h3 { display: flex; align-items: center; gap: 10px; }
 .psu [data-bind="board-card"] h3 i { color: var(--psu-accent); font-size: 1.8rem; }
 .psu [data-bind="board-card"] .psu-card-actions { justify-content: flex-end; }
+.psu [data-bind="board-url"] { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* its name has 40 hex digits in it */
 .psu .psu-devices { margin: 0 0 14px; }
 .psu .psu-devices h4 { color: var(--psu-muted); font-weight: 400; }
 .psu .psu-devices ul { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
@@ -361,7 +362,7 @@ dialog.psu-modal {
 .psu .psu-device button.psu-btn { flex: none; padding: 4px 12px; }
 
 /* ---------- the dialog that connects a device ---------- */
-.psu-connect p { margin: 0 0 10px; }
+.psu-connect p { margin: 0 0 10px; text-align: inherit; } /* Unraid justifies every paragraph */
 .psu-connect p:empty { display: none; }
 .psu-connect [data-bind="connect-invitation"] { text-align: center; }
 .psu-connect svg { display: block; width: 240px; max-width: 100%; aspect-ratio: 1; margin: 14px auto; border-radius: 6px; } /* black on white in every theme */
