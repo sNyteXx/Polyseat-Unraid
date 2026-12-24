@@ -1772,6 +1772,22 @@ never fails: a prep command that returns non-zero stops the stream from starting
 at all, so a seat at the wrong resolution has to be the worst outcome. Bad input
 is reported and ignored rather than guessed at.
 
+One part of a seat does not follow on its own. gamescope keeps two X servers,
+Steam's and the games', and passes a new size of its window on to Steam's only.
+What the games see is Steam's to set, and Steam does that when it starts one. So
+a game that was open while the next client connected kept the screen of the
+client before: 1920x1080 between black bars on a tablet asking for 2960x1820,
+seen on 2026-12-24. The script sets the games' server as well now, through the
+root window property Steam uses for the same thing.
+
+It leaves two things alone. A size that is not from this script was picked in
+Steam for that one game. And a game that keeps a window larger than its new
+screen gets the old screen back after a few seconds, because the pointer stops
+at the edge of the screen and not of the window, and a part of a game nobody can
+click on is worse than bars. Tested in a throwaway seat with the real sway and
+gamescope and a cube in place of the game; what a real game makes of a screen
+that changes under it is that game's own business and has to be seen per game.
+
 ## Framerate per client
 
 The output runs at twice the rate the client asked for. It has no display

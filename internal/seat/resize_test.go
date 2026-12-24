@@ -150,3 +150,201 @@ func TestResizeSaysWhatItDidAndSurvivesEveryPathOutOfItself(t *testing.T) {
 		t.Errorf("sway was asked for %q, want twice the 60 it assumes", asked)
 	}
 }
+
+// games stands in for a gamescope with its two X servers. xprop and xrandr
+// answer the way the real ones did in a seat on 2026-12-24, :1 being Steam's
+// server and :2 the one of the games, and what the games' screen is set to is
+// written down and is what xrandr says from then on.
+type games struct {
+	t       *testing.T
+	home    string
+	runtime string
+	bin     string
+}
+
+func withGames(t *testing.T, size string) *games {
+	t.Helper()
+
+	home := t.TempDir()
+	g := &games{t: t, home: home, runtime: filepath.Join(home, "run"), bin: filepath.Join(home, "bin")}
+
+	for _, dir := range []string{g.runtime, g.bin, filepath.Join(home, "x11")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listener, err := net.Listen("unix", filepath.Join(g.runtime, "sway-ipc.1000.1.sock"))
+	if err != nil {
+		t.Skipf("SKIPPED: no unix socket here, so the script cannot be run: %v", err)
+	}
+
+	t.Cleanup(func() { listener.Close() })
+
+	// X0 is the session's own server, which knows nothing of gamescope.
+	for _, x := range []string{"X0", "X1", "X2"} {
+		g.write("x11/"+x, "")
+	}
+
+	g.write("size", size)
+	g.write("window", size)
+	g.tool("swaymsg", `[ ! -e "$HOME/refuse" ]`)
+	g.tool("xprop", `case "$DISPLAY $*" in
+    ":1 -root GAMESCOPE_XWAYLAND_SERVER_ID") echo "GAMESCOPE_XWAYLAND_SERVER_ID(CARDINAL) = 0" ;;
+    ":2 -root GAMESCOPE_XWAYLAND_SERVER_ID") echo "GAMESCOPE_XWAYLAND_SERVER_ID(CARDINAL) = 1" ;;
+    ":1 -root -f GAMESCOPE_XWAYLAND_MODE_CONTROL 32c -set GAMESCOPE_XWAYLAND_MODE_CONTROL 1,"*)
+        echo "$7" >>"$HOME/given"
+        echo "$7" | sed 's/^1,\([0-9]*\),\([0-9]*\),1$/\1x\2/' >"$HOME/size" ;;
+    *) echo "GAMESCOPE_XWAYLAND_SERVER_ID:  not found." ;;
+esac`)
+	g.tool("xrandr", `[ "$DISPLAY" = :2 ] || exit 1
+sed 's/^\([0-9]*\)x\([0-9]*\)$/Screen 0: minimum 16 x 16, current \1 x \2, maximum 32767 x 32767/' "$HOME/size"`)
+
+	// The question about the windows, answered from the file of the same name.
+	g.tool("python3", `w=$(cat "$HOME/window")
+[ "${w%x*}" -gt "$3" ] || [ "${w#*x}" -gt "$4" ]`)
+
+	return g
+}
+
+func (g *games) write(name, content string) {
+	g.t.Helper()
+
+	if err := os.WriteFile(filepath.Join(g.home, name), []byte(content), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *games) tool(name, body string) {
+	g.t.Helper()
+
+	if err := os.WriteFile(filepath.Join(g.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// connect is a client, or the daemon where there is an argument. What it
+// returns is what the games' screen was set to by it, and what was said.
+func (g *games) connect(width, height string, args ...string) (string, string) {
+	g.t.Helper()
+
+	script := filepath.Join(g.home, "polyseat-resize")
+	if err := os.WriteFile(script, asset("assets/resize.sh"), 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+
+	given := filepath.Join(g.home, "given")
+	if err := os.WriteFile(given, nil, 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+
+	cmd := exec.Command("/bin/sh", append([]string{script}, args...)...)
+	cmd.Env = []string{
+		"PATH=" + g.bin + ":/usr/bin:/bin", "HOME=" + g.home, "XDG_RUNTIME_DIR=" + g.runtime,
+		"POLYSEAT_X11_DIR=" + filepath.Join(g.home, "x11"), "POLYSEAT_GAME_PATIENCE=0",
+		"SUNSHINE_CLIENT_WIDTH=" + width, "SUNSHINE_CLIENT_HEIGHT=" + height, "SUNSHINE_CLIENT_FPS=120",
+	}
+
+	// Run returns once nobody holds stderr any more, so the watch in the
+	// background is over by then as well.
+	var said strings.Builder
+	cmd.Stderr = &said
+
+	if err := cmd.Run(); err != nil {
+		g.t.Fatalf("the script failed, and a non-zero prep command stops the stream: %v\n%s", err, said.String())
+	}
+
+	recorded, err := os.ReadFile(given)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+
+	return strings.Join(strings.Fields(string(recorded)), " "), said.String()
+}
+
+// The one that was reported from a tablet: a game somebody had started on the
+// television stayed at the television's size.
+func TestAnOpenGameGetsTheScreenOfTheNextClient(t *testing.T) {
+	g := withGames(t, "1920x1080")
+
+	if given, said := g.connect("2960", "1820"); given != "1,2960,1820,1" || !strings.Contains(said, "to 2960x1820 as well") {
+		t.Errorf("the games were given %q and the journal says %q", given, said)
+	}
+
+	// The same client after a hiccup.
+	if given, _ := g.connect("2960", "1820"); given != "" {
+		t.Errorf("the games were at the right size already and were given %q", given)
+	}
+
+	// Nobody left. The seat goes back to its own size and the game does not.
+	if given, _ := g.connect("", "", "1920x1080@60Hz"); given != "" {
+		t.Errorf("the daemon put the seat back and the games were given %q", given)
+	}
+
+	if given, _ := g.connect("2960", "1820"); given != "" {
+		t.Errorf("the same client came back to its game, which was given %q", given)
+	}
+
+	g.write("window", "1920x1080")
+
+	if given, _ := g.connect("1920", "1080"); given != "1,1920,1080,1" {
+		t.Errorf("back on the television the games were given %q", given)
+	}
+}
+
+func TestAResolutionPickedInSteamStays(t *testing.T) {
+	g := withGames(t, "1920x1080")
+	g.connect("1920", "1080")
+	g.write("size", "1280x720")
+
+	if given, said := g.connect("2960", "1820"); given != "" || !strings.Contains(said, "not from here") {
+		t.Errorf("a game at a size of its own was given %q, and the journal says %q", given, said)
+	}
+
+	// What the seat itself was at is from here, whoever asked for it: a game
+	// that starts after the daemon has put the seat back gets that size.
+	g.connect("", "", "1600x900@60Hz")
+	g.write("size", "1600x900")
+
+	if given, _ := g.connect("2960", "1820"); given != "1,2960,1820,1" {
+		t.Errorf("a game at the seat's own size was given %q", given)
+	}
+}
+
+// A pointer cannot leave its screen, so a window larger than that has a part
+// nobody can click on. Worse than bars.
+func TestAGameThatDoesNotFollowGetsItsScreenBack(t *testing.T) {
+	g := withGames(t, "2960x1820")
+
+	given, said := g.connect("1920", "1080")
+	if given != "1,1920,1080,1 1,2960,1820,1" || !strings.Contains(said, "gets 2960x1820 back") {
+		t.Errorf("the games were given %q and the journal says %q", given, said)
+	}
+
+	// And that size is still one from here, not one picked in Steam.
+	g.write("window", "1280x720")
+
+	if given, _ := g.connect("1280", "720"); given != "1,1280,720,1" {
+		t.Errorf("the next client's games were given %q", given)
+	}
+}
+
+func TestTheGamesAreLeftAloneWhereThereIsNothingToFollow(t *testing.T) {
+	g := withGames(t, "1920x1080")
+	g.write("refuse", "")
+
+	if given, said := g.connect("2960", "1820"); given != "" || !strings.Contains(said, "refused") {
+		t.Errorf("sway refused the mode and the games were given %q", given)
+	}
+
+	// No gamescope: X servers that know nothing of it, or no xprop at all.
+	g = withGames(t, "1920x1080")
+	g.tool("xprop", `echo "GAMESCOPE_XWAYLAND_SERVER_ID:  not found."`)
+
+	if given, _ := g.connect("2960", "1820"); given != "" {
+		t.Errorf("without a gamescope something was given %q", given)
+	}
+
+	g.tool("xprop", "exit 127")
+	g.connect("2960", "1820")
+}

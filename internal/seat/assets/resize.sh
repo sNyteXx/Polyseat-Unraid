@@ -41,6 +41,121 @@ export XDG_RUNTIME_DIR
 
 say() { echo "polyseat-resize: $*" >&2; }
 
+# ---------------------------------------------------------------------- games
+#
+# gamescope has two X servers in a seat, Steam's and the games', and it hands a
+# new size of its window on to the first one only: "Update only Steam", says
+# its steamcompmgr.cpp. What the games see is left to Steam, which sets it when
+# it starts one. So a game that was open when the next client connected kept
+# the screen of the client before. Seen on 2026-12-24: a tablet asking for
+# 2960x1820 took over from a television, sway and Steam were at the new size
+# within the second, and the game stayed at 1920x1080 between black bars.
+#
+# GAMESCOPE_XWAYLAND_MODE_CONTROL on Steam's root window is the way Steam says
+# it as well: the number of the server, the width, the height, and a 1 for
+# "even where the output is smaller", which it still is for the few frames
+# gamescope needs to follow its window. Measured with 3.17.0.
+#
+# Two things are left alone. A size that is not from here was picked in Steam,
+# in the properties of a game. What is from here is in the file below: Steam
+# gives a game the size of the output, and the output has it from this script.
+# And a game is free not to follow its screen. One that keeps a window larger
+# than that has a pointer that stops somewhere in the middle of it, so it gets
+# its old screen back, scaled, which is what it had without all this.
+#
+# gamescope's X servers are found rather than assumed, the way polyseat-steam
+# does it.
+: "${POLYSEAT_X11_DIR:=/tmp/.X11-unix}"
+: "${POLYSEAT_GAME_PATIENCE:=8}"
+
+SIZES=$XDG_RUNTIME_DIR/polyseat-game-sizes
+
+server() {
+    for x in "$POLYSEAT_X11_DIR"/X*; do
+        d=":${x##*/X}"
+
+        DISPLAY=$d timeout 2 xprop -root GAMESCOPE_XWAYLAND_SERVER_ID 2>/dev/null |
+            grep -q "= $1\$" || continue
+
+        echo "$d"
+
+        return 0
+    done
+
+    return 1
+}
+
+give_games() {
+    DISPLAY=$steam timeout 2 xprop -root -f GAMESCOPE_XWAYLAND_MODE_CONTROL 32c \
+        -set GAMESCOPE_XWAYLAND_MODE_CONTROL "1,$1,$2,1" >/dev/null 2>&1
+}
+
+# Whether a window of the games is larger than $1 by $2. Asked of the X server
+# itself: xprop knows no sizes, and a seat has no xwininfo.
+too_large() {
+    DISPLAY=$games timeout 5 python3 -c '
+import ctypes, sys
+
+x, ptr, num, whole = ctypes.CDLL("libX11.so.6"), ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
+x.XOpenDisplay.restype, x.XDefaultRootWindow.restype = ptr, num
+display = ptr(x.XOpenDisplay(None))
+if not display:
+    sys.exit(1)
+root, parent, count, kids = num(), num(), ctypes.c_uint(), ctypes.POINTER(num)()
+x.XQueryTree(display, num(x.XDefaultRootWindow(display)), ctypes.byref(root), ctypes.byref(parent), ctypes.byref(kids), ctypes.byref(count))
+
+
+class Attributes(ctypes.Structure):
+    _fields_ = [("x", whole), ("y", whole), ("width", whole), ("height", whole), ("border", whole), ("depth", whole),
+                ("visual", ptr), ("root", num), ("kind", whole), ("bits", whole), ("gravity", whole), ("store", whole),
+                ("planes", num), ("pixel", num), ("under", whole), ("colormap", num), ("installed", whole),
+                ("state", whole), ("rest", num * 8)]
+
+
+x.XSetErrorHandler(ctypes.CFUNCTYPE(whole, ptr, ptr)(lambda display, event: 0))
+for one in range(count.value):
+    window = Attributes()
+    if x.XGetWindowAttributes(display, num(kids[one]), ctypes.byref(window)) and window.state == 2:
+        if window.width > int(sys.argv[1]) or window.height > int(sys.argv[2]):
+            sys.exit(0)
+sys.exit(1)
+' "$1" "$2" 2>/dev/null
+}
+
+fit_games() {
+    size=$1x$2
+
+    steam=$(server 0) && games=$(server 1) || return 0
+
+    has=$(DISPLAY=$games timeout 2 xrandr --current 2>/dev/null |
+        sed -n 's/^Screen 0:.* current \([0-9]*\) x \([0-9]*\),.*/\1x\2/p')
+
+    if [ -s "$SIZES" ] && ! grep -qx "$has" "$SIZES"; then
+        say "the games are at ${has:-an unknown size}, which is not from here, leaving that alone"
+
+        return 0
+    fi
+
+    echo "$size" >"$SIZES"
+
+    [ "$has" != "$size" ] && give_games "$1" "$2" || return 0
+
+    say "the games go from ${has:-an unknown size} to $size as well"
+
+    # Watched from outside, because Sunshine waits for this script and the
+    # client for Sunshine.
+    [ -n "$has" ] && (
+        sleep "$POLYSEAT_GAME_PATIENCE"
+
+        # Another client may have come in the meantime, with a watch of its own.
+        [ "$(cat "$SIZES" 2>/dev/null)" = "$size" ] && too_large "$1" "$2" || exit 0
+
+        say "a game does not follow to $size, so it gets $has back"
+        echo "$has" >>"$SIZES"
+        give_games "${has%x*}" "${has#*x}"
+    ) </dev/null >/dev/null &
+}
+
 # Sunshine inherits its environment from the user manager, which has no
 # SWAYSOCK. Found rather than assumed, and the newest one wins so that a
 # restarted session does not leave this pointing at a dead socket.
@@ -105,6 +220,15 @@ fi
 
 if swaymsg -- output HEADLESS-1 mode "$mode" >/dev/null 2>&1; then
     say "output set to $mode"
+
+    # For a client only. The daemon calls with a mode once nobody is left, and a
+    # game that is still open then would be resized twice for the same client
+    # coming back.
+    if [ -n "$1" ]; then
+        echo "${mode%@*}" >>"$SIZES"
+    else
+        fit_games "$width" "$height"
+    fi
 else
     say "sway refused the mode $mode, leaving the resolution alone"
 fi
