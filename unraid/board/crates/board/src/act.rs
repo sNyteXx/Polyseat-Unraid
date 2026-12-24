@@ -203,8 +203,8 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
         }
         Do::SeatStart { seat } => seat_call(app, &seat, "start"),
         Do::SeatStop { seat } => seat_call(app, &seat, "stop"),
-        Do::SeatUpdate { seat } => seat_call(app, &seat, "update-software"),
         Do::SeatRestart { seat } => job(jobs::restart(app, &seat)),
+        Do::SeatUpdate { seat } => job(jobs::update(app, &seat)),
         Do::SteamRefresh { seat } => {
             if app.seats.view(&seat).is_some_and(|v| v.game.is_some()) {
                 return Err("Nicht, solange ein Spiel läuft".into());

@@ -1068,7 +1068,8 @@ class GateAndDispatchTests(unittest.TestCase):
 
 
 class WordsTests(unittest.TestCase):
-    """The board says the controller's sentences in German and knows them by a piece of each (board/crates/board/src/words.rs)."""
+    """The board says in German what the controller and polyseatd write in English (board/crates/board/src/words.rs). It knows the
+    controller's sentences by a piece of each, and what polyseatd does by its label."""
 
     def setUp(self):
         self.ctl = CTL.read_text()
@@ -1093,6 +1094,16 @@ class WordsTests(unittest.TestCase):
         ends = set(re.findall(r"^\s+'([a-z-]+)': ", page, re.M))
         self.assertIn("memory-floor", ends)
         self.assertEqual(set(re.findall(r'^\s+"([a-z-]+)" => ', board, re.M)), ends)
+
+    def test_everything_polyseatd_does_with_a_seat_has_a_name(self):
+        code = "".join(f.read_text() for f in sorted((CTL.parents[5] / "internal/seat").glob("*.go")) if not f.name.endswith("_test.go"))
+        labels = set(re.findall(r'\bm\.operate\(name, "([^"]+)"', code))
+        self.assertIn("starting", labels)
+        work = re.search(r"^pub fn work.*?^}", self.words, re.M | re.S).group(0)
+        known = re.findall(r'^\s+"([^"]+)" => ', work, re.M) + [f"{verb} " for verb in re.findall(r'Some\(\("([a-z]+)", what\)\)', work)]
+        self.assertEqual(set(known), labels)
+        refusal = re.search(r"^pub fn refusal.*?^}", self.words, re.M | re.S).group(0)
+        self.assertIn('errors.New("' + re.search(r'error == "([^"]+)"', refusal).group(1) + '")', code)
 
 
 if __name__ == "__main__":

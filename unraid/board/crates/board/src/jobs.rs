@@ -608,7 +608,8 @@ fn seat_up(run: &Run, name: &str) -> Result<(), String> {
             ))),
             "error" => Some(Err(format!("{}: {}", v.label, v.error))),
             _ => {
-                run.hint(&v.busy);
+                // That it starts is what the step itself says.
+                run.hint(if v.state == "starting" { "" } else { &v.busy });
                 None
             }
         }
@@ -641,6 +642,55 @@ pub fn restart(app: &Arc<App>, name: &str) -> Result<u64, No> {
             }
         })?;
         seat_up(run, &name)
+    })
+}
+
+/// Newer versions of a seat's programs. polyseatd takes this order at once and refuses it only afterwards, so how it went
+/// has to be read from the seat's own entry.
+pub fn update(app: &Arc<App>, name: &str) -> Result<u64, No> {
+    let v = app.seats.view(name).ok_or("Diesen Seat gibt es nicht")?;
+    if v.state != "running" {
+        return Err(No::Because(format!("{} läuft nicht", v.label)));
+    }
+    // The seat gets a new session at the end of it, and what runs in the old one ends.
+    if v.game.is_some() || app.seats.watched(name)?.is_some() {
+        return Err(No::Because(format!(
+            "Auf {} wird gerade gespielt. Das Update geht erst danach.",
+            v.label
+        )));
+    }
+    let mut plan = Plan::new("seat", format!("{} aktualisieren", v.label)).step(
+        "load",
+        "Programme laden und einrichten",
+        300,
+    );
+    name.clone_into(&mut plan.seat);
+    let name = name.to_owned();
+    begin(app, plan, move |run| {
+        let app = &run.app;
+        run.step("load");
+        app.daemon
+            .post(&format!("/api/seats/{name}/update-software"), None, 30)?;
+        let late = "Das Update ist nach einer halben Stunde noch nicht fertig";
+        let result = run.wait(1800, late, || {
+            app.hub.pause(Duration::from_secs(2));
+            if app.play.look().state != State::Running {
+                return Some(Err("Polyseat wurde währenddessen beendet".into()));
+            }
+            // Asked here and not taken from what the board saw last, which may be older than the order.
+            let all = app.daemon.get("/api/state").ok()?;
+            let mut seats = all["seats"].as_array()?.iter();
+            let s = seats.find(|s| s["name"] == name.as_str())?;
+            // Both are left out while there is nothing to say.
+            let text = |k: &str| s[k].as_str().unwrap_or("");
+            match (text("busy"), text("error")) {
+                ("", "") => Some(Ok(())),
+                ("", e) => Some(Err(words::refusal(e))),
+                _ => None,
+            }
+        });
+        watch::seats(app);
+        result
     })
 }
 

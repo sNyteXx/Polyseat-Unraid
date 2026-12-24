@@ -117,7 +117,9 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
       if (verb === 'pending/discard') { h.pending[n] = (h.pending[n] || []).filter(x => x.id !== j.id); return say(200, {}); }
       if (verb === 'start') { h.seatUp(n); return say(202, {}); }
       if (verb === 'stop') { s.state = 'stopping'; setTimeout(() => { s.state = 'stopped'; s.sunshine = ''; drop(`seatio/${n}.json`); }, h.pace); return say(202, {}); }
-      say(verb === 'unpair' || verb === 'update-software' ? 202 : 404, {});
+      // Taken on at once, and only afterwards done, or refused in the seat's own entry.
+      if (verb === 'update-software') { Object.assign(s, { busy: "updating the seat's software", error: undefined }); setTimeout(() => Object.assign(s, { busy: undefined, ...(h.balks ? { error: h.balks } : { updates: { packages: 0, flatpaks: 0 } }) }), h.drags || 6 * h.pace); return say(202, {}); }
+      say(verb === 'unpair' ? 202 : 404, {});
     });
   });
   await new Promise(d => daemon.listen(0, '127.0.0.1', d)); h.closed.push(() => { daemon.closeAllConnections(); daemon.close(); }); put(`${RUN}/polyseatd.json`, { listen: `127.0.0.1:${daemon.address().port}`, state_dir: `/${DATA}/polyseatd`, idle_stop_minutes: 30 });

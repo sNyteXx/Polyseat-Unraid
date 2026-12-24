@@ -15,6 +15,7 @@ use crate::config::{Device, Open};
 use crate::games::{self, Client, Game, Shelf};
 use crate::host::{self, GB, Paths};
 use crate::util::{self, cut, read, tenth};
+use crate::words;
 
 /// What Polyseat's own hook in the seat wrote down when Sunshine started the entry that runs.
 const SESSION: &str = "/home/player/.local/share/polyseat/session.json";
@@ -522,7 +523,7 @@ fn from_api(api: &Value) -> Vec<Known> {
                     .filter(|l| !l.is_empty())
                     .unwrap_or_else(|| name.clone()),
                 ready: state == "running" && s["sunshine"] == "active",
-                busy: cut(&text("busy")),
+                busy: cut(&words::work(&text("busy"))),
                 pct: s["progress"]
                     .as_i64()
                     .filter(|p| (0..=100).contains(p) && !text("busy").is_empty()),

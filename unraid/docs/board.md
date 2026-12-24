@@ -198,8 +198,8 @@ Sections of the state: `host`, `cpu`, `gpu`, `mem`, `top`, `pools`, `hist`, `pla
 `job`, `alerts`, `set`. `tests/stage.mjs` has an example of each.
 
 Texts are German and for the owner's eyes. What the controller says in English is matched by pieces of its sentences
-(`crates/board/src/words.rs`); a sentence that is not known there is passed on as it is. A test in
-`unraid/tests/test_board.py` fails when the controller no longer has one of the pieces. `play.last.reason` stays the
+(`crates/board/src/words.rs`), and what polyseatd does with a seat by its label; what is not known there is passed on as it
+is. Tests in `unraid/tests/test_board.py` fail when one of them no longer has these words. `play.last.reason` stays the
 controller's own word for programs, `play.last.t` is the sentence.
 
 | `do` | With |
@@ -219,6 +219,11 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
 | `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
+
+What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended, and
+the next one can begin only after it. `seat_update` is one too. It is refused while somebody plays on that seat, because a
+seat gets a new session at the end of an update, and it is over only when polyseatd's own entry of the seat says so:
+polyseatd takes the order at once and may refuse it afterwards.
 
 The remote's messages are arrays: `["m",dx,dy]`, `["b","l|r|m",down]`, `["s",dx,dy]`, `["k",key,down]`, `["t",text]`,
 `["p"]`. It answers `{"ok":true}`, `{"cannot":"€"}` for what the seat's keyboard has no key for, and `{"keys":false}` once
@@ -280,12 +285,12 @@ All but `cargo test` and `real.sh` take a part of a test's name. `service.sh` te
 
 ## What only the real thing can show
 
-Seen on a real server on 24 December 2026, from another machine in its network: the package, `board-on`, the address with
-Unraid's own certificate, the page in Chrome, all the figures, and the games, covers and paired devices of two seats that
-were off. Nothing below was tried yet. Each has a stand-in in the tests.
+Seen on a real server on 24 December 2026: the package, `board-on`, the address with Unraid's own certificate, all the
+figures, and the games, covers and paired devices of two seats. The same day on an Android phone in the home network: the
+board as an installed app, a session started from it with a game that Moonlight on a laptop was opened for by hand, the
+windows and the picture of the seat with real Steam and gamescope on the NVIDIA card, a test message and a real warning.
+Nothing below was tried yet. Each has a stand-in in the tests.
 
-- The way of a phone to the board: WLAN, router, camera and its own browser.
-- A Shield, a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
-- A notification on a phone.
-- The picture of a seat that renders on the NVIDIA card, real Steam and real gamescope.
-- More time for a real session, and the virtual machine's script.
+- A Shield, the helper on a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
+- An update of a real seat, more time for a real session, and the virtual machine's script.
+- The camera of a phone for the code, and a browser other than Chrome.

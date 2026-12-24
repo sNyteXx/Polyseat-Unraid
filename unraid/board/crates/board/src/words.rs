@@ -1,4 +1,4 @@
-//! What the controller says, in the owner's words: it writes English sentences for its log, the phone speaks German.
+//! What the controller and polyseatd say, in the owner's words: they write English, the phone speaks German.
 //! Whatever is not in these lists is shown as it is.
 
 /// Why a session ended. The controller has one word for each reason; Unraid's own page explains the same ones.
@@ -194,6 +194,34 @@ pub fn cause<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<&'static st
     lines.into_iter().filter_map(complaint).find_map(known)
 }
 
+/// What polyseatd is doing with a seat.
+pub fn work(label: &str) -> String {
+    match label {
+        "starting" => "Fährt hoch",
+        "stopping" => "Fährt runter",
+        "provisioning" => "Wird eingerichtet",
+        "deleting" => "Wird gelöscht",
+        "updating the seat's software" => "Programme werden aktualisiert",
+        other => {
+            return match other.split_once(' ') {
+                Some(("installing", what)) => format!("{what} wird installiert"),
+                Some(("removing", what)) => format!("{what} wird entfernt"),
+                _ => other.to_owned(),
+            };
+        }
+    }
+    .into()
+}
+
+/// Why polyseatd did not do what it had already taken on.
+pub fn refusal(error: &str) -> String {
+    // It counts somebody as watching a little longer than the board does.
+    if error == "somebody is streaming from this seat" {
+        return "Dort wird noch gestreamt. Versuch es gleich noch mal.".into();
+    }
+    error.chars().take(300).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +261,33 @@ mod tests {
         assert_eq!(ending("memory-floor"), "Der RAM wurde knapp.");
         assert_eq!(ending("new-reason"), "Der Grund heißt „new-reason“.");
         assert_eq!(ending(""), "");
+    }
+
+    #[test]
+    fn what_polyseatd_does() {
+        assert_eq!(work("starting"), "Fährt hoch");
+        assert_eq!(
+            work("updating the seat's software"),
+            "Programme werden aktualisiert"
+        );
+        assert_eq!(
+            work("installing org.mozilla.firefox"),
+            "org.mozilla.firefox wird installiert"
+        );
+        assert_eq!(work("removing Foo Bar"), "Foo Bar wird entfernt");
+        // A new label is better than none: an empty one means that nothing goes on.
+        assert_eq!(work("installing"), "installing");
+        assert_eq!(work("painting it blue"), "painting it blue");
+        assert_eq!(work(""), "");
+    }
+
+    #[test]
+    fn why_it_did_not() {
+        assert!(refusal("somebody is streaming from this seat").starts_with("Dort wird noch"));
+        assert_eq!(
+            refusal("packages: exit status 1"),
+            "packages: exit status 1"
+        );
+        assert_eq!(refusal(&"ä".repeat(400)).chars().count(), 300);
     }
 }

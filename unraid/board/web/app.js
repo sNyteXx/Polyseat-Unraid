@@ -159,6 +159,8 @@ function news(text) {
   const first = U.link !== 'on', had = S.job, keys = S.set?.keys; U.link = 'on'; Object.assign(S, data);
   if (S.job && !S.job.done) U.saw = S.job.id;
   if (S.job?.done && had && !had.done && S.job.id === U.saw) finished(S.job);
+  if (S.job?.error && had && !had.error && S.job.id === U.saw) failed(S.job);
+  if (data.alerts || data.pair) tidy();
   if (first) { feed(); Chip.settle(1.5); }
   const one = U.sheet?.k === 'invite' && keys && S.set.keys.find(k => !keys.some(x => x.id === k.id)); if (one) { shut(); buzz([15, 50, 15]); toast(`${one.name} ist verbunden`); }
   paint();
@@ -207,6 +209,8 @@ addEventListener('hashchange', () => { code(); if (U.code) { hush(); listen(); }
 let toastT = 0;
 /* Shown anew each time, because that puts it above everything, also above an open sheet. */
 function toast(t, bad = false) { const e = $('.toast'); e.textContent = t; e.classList.toggle('bad', bad); e.hidePopover?.(); e.showPopover?.(); e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), 2200 + t.length * (bad ? 70 : 30)); }
+/* Where the board itself is in view, it shows why anyway. */
+function failed(j) { if (U.tab === 'start' || wide.matches) return; buzz([40, 60, 40]); toast(`${j.title}: ${j.error}`, true); }
 function finished(j) { buzz([20, 60, 30]); toast(j.kind === 'go' ? `${j.title}: läuft` : `${j.title}: fertig`); setTimeout(() => { if (S.job?.id === j.id && S.job.done) api('dismiss'); }, 1500); }
 
 // ------------------------------------------------------------------ board
@@ -276,7 +280,7 @@ function startView() {
 function runView() {
   const p = S.play, rows = seats().filter(s => s.state !== 'absent').map(s => {
     const d = on(s) && !s.stream && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
-    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? where(s) : s.error || s.busy || 'startet beim Senden mit'}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
+    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
   });
   return h`${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
 }
@@ -334,7 +338,7 @@ function stackOf(s) {
 }
 function restView(s) {
   if (!s) return h`<b>Kein Seat eingerichtet</b>`;
-  if (s.busy || ['starting', 'stopping', 'building'].includes(s.state)) return h`<b>${LONG[s.state] || 'Einen Moment'}</b><small>${s.busy}${s.pct != null && ` ${s.pct} %`}</small><div class="slide"></div>`;
+  if (s.busy || ['starting', 'stopping', 'building'].includes(s.state)) return h`<b>${LONG[s.state] || s.busy || 'Einen Moment'}</b><small>${s.pct != null && `${s.pct} %`}</small><div class="slide"></div>`;
   if (s.state === 'absent') return h`<b>${s.label} ist noch nicht gebaut</b><small>Das geht in Unraid auf der Seite von Polyseat.</small>`;
   if (s.state === 'error') return h`<b>${s.label} hat einen Fehler</b><small>${s.error}</small><button class="pill" data-act="seaton" data-v="${s.n}">Noch mal starten</button>`;
   if (state() === 'running') return h`<b>${s.label} ist aus</b><button class="pill" data-act="seaton" data-v="${s.n}"${busy() && h` disabled`}>Starten</button>`;
@@ -345,7 +349,7 @@ function seatsPage() {
   part('duo', seats().map(x => h`<button data-act="seat" data-v="${x.n}" aria-pressed="${x === s}"><h1>${x.label}</h1></button>`));
   if (!s) { part('stack', h`<div class="rest">${restView()}</div>`); return; }
   const w = where(s);
-  part('ssub', up ? h`${w[0].toUpperCase() + w.slice(1)}${s.mem != null && `, ${de(s.mem, 1)}\u00a0GB RAM`}` : s.updates > 0 ? `Aus, ${s.updates} Updates warten` : 'Aus');
+  part('ssub', up ? h`${w[0].toUpperCase() + w.slice(1)}${s.mem != null && `, ${de(s.mem, 1)}\u00a0GB RAM`}` : LONG[s.state] || (s.updates > 0 ? `Aus, ${s.updates} Updates warten` : 'Aus'));
   part('views', [['win', 'windows', 'Fenster'], ['games', 'grid', 'Spiele'], ['pad', 'touch', 'Touchpad']].map(([k, c, n]) => h`<button data-act="view" data-v="${k}" aria-pressed="${v === k}">${ic(c, 19)}<span>${n}</span></button>`));
   if (v === 'win') {
     const list = up ? stackOf(s) : [], shown = list.length ? list : up ? [{ id: 0, t: 'Desktop', a: '', g: null }] : [];
@@ -357,7 +361,7 @@ function seatsPage() {
   const to = s.stream?.dev, list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
   part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && d.id === to}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
-  part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.stream), tap('update', 'up', 'Aktualisieren', s.updates > 0 ? `${s.updates} Updates` : 'alles aktuell', !(s.updates > 0))]);
+  part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.stream), tap('update', 'up', 'Aktualisieren', !(s.updates > 0) ? 'alles aktuell' : s.game || s.stream ? 'nach dem Spielen' : `${s.updates} Updates`, !(s.updates > 0) || s.game || s.stream)]);
 }
 async function front(id) {
   const s = seat(); if (!s || U.order[s.n]?.[0] === id) return;
@@ -516,7 +520,7 @@ const ACTS = {
   recover: () => api('play_recover'), extend: async d => { const r = await api('play_extend', { minutes: +d.v }); if (r) { buzz(15); toast(`Verlängert bis ${clock(r.until)}${r.last ? '. Länger als 24 Stunden läuft keine Session' : ''}`); } },
   sleep: async d => { shut(); const r = await api('sleep', { minutes: +d.v }); if (r) toast(r.sleep ? `Polyseat geht um ${clock(r.sleep)} schlafen` : 'Der Sleep-Timer ist aus'); },
   seaton: d => said('seat_start', { seat: d.v }, 'Der Seat fährt hoch'), steam: d => said('steam_refresh', { seat: d.v }, 'Steam lädt neu'), fit: d => said('fit', { seat: d.v }, 'Das Bild passt sich an'),
-  update: async d => { const s = seats().find(x => x.n === d.v); if (await ask(`${s.label} aktualisiert ${s.updates} Programme. Das dauert ein paar Minuten, so lange sollte dort niemand spielen.`, 'Aktualisieren')) said('seat_update', { seat: d.v }, 'Das Update läuft'); },
+  update: async d => { const s = seats().find(x => x.n === d.v); if (await ask(`${s.label} aktualisiert ${s.updates} Programme. Das dauert ein paar Minuten, so lange sollte dort niemand spielen.`, 'Aktualisieren')) api('seat_update', { seat: d.v }); },
   shut: async d => { const s = seat(), w = s.windows.find(x => x.id === +d.v); if (w && await ask(`»${named(s, w)}« schließen? ${w.a === 'gamescope' ? 'Das beendet Steam auf diesem Seat, auch ein laufendes Spiel.' : 'Was dort nicht gespeichert ist, geht verloren.'}`, 'Schließen')) said('close_window', { seat: s.n, id: w.id }); },
   pairing: d => { U.pick = d.v; U.pin = ''; tab('geraete'); }, key: d => key(d.v), discard: () => { const p = (S.pair || []).find(x => x.id === U.pick) || S.pair?.[0]; U.pin = ''; if (p) said('pair_discard', { seat: p.seat, id: p.id }, 'Abgelehnt'); },
   sheet: d => open(d.v, { id: d.id }), answer: d => { const x = U.sheet; U.sheet = null; shut(); x?.done?.(!!d.v); },
@@ -589,6 +593,11 @@ async function phone() {
     const s = (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(S.set.key) })).toJSON();
     await said('subscribe', { endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth }, 'Dieses Gerät bekommt jetzt Meldungen');
   } catch (e) { toast(`Das Anmelden hat nicht geklappt: ${e.message}`, true); }
+}
+/* A warning that is over does not have to stay on the phone's own screen. */
+async function tidy() {
+  const left = k => k === 'pair' ? S.pair?.length : S.alerts?.some(a => a.k === k);
+  for (const n of await (await worker)?.getNotifications?.() || []) if (['pair', 'ram', 'disk', 'end', 'sleep'].includes(n.tag) && !left(n.tag)) n.close();
 }
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open) arrive(e.data.open); });
 let lock = null;
