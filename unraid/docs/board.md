@@ -107,6 +107,16 @@ In `board.json` only (stop the board first with `polyseatctl board-stop`, or it 
 Moonlight has to be paired with the seat on that device before. Leaving ends the stream and never the game: the board
 closes Moonlight's window and does not send its "quit".
 
+Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
+on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
+game was started from another one, and closes it in Sunshine before something else starts. Polyseat's own note about the
+stream is gone a minute after it ends, so Sunshine itself is asked which entry it has open, the way every Moonlight asks
+it. An entry whose game is over, because it was left or because it crashed, counts for nothing: its game starts anew.
+
+A seat nobody watches is switched off by polyseatd after the plugin's `PLAY_IDLE_STOP_MINUTES`. Only what reads Steam's
+library keeps it awake then, so a game from elsewhere ends with it. The board says until when it runs (`off` in the
+state), as far as it saw the time begin, and warns five minutes before if a game still runs there.
+
 A device appears by itself under the name it was paired with. Moonlight calls itself "roth" everywhere, so one that was
 paired without typing a name is *Unbenannt* and asks for one. The name of another device makes one out of the two: that
 is for a device that was paired with each seat under a different name.
@@ -125,6 +135,7 @@ no shell takes its command apart.
 | Play session | the files in `/var/run/polyseat-unraid/` that `polyseatctl play-status` reads |
 | Start, stop, recover, extend | `polyseatctl` with a fixed argument list |
 | Seats, pairing | polyseatd's own HTTPS API on the LAN address, certificate pinned |
+| The entry that is open | Sunshine's own `/serverinfo` on port 47989, which needs no login, and Polyseat's note in the seat: for whom, which size |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
@@ -289,7 +300,8 @@ Seen on a real server on 24 December 2026: the package, `board-on`, the address 
 figures, and the games, covers and paired devices of two seats. The same day on an Android phone in the home network: the
 board as an installed app, a session started from it with a game that Moonlight on a laptop was opened for by hand, the
 windows and the picture of the seat with real Steam and gamescope on the NVIDIA card, a test message and a real warning.
-Nothing below was tried yet. Each has a stand-in in the tests.
+A Shield took the board's key over ADB and named its Android and Moonlight, and Sunshine said which entry it had open after
+somebody had left it. Nothing below was tried yet. Each has a stand-in in the tests.
 
 - A Shield, the helper on a Windows PC and the Home Assistant app: whether Moonlight opens on them, and how long it takes.
 - An update of a real seat, more time for a real session, and the virtual machine's script.

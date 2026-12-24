@@ -47,6 +47,9 @@ pub struct Game {
     /// The number Steam knows the game by.
     #[serde(skip)]
     pub steam: Option<u64>,
+    /// Started by Steam or by polyseat-game, so the seat's processes tell whether it runs.
+    #[serde(skip)]
+    pub seen: bool,
     #[serde(skip)]
     pic: Option<Pic>,
 }
@@ -67,6 +70,7 @@ impl Game {
             art: String::new(),
             run: Some(String::new()),
             steam: None,
+            seen: false,
             pic: None,
         }
     }
@@ -183,11 +187,13 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
         let id = Some(number(&format!("{name}{hash}")))
             .filter(|id| !taken(*id))
             .unwrap_or_else(|| number(&format!("{name}{hash}{i}")));
+        let steam = starts(app).find_map(|c| c.rsplit_once("rungameid/")?.1.parse().ok());
         games.push(Game {
             id,
             art: shown.get(..12).unwrap_or("").into(),
             run: script(&env, app),
-            steam: starts(app).find_map(|c| c.rsplit_once("rungameid/")?.1.parse().ok()),
+            steam,
+            seen: steam.is_some() || starts(app).any(|c| c.contains("polyseat-game run ")),
             n: util::cut(&name),
             pic,
         });

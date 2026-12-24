@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::app::{App, Note};
 use crate::host::Paths;
 use crate::play::{PlayView, State};
+use crate::seats::SeatView;
 use crate::util;
 
 /// Below this many gigabytes the controller ends a session: gently at first, at once below the second.
@@ -22,6 +23,7 @@ pub const ROOM: f64 = 8.0;
 const ROOM_SOON: f64 = 12.0;
 const END_SOON: i64 = 15 * 60;
 const SLEEP_SOON: i64 = 5 * 60;
+const OFF_SOON: i64 = 5 * 60;
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Alert {
@@ -49,6 +51,7 @@ struct Mind {
     /// The end that was announced, so that a later one is announced again.
     end_said: i64,
     sleep_said: i64,
+    off_said: i64,
     was: State,
     ending: bool,
 }
@@ -176,6 +179,7 @@ impl Alerts {
         let mut notes = Vec::new();
         let mut end = false;
         let mut list: Vec<Alert> = Vec::new();
+        let left = left(&app.seats.views(), now);
         {
             let mut m = util::lock(&self.mind);
             let up = matches!(v.state, State::Running | State::Starting);
@@ -246,6 +250,30 @@ impl Alerts {
                     }
                 }
             }
+            if let Some((off, t, b)) = left {
+                if m.off_said != off {
+                    m.off_said = off;
+                    if notify.end {
+                        notes.push(Note {
+                            k: "off",
+                            t: t.clone(),
+                            b: format!(
+                                "{b} Hol es auf einen Bildschirm, wenn es weitergehen soll."
+                            ),
+                            u: "start",
+                            a: vec![],
+                            ttl: 280,
+                            urgent: true,
+                        });
+                    }
+                }
+                list.push(Alert {
+                    k: "off",
+                    lv: 2,
+                    t,
+                    b,
+                });
+            }
             if v.state == State::Recover {
                 let b = if v.reason.is_empty() {
                     "Einmal aufräumen, dann geht es wieder.".into()
@@ -310,6 +338,18 @@ impl Alerts {
     }
 }
 
+/// A game somebody left without quitting ends with its seat: when that is, if it is soon, and in words.
+fn left(seats: &[SeatView], now: i64) -> Option<(i64, String, String)> {
+    let soon = |s: &&SeatView| s.game.is_some() && s.off.is_some_and(|t| t - now <= OFF_SOON);
+    let s = seats.iter().filter(soon).min_by_key(|s| s.off)?;
+    let (off, game) = (s.off?, s.game.as_ref()?);
+    Some((
+        off,
+        format!("{} geht {} aus", s.label, minutes(off - now)),
+        format!("{} läuft dort noch ohne Bild.", game.n),
+    ))
+}
+
 /// How bad it is, given how bad it was: a value that wavers around a limit must not ring twice.
 fn level(was: u8, playing: bool, free: f64, limit: f64) -> u8 {
     if !playing {
@@ -342,6 +382,7 @@ pub fn german(x: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seats::GameView;
 
     #[test]
     fn memory_levels() {
@@ -356,6 +397,41 @@ mod tests {
         assert_eq!(level(2, false, 1.0, 7.0), 0);
         // A limit below the urgent one: the first warning is the urgent one.
         assert_eq!((level(0, true, 4.8, 4.5), level(0, true, 4.4, 4.5)), (0, 2));
+    }
+
+    #[test]
+    fn a_game_without_a_picture() {
+        let seat = |n: &str, off, game: Option<&str>| SeatView {
+            label: n.into(),
+            off,
+            game: game.map(|g| GameView {
+                n: g.into(),
+                ..GameView::default()
+            }),
+            ..SeatView::default()
+        };
+        let all = [
+            seat("Seat 1", Some(1000), Some("GTA VI")),
+            seat("Seat 2", Some(900), None),
+            seat("Seat 3", None, Some("Lutris")),
+        ];
+        assert_eq!(left(&all, 699), None);
+        let said = (1000, "GTA VI läuft dort noch ohne Bild.".to_owned());
+        for (now, t) in [
+            (700, "Seat 1 geht in 5 Minuten aus"),
+            (1010, "Seat 1 geht gleich aus"),
+        ] {
+            assert_eq!(
+                left(&all, now),
+                Some((said.0, t.to_owned(), said.1.clone()))
+            );
+        }
+        // Two of them: the one that goes first.
+        let two = [
+            seat("Seat 1", Some(1000), Some("a")),
+            seat("Seat 2", Some(950), Some("b")),
+        ];
+        assert_eq!(left(&two, 800).map(|x| x.0), Some(950));
     }
 
     #[test]

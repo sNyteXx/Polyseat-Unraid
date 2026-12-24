@@ -95,12 +95,13 @@ const page = () => U.tab === 'start' && wide.matches ? 'seats' : U.tab;
 const view = () => U.view || (on(seat()) ? 'win' : 'games');
 
 const onto = d => d.kind !== 'pc' ? `Aufs ${d.n}` : /pc|rechner/i.test(d.n) ? `Auf den ${d.n}` : `Auf ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1);
-const what = s => s.game?.n || s.app?.n || 'Desktop';
+/* What an entry started may be long over when nobody looks, so without a picture only a game counts. */
+const entryOf = s => s.stream ? s.app : null, what = s => s.game?.n || entryOf(s)?.n || 'Desktop';
 const SIZES = { '3840x2160': '4K', '2560x1440': '1440p', '1920x1080': '1080p', '1280x720': '720p' };
 const size = (w, h) => SIZES[`${w}x${h}`] || `${w}\u00a0×\u00a0${h}`;
 function where(s) {
   if (!on(s)) return '';
-  if (!s.stream) return 'läuft ohne Bild';
+  if (!s.stream) return s.off ? `ohne Bild, geht um ${clock(s.off)} aus` : 'läuft ohne Bild';
   const d = dev(s.stream.dev), a = s.app;
   // The size belongs to the device that started the entry. If another one took the picture over, it is not known.
   const mode = a?.w && d?.clients.includes(s.stream.client) ? `, ${size(a.w, a.h)}, ${a.fps}\u00a0Hz${a.hdr ? ', HDR' : ''}` : '';
@@ -236,7 +237,7 @@ function notes() {
   const p = S.play || {}, out = U.link === 'off' ? [] : (S.pair || []).map(x => h`<div class="note hot" data-key="p${x.id}">${ic('link')}<span><b>${x.name} möchte zu ${seats().find(s => s.n === x.seat)?.label || x.seat}</b></span><button class="pill" data-act="pairing" data-v="${x.id}">PIN eingeben</button></div>`);
   for (const a of U.link === 'off' ? [] : [...S.alerts || []].sort((a, b) => b.lv - a.lv)) {
     const pill = (act, v, t, q) => h`<button class="pill${q && ' quiet'}" data-act="${act}" data-v="${v}">${t}</button>`;
-    const look = () => h`<button class="pill look" data-act="tab" data-v="system" aria-label="Ansehen">${ic('go')}</button>`, does = { ram: look, disk: look, end: () => p.extend && pill('extend', 60, '+1 h'), sleep: () => [pill('sleep', 30, '+30 min'), pill('sleep', 0, 'Aus', true)] }[a.k];
+    const look = () => h`<button class="pill look" data-act="tab" data-v="system" aria-label="Ansehen">${ic('go')}</button>`, does = { ram: look, disk: look, end: () => p.extend && pill('extend', 60, '+1 h'), off: () => '', sleep: () => [pill('sleep', 30, '+30 min'), pill('sleep', 0, 'Aus', true)] }[a.k];
     if (does) out.push(h`<div class="note${a.lv > 1 && ' hot'}" data-key="a${a.k}">${ic({ ram: 'warn', disk: 'warn', sleep: 'moon' }[a.k] || 'later')}<span><b>${a.t}</b>${a.b && h`<small>${a.b}</small>`}</span>${does()}</div>`);
   }
   part('notes', out);
@@ -280,7 +281,7 @@ function startView() {
 function runView() {
   const p = S.play, rows = seats().filter(s => s.state !== 'absent').map(s => {
     const d = on(s) && !s.stream && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
-    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
+    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && ic('go')}</button>${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
   });
   return h`${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
 }
@@ -357,7 +358,7 @@ function seatsPage() {
     const byId = shown.map((x, i) => [x, i]).sort((a, b) => a[0].id - b[0].id);
     part('stack', h`${byId.map(([x, i]) => { const n = named(s, x), e = x.g != null && entry(s, x.g), shot = Live.pics.get(`${s.n}/${x.id}`); return h`<div class="win${!i && ' first'}" role="button" tabindex="0" data-key="${s.n}-${x.id}" data-win="${x.id}" style="--i:${i};--n:${shown.length - 1};z-index:${20 - i}" aria-label="${i ? `${n} nach vorne holen` : `${n}, vorne, groß ansehen`}"><div><b>${n}</b>${x.id !== 0 && h`<button class="x" data-act="shut" data-v="${x.id}" aria-label="${n} schließen">${ic('close', 17)}</button>`}</div>${shot ? h`<span class="pic"><img class="shot" src="${shot}" alt=""></span>` : cover(s, e || { n, art: '' })}</div>`; })}${!up && h`<div class="rest" data-key="rest">${restView(s)}</div>`}`);
   }
-  if (v === 'games') { const run = s.game?.g ?? s.app?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
+  if (v === 'games') { const run = s.game?.g ?? entryOf(s)?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
   const to = s.stream?.dev, list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
   part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && d.id === to}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
@@ -427,7 +428,7 @@ document.addEventListener('pointermove', e => {
 });
 document.addEventListener('pointerup', () => setTimeout(() => $$('[data-chart].on').forEach(x => x.classList.remove('on')), 1500));
 const flip = (on, act, v, t, sub) => h`<button class="sw" role="switch" aria-checked="${!!on}" data-act="${act}" data-v="${v}"><span>${t}${sub && h`<small>${sub}</small>`}</span><i></i></button>`;
-const NOTIFY = [['pair', 'Ein Gerät möchte koppeln'], ['ram', 'RAM oder Platz wird knapp'], ['end', 'Die Session endet bald', '15 Minuten vorher'], ['ready', 'Etwas ist fertig oder braucht dich', 'wenn das Board gerade zu ist'], ['broken', 'Eine Session ist abgebrochen']];
+const NOTIFY = [['pair', 'Ein Gerät möchte koppeln'], ['ram', 'RAM oder Platz wird knapp'], ['end', 'Session oder Seat endet bald', '5 bis 15 Minuten vorher'], ['ready', 'Etwas ist fertig oder braucht dich', 'wenn das Board gerade zu ist'], ['broken', 'Eine Session ist abgebrochen']];
 /* This device, as the service knows it. */
 const myself = () => S.set?.keys?.find(k => k.id === U.me), date = t => new Date(t * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' });
 const seen = k => now() - k.seen < 1200 ? 'gerade da' : `zuletzt ${date(k.seen) === date(now()) ? 'heute' : `am ${date(k.seen)}`}`;
@@ -597,7 +598,7 @@ async function phone() {
 /* A warning that is over does not have to stay on the phone's own screen. */
 async function tidy() {
   const left = k => k === 'pair' ? S.pair?.length : S.alerts?.some(a => a.k === k);
-  for (const n of await (await worker)?.getNotifications?.() || []) if (['pair', 'ram', 'disk', 'end', 'sleep'].includes(n.tag) && !left(n.tag)) n.close();
+  for (const n of await (await worker)?.getNotifications?.() || []) if (['pair', 'ram', 'disk', 'end', 'off', 'sleep'].includes(n.tag) && !left(n.tag)) n.close();
 }
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open) arrive(e.data.open); });
 let lock = null;

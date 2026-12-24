@@ -83,7 +83,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
     async 'play-recover'() { h.rest = 'idle'; return [0, '']; },
   };
   h.up = () => { settled(); put(`${RUN}/polyseatd-status.json`, { alive: true, gpu_mode: 'nvidia', expires_at: now() + 36000 }); h.running = true; };
-  h.down = (rest = 'idle') => { settled(); for (const s of Object.keys(h.seats)) { h.seats[s].state = 'stopped'; drop(`seatio/${s}.json`); drop(`${seatRoot(s)}/home/player/.local/share/polyseat/session.json`); } for (const f of ['polyseatd-status.json', 'owner-approval.json', 'play-end-reason', 'polyseatd-stop']) drop(`${RUN}/${f}`); drop('var/run/gpu-holds/polyseat-play'); h.running = false; h.rest = rest; h.last = { ...h.last, ended_at: now() }; h.lock(false); };
+  h.down = (rest = 'idle') => { settled(); for (const s of Object.keys(h.seats)) { h.seats[s].state = 'stopped'; drop(`seatio/${s}.json`); drop(`${seatRoot(s)}/home/player/.local/share/polyseat/session.json`); } for (const f of ['polyseatd-status.json', 'owner-approval.json', 'play-end-reason', 'polyseatd-stop']) drop(`${RUN}/${f}`); drop('var/run/gpu-holds/polyseat-play'); h.running = false; h.open = null; h.rest = rest; h.last = { ...h.last, ended_at: now() }; h.lock(false); };
   /* A session somebody else started, for instance in Unraid's own page. */
   h.session = (more = {}) => { h.lock(true); put(`${RUN}/owner-approval.json`, { issued_at: now() - 6000, expires_at: now() + 20000, play_gpu: 'nvidia', ...more }); h.up(); };
   const socket = async (p, on) => { const s = createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => on(q, r, b)); }); mkdirSync(dirname(at(p)), { recursive: true }); drop(p); await new Promise(d => s.listen(at(p), d)); h.closed.push(() => { s.closeAllConnections(); s.close(); }); return s; };
@@ -98,12 +98,14 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
     const label = `Seat ${n.slice(4)}`; put(`${DATA}/polyseatd/seats/${n}.json`, { name: n, label, autostart: auto }); put(`${DATA}/polyseatd/secrets/${n}.json`, { sunshine_user: 'polyseat', sunshine_password: `geheim-${n}` });
     h.seats[n] = { name: n, label, state: 'stopped', autostart: auto, busy: '', progress: -1, sunshine: '', updates: { packages: n === 'seat2' ? 3 : 0, flatpaks: 0 }, addresses: { eth0: ['fe80::1', ip], eth1: ['192.168.77.40'] }, devices: n === 'seat1' ? [{ node: '/dev/input/event3', name: 'Steam Controller Puck' }] : [] };
     const art = '/home/player/.local/share/polyseat/art'; put(`${seatRoot(n)}${art}/a.png`, png(200, 300, [255, 120, 60])); put(`${seatRoot(n)}${art}/b.png`, png(200, 300)); put(`${seatRoot(n)}/home/player/.config/sunshine/credentials/cacert.pem`, cert);
-    put(`${seatRoot(n)}/home/player/.config/sunshine/apps.json`, { env: { PATH: '$(PATH):$(HOME)/.local/bin', MANGOHUD: '1' }, apps: [{ name: 'Desktop', 'image-path': 'desktop.png' }, { name: 'GTA VI', 'image-path': `${art}/a.png`, 'prep-cmd': [{ do: 'polyseat-resize', undo: '' }], detached: ['setsid gta \'6\''] }, { name: 'Lutris', 'image-path': `${art}/b.png`, detached: ['setsid lutris'] }] });
+    put(`${seatRoot(n)}/home/player/.config/sunshine/apps.json`, { env: { PATH: '$(PATH):$(HOME)/.local/bin', MANGOHUD: '1' }, apps: [{ name: 'Desktop', 'image-path': 'desktop.png' }, { name: 'GTA VI', 'image-path': `${art}/a.png`, 'prep-cmd': [{ do: 'polyseat-resize', undo: '' }], detached: ['setsid /usr/local/bin/polyseat-game run gta \'6\''] }, { name: 'Lutris', 'image-path': `${art}/b.png`, detached: ['setsid lutris'] }] });
     put(`${seatRoot(n)}/home/player/.config/sunshine/sunshine_state.json`, { root: { uniqueid: h.uuid, named_devices: [{ name: 'SHIELDAndroidTV', uuid: 'c1', enabled: true }, ...(n === 'seat1' ? [{ name: 'Surface', uuid: 'c2', enabled: true }, { name: 'TabS9', uuid: 'c3', enabled: true }] : [])] } });
   }
-  /* What the seat shows: seat('seat1', {peer, windows, game, output}); session: the entry Sunshine started. */
-  h.show = (n, patch, session) => { const f = `seatio/${n}.json`, old = existsSync(at(f)) ? JSON.parse(readFileSync(at(f))) : { run: 1000 + (h.runs = (h.runs || 0) + 1), peer: null, windows: [], output: [1920, 1080, 60000], game: null }; put(f, { ...old, ...patch }); const s = `${seatRoot(n)}/home/player/.local/share/polyseat/session.json`; if (session === null) drop(s); else if (session) put(s, { width: 3840, height: 2160, fps: 60, hdr: '1', client: 'SHIELDAndroidTV', peer: '192.168.77.9', started: new Date().toISOString().replace(/\.\d+/, ''), ...session }); };
-  h.seatUp = n => { h.seats[n].state = 'starting'; setTimeout(() => { if (h.seats[n].state !== 'starting') return; Object.assign(h.seats[n], { state: 'running', sunshine: 'active' }); mem(`polyseat-unraid-canary/daemon/lxc.payload.${n}`, 6); h.show(n, {}); }, h.pace); };
+  /* What the seats' Sunshine has open: the number of an entry, 0: none, null: it does not answer. */
+  h.open = null; h.entry = n => h.id(n, { 'GTA VI': '/home/player/.local/share/polyseat/art/a.png', Lutris: '/home/player/.local/share/polyseat/art/b.png' }[n]);
+  /* What the seat shows: seat('seat1', {peer, windows, game, output}); session: the entry Sunshine started, null: the note about it is gone. */
+  h.show = (n, patch, session) => { const f = `seatio/${n}.json`, old = existsSync(at(f)) ? JSON.parse(readFileSync(at(f))) : { run: 1000 + (h.runs = (h.runs || 0) + 1), peer: null, windows: [], output: [1920, 1080, 60000], game: null }; put(f, { ...old, ...patch }); const s = `${seatRoot(n)}/home/player/.local/share/polyseat/session.json`; if (session) h.open = h.entry(session.app); if (session === null) drop(s); else if (session) put(s, { width: 3840, height: 2160, fps: 60, hdr: '1', client: 'SHIELDAndroidTV', peer: '192.168.77.9', started: new Date().toISOString().replace(/\.\d+/, ''), ...session }); };
+  h.seatUp = n => { h.seats[n].state = 'starting'; setTimeout(() => { if (h.seats[n].state !== 'starting') return; Object.assign(h.seats[n], { state: 'running', sunshine: 'active' }); h.open ??= 0; mem(`polyseat-unraid-canary/daemon/lxc.payload.${n}`, 6); h.show(n, {}); }, h.pace); };
   h.told = n => existsSync(at(`seatio/${n}.log`)) ? readFileSync(at(`seatio/${n}.log`), 'utf8').trim().split('\n').map(JSON.parse) : []; mkdirSync(at('seatio'), { recursive: true });
   const daemon = createTls({ key, cert }, (q, r) => {
     let b = ''; q.on('data', d => { b += d; }); q.on('end', () => {
@@ -116,16 +118,19 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
       if (verb === 'pair') { h.pins.push([n, j]); if (j.pin !== '4711') return say(409, { error: 'Pairing failed: wrong PIN' }); h.pending[n] = []; return say(200, { ok: true }); }
       if (verb === 'pending/discard') { h.pending[n] = (h.pending[n] || []).filter(x => x.id !== j.id); return say(200, {}); }
       if (verb === 'start') { h.seatUp(n); return say(202, {}); }
-      if (verb === 'stop') { s.state = 'stopping'; setTimeout(() => { s.state = 'stopped'; s.sunshine = ''; drop(`seatio/${n}.json`); }, h.pace); return say(202, {}); }
+      if (verb === 'stop') { s.state = 'stopping'; setTimeout(() => { s.state = 'stopped'; s.sunshine = ''; h.open = null; drop(`seatio/${n}.json`); }, h.pace); return say(202, {}); }
       // Taken on at once, and only afterwards done, or refused in the seat's own entry.
       if (verb === 'update-software') { Object.assign(s, { busy: "updating the seat's software", error: undefined }); setTimeout(() => Object.assign(s, { busy: undefined, ...(h.balks ? { error: h.balks } : { updates: { packages: 0, flatpaks: 0 } }) }), h.drags || 6 * h.pace); return say(202, {}); }
       say(verb === 'unpair' ? 202 : 404, {});
     });
   });
-  await new Promise(d => daemon.listen(0, '127.0.0.1', d)); h.closed.push(() => { daemon.closeAllConnections(); daemon.close(); }); put(`${RUN}/polyseatd.json`, { listen: `127.0.0.1:${daemon.address().port}`, state_dir: `/${DATA}/polyseatd`, idle_stop_minutes: 30 });
+  await new Promise(d => daemon.listen(0, '127.0.0.1', d)); h.closed.push(() => { daemon.closeAllConnections(); daemon.close(); }); put(`${RUN}/polyseatd.json`, { listen: `127.0.0.1:${daemon.address().port}`, state_dir: `/${DATA}/polyseatd`, idle_stop_minutes: 30 }); h.standby = m => put(`${RUN}/polyseatd.json`, { ...JSON.parse(readFileSync(at(`${RUN}/polyseatd.json`))), idle_stop_minutes: m });
   if (ip) {
-    // Sunshine's own page, the way the board ends what it started.
-    const sun = createTls({ key, cert }, (q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { h.sun = [...(h.sun || []), [q.method, q.url, q.headers.authorization, b]]; if (q.headers.authorization !== `Basic ${Buffer.from('polyseat:geheim-seat1').toString('base64')}`) { r.writeHead(401); return r.end(); } h.show('seat1', { game: null, windows: [] }, null); r.end('{}'); }); });
+    // What every Moonlight asks Sunshine, without a login.
+    const info = createServer((q, r) => { if (h.open === null || q.url !== '/serverinfo') return q.socket.destroy(); r.setHeader('Content-Type', 'application/xml'); r.end(`<?xml version="1.0" encoding="utf-8"?>\n<root status_code="200"><hostname>Seat 1</hostname><currentgame>${h.open}</currentgame></root>`); });
+    await new Promise((d, no) => { info.on('error', no); info.listen(47989, ip, d); }); h.closed.push(() => { info.closeAllConnections(); info.close(); });
+    // Its own page, the way the board ends what it started.
+    const sun = createTls({ key, cert }, (q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { h.sun = [...(h.sun || []), [q.method, q.url, q.headers.authorization, b]]; if (q.headers.authorization !== `Basic ${Buffer.from('polyseat:geheim-seat1').toString('base64')}`) { r.writeHead(401); return r.end(); } h.show('seat1', { game: null, windows: [] }, null); h.open = 0; r.end('{}'); }); });
     await new Promise((d, no) => { sun.on('error', no); sun.listen(47990, ip, d); }); h.closed.push(() => { sun.closeAllConnections(); sun.close(); });
   }
 

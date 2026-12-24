@@ -52,6 +52,13 @@ impl Daemon {
             .unwrap_or(&format!("{DATA}/polyseatd")))
     }
 
+    /// After how many seconds without a picture polyseatd switches a seat off. 0: never.
+    pub fn standby(&self) -> i64 {
+        self.config()
+            .and_then(|c| c["idle_stop_minutes"].as_i64())
+            .map_or(0, |m| m.clamp(0, 1440) * 60)
+    }
+
     fn connect(&self) -> Result<Conn, String> {
         let listen = self
             .config()

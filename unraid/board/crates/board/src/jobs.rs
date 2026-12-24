@@ -13,9 +13,9 @@ use serde_json::Value;
 use crate::app::{App, Note};
 use crate::config::{Device, Open};
 use crate::devices::Goal;
-use crate::games::{self, Game};
+use crate::games::{self, Game, Shelf};
 use crate::play::{self, State, Tail, start_mark, stop_mark};
-use crate::seats::SeatView;
+use crate::seats::{AppView, SUNSHINE, SeatView};
 use crate::util::{self, lock, read};
 use crate::watch;
 use crate::words::{self, DIRTY};
@@ -576,8 +576,6 @@ fn listens(ip: Option<IpAddr>, port: u16) -> bool {
     })
 }
 
-/// Where Moonlight asks a seat what it has.
-const SUNSHINE: u16 = 47989;
 const SUNSHINE_WEB: u16 = 47990;
 
 fn seat_up(run: &Run, name: &str) -> Result<(), String> {
@@ -810,6 +808,28 @@ pub struct Go {
 /// Entries that are no game and hold nothing worth asking about.
 const DESKTOPS: [&str; 2] = ["Desktop", "Steam Big Picture"];
 
+/// The game of this entry runs already, whatever entry it was started from: only its picture has to move.
+fn runs(v: &SeatView, w: &Game) -> bool {
+    v.app.is_some() && v.game.as_ref().is_some_and(|g| g.g == Some(w.id))
+}
+
+/// Sunshine still has the entry open, but its game is over. Opened once more it would show a desktop and start nothing.
+fn over(v: &SeatView, w: &Game) -> bool {
+    let open = |a: &AppView| a.n == w.n && a.since + 60 < util::now();
+    w.seen && v.game.is_none() && v.app.as_ref().is_some_and(open)
+}
+
+/// What ends when the seat starts something else: its game, or whatever an entry started that the board cannot tell about.
+fn at_stake(v: &SeatView, shelf: &Shelf) -> Option<String> {
+    if let Some(g) = &v.game {
+        return Some(g.n.clone());
+    }
+    let name = &v.app.as_ref()?.n;
+    let nothing =
+        DESKTOPS.contains(&name.as_str()) || shelf.games.iter().any(|g| g.n == *name && g.seen);
+    (!nothing).then(|| name.clone())
+}
+
 pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     let d = app.device(&g.device).ok_or("Dieses Gerät gibt es nicht")?;
     let v = app.seats.view(&g.seat).ok_or("Diesen Seat gibt es nicht")?;
@@ -840,23 +860,19 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     }
     let up = state == State::Running;
     let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
-    let differs = wanted.as_ref().is_some_and(|w| {
+    let start = wanted.as_ref().filter(|w| !runs(&v, w));
+    let differs = start.is_some_and(|w| {
         v.app.as_ref().is_some_and(|a| a.n != w.n)
             || v.game.as_ref().is_some_and(|x| x.g != Some(w.id))
     });
-    if here && !differs && (wanted.is_none() || v.app.is_some()) {
+    if here && !differs && start.is_none_or(|w| v.app.is_some() && !over(&v, w)) {
         return Err(No::Because(format!(
             "{} läuft schon am {}",
             v.label, d.name
         )));
     }
-    let running = v.game.as_ref().map(|x| x.n.clone()).or_else(|| {
-        v.app
-            .as_ref()
-            .map(|a| a.n.clone())
-            .filter(|n| !DESKTOPS.contains(&n.as_str()))
-    });
-    if let (true, false, Some(old), Some(new)) = (differs, g.force, &running, &wanted) {
+    let running = at_stake(&v, &shelf);
+    if let (true, false, Some(old), Some(new)) = (differs, g.force, &running, start) {
         return Err(No::Ask(format!(
             "„{old}“ läuft noch auf {}. Beenden und „{}“ starten? Nicht gespeicherter Fortschritt ist weg.",
             v.label, new.n
@@ -919,6 +935,7 @@ fn to_screen(
         .shelf(name)
         .ok_or("Diesen Seat gibt es nicht mehr")?;
     let here = v.stream.as_ref().is_some_and(|s| s.dev == d.id);
+    let wanted = wanted.filter(|w| !runs(&v, w));
 
     if let Some(w) = &wanted {
         let other = v.app.as_ref().is_some_and(|a| a.n != w.n);
@@ -934,26 +951,24 @@ fn to_screen(
             run.step("launch");
             return launch(app, name, w);
         }
-        if other || game {
+        if other || game || over(&v, w) {
             leave(run, name, &v)?;
             end_what_runs(run, &v)?;
         }
     }
     leave(run, name, &v)?;
 
-    // Taking over needs the entry that runs, not the one somebody would like.
-    let entry = wanted
-        .or_else(|| {
-            v.app
-                .as_ref()
-                .and_then(|a| shelf.games.iter().find(|g| g.n == a.n).cloned())
-        })
-        .or_else(|| {
-            DESKTOPS
-                .iter()
-                .find_map(|n| shelf.games.iter().find(|g| g.n == *n).cloned())
-        })
-        .or_else(|| shelf.games.first().cloned())
+    // Taking over needs the entry Sunshine has open, by its own number for it, not the one somebody would like.
+    let open = v.app.as_ref().and_then(|a| Some((a.id?, a.n.clone())));
+    let desktop = || {
+        let listed = |n: &&str| shelf.games.iter().find(|g| g.n == *n);
+        let g = DESKTOPS.iter().find_map(listed);
+        g.or(shelf.games.first()).map(|g| (g.id, g.n.clone()))
+    };
+    let (id, entry) = wanted
+        .map(|w| (w.id, w.n))
+        .or(open)
+        .or_else(desktop)
         .ok_or("Der Seat bietet nichts an")?;
     let host = app
         .seats
@@ -963,15 +978,15 @@ fn to_screen(
     let goal = Goal {
         uuid: shelf.uuid.clone(),
         host: host.to_string(),
-        app: entry.id,
-        name: entry.n.clone(),
+        app: id,
+        name: entry.clone(),
     };
     run.step("open");
     let by_hand = matches!(d.open, Open::Hand);
     if by_hand {
         let text = format!(
-            "Öffne Moonlight am {} und wähle {}, „{}“",
-            d.name, v.label, entry.n
+            "Öffne Moonlight am {} und wähle {}, „{entry}“",
+            d.name, v.label
         );
         run.step("picture");
         run.hint(&text);

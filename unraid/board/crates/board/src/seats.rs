@@ -6,16 +6,20 @@ use std::io::{self, Read};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Device, Open};
+use crate::daemon::Daemon;
 use crate::games::{self, Client, Game, Shelf};
 use crate::host::{self, GB, Paths};
 use crate::util::{self, cut, read, tenth};
 use crate::words;
+
+/// Where Moonlight asks a seat what it has.
+pub const SUNSHINE: u16 = 47989;
 
 /// What Polyseat's own hook in the seat wrote down when Sunshine started the entry that runs.
 const SESSION: &str = "/home/player/.local/share/polyseat/session.json";
@@ -36,7 +40,7 @@ pub struct SeatView {
     pub auto: bool,
     /// Software in it that has a newer version.
     pub updates: i64,
-    /// The entry Sunshine considers running, whether somebody watches or not.
+    /// The entry Sunshine has open, whether somebody watches or not.
     pub app: Option<AppView>,
     pub stream: Option<StreamView>,
     pub out: Option<OutView>,
@@ -44,6 +48,8 @@ pub struct SeatView {
     pub cores: Option<f64>,
     pub windows: Vec<WindowView>,
     pub game: Option<GameView>,
+    /// When polyseatd switches it off because nobody watches.
+    pub off: Option<i64>,
     pub pads: Vec<String>,
 }
 
@@ -51,6 +57,7 @@ pub struct SeatView {
 pub struct AppView {
     pub n: String,
     pub id: Option<u32>,
+    /// 0: opened before the board looked.
     pub since: i64,
     pub w: u32,
     pub h: u32,
@@ -89,6 +96,9 @@ pub struct GameView {
     pub n: String,
     pub g: Option<u32>,
     pub since: i64,
+    /// Out of Steam's library: polyseatd does not switch its seat off.
+    #[serde(skip)]
+    pub steam: bool,
 }
 
 /// What a seat offers, for the start page.
@@ -115,6 +125,8 @@ struct Slot {
     /// The way from this host, and the address the devices use.
     near: Option<IpAddr>,
     lan: Option<IpAddr>,
+    /// Since when polyseatd counts towards switching it off. None: it does not, or the board did not see it begin.
+    rests: Option<i64>,
     trouble: String,
 }
 
@@ -259,11 +271,12 @@ impl Seats {
     }
 
     /// Looks at everything once. `api` is polyseatd's answer while a session runs. Returns the sizes devices asked for.
-    pub fn refresh(&self, state_dir: &Path, api: Option<&Value>, devices: &[Device]) -> Vec<Wish> {
+    pub fn refresh(&self, daemon: &Daemon, api: Option<&Value>, devices: &[Device]) -> Vec<Wish> {
         let known = match api {
             Some(v) => from_api(v),
-            None => from_disk(state_dir),
+            None => from_disk(&daemon.state_dir()),
         };
+        let standby = daemon.standby();
         let _one = util::lock(&self.looking);
         let mut old = util::lock(&self.all).clone();
         let mut new = BTreeMap::new();
@@ -272,7 +285,7 @@ impl Seats {
             let mut slot = old.remove(&k.view.n).unwrap_or_default();
             (slot.near, slot.lan) = (k.near, k.lan);
             let name = k.view.n.clone();
-            slot.view = k.view;
+            let was = std::mem::replace(&mut slot.view, k.view);
             let stamp = games::stamp(&self.paths, &name);
             if stamp != slot.stamp {
                 match games::load(&self.paths, &name) {
@@ -284,16 +297,21 @@ impl Seats {
                 }
             }
             if api.is_some() && slot.view.state == "running" {
-                match self.inside(&mut slot, devices) {
+                match self.inside(&mut slot, devices, was.app.as_ref()) {
                     Ok(wish) => {
                         slot.trouble.clear();
                         wishes.extend(wish);
+                        slot.rest(&was, standby, util::now());
                     }
-                    Err(e) => slot.trouble(&name, &e.to_string()),
+                    Err(e) => {
+                        slot.trouble(&name, &e.to_string());
+                        slot.rests = None;
+                    }
                 }
             } else {
                 slot.run = None;
                 slot.used = None;
+                slot.rests = None;
             }
             new.insert(name, slot);
         }
@@ -301,7 +319,12 @@ impl Seats {
         wishes
     }
 
-    fn inside(&self, slot: &mut Slot, devices: &[Device]) -> io::Result<Option<Wish>> {
+    fn inside(
+        &self,
+        slot: &mut Slot,
+        devices: &[Device],
+        was: Option<&AppView>,
+    ) -> io::Result<Option<Wish>> {
         let group = host::seat_group(&self.paths, &slot.view.n);
         slot.view.mem = host::group_memory(&group).map(|b| tenth(b as f64 / GB));
         slot.view.cores = slot.cores(&group);
@@ -314,17 +337,10 @@ impl Seats {
             },
         };
         slot.run = Some(run.clone());
-        let v = &mut slot.view;
         let session = session(&run);
-        v.app = session.as_ref().map(|s| AppView {
-            id: slot
-                .shelf
-                .games
-                .iter()
-                .find(|g| g.n == s.view.n)
-                .map(|g| g.id),
-            ..s.view.clone()
-        });
+        let asked = slot.near.filter(|_| slot.view.ready).and_then(open);
+        let v = &mut slot.view;
+        v.app = entry(&slot.shelf, asked, session.as_ref().map(|s| &s.view), was);
         let mut wish = None;
         if let Some(peer) = run.stream()? {
             let dev = self.device(devices, peer, session.as_ref());
@@ -378,6 +394,8 @@ impl Seats {
                 g: fits(&slot.shelf, &app, &g.name),
                 n: cut(&g.name),
                 since: i64::try_from(g.since).unwrap_or(0),
+                // Programs the player added to Steam have the numbers above.
+                steam: matches!(g.kind, seatio::Kind::Steam { appid } if appid < 1 << 31),
             }
         });
         // What Sunshine started is what runs: its entry has the name and the cover the owner gave it.
@@ -401,6 +419,32 @@ impl Slot {
         }
     }
 
+    /// Follows polyseatd's clock for a seat nobody uses. It starts with the seat, or a minute after the last picture.
+    fn rest(&mut self, was: &SeatView, limit: i64, now: i64) {
+        let idle = |v: &SeatView| v.ready && v.busy.is_empty() && v.stream.is_none();
+        self.rests = if !idle(&self.view) || was.n.is_empty() {
+            // The first look does not tell since when.
+            None
+        } else if idle(was) {
+            self.rests
+        } else {
+            Some(now + if was.stream.is_some() { 60 } else { 0 })
+        };
+        let steam = self.view.game.as_ref().is_some_and(|g| g.steam);
+        // Still there after its time: something used Steam's library, and it counts anew.
+        if let Some(t) = self
+            .rests
+            .as_mut()
+            .filter(|t| limit > 0 && **t + limit + 90 < now)
+        {
+            *t += limit;
+        }
+        self.view.off = self
+            .rests
+            .filter(|_| limit > 0 && !steam)
+            .map(|t| t + limit);
+    }
+
     /// Processor cores in use since the last look.
     fn cores(&mut self, group: &Path) -> Option<f64> {
         let text = read(&group.join("cpu.stat"), 4096)?;
@@ -420,6 +464,64 @@ struct Session {
     view: AppView,
     client: String,
     peer: Option<IpAddr>,
+}
+
+/// The entry Sunshine has open, asked for the way every Moonlight does. 0: none.
+fn open(ip: IpAddr) -> Option<u32> {
+    let r = httpc::send(
+        &httpc::Target::Tcp {
+            host: ip.to_string(),
+            port: SUNSHINE,
+        },
+        &httpc::Request {
+            method: "GET",
+            path: "/serverinfo",
+            headers: &[],
+            body: b"",
+            timeout: Duration::from_millis(1500),
+            max_body: 1 << 16,
+        },
+    )
+    .ok()?;
+    current(std::str::from_utf8(&r.body).ok()?)
+}
+
+fn current(info: &str) -> Option<u32> {
+    let (_, rest) = info.split_once("<currentgame>")?;
+    rest.split_once('<')?.0.parse().ok()
+}
+
+/// Sunshine keeps an entry open for somebody who left without quitting, and Moonlight starts no other one before that is
+/// closed. So Sunshine says what is open. Polyseat's note adds for whom and how large, but is gone a minute after they left.
+fn entry(
+    shelf: &Shelf,
+    asked: Option<u32>,
+    note: Option<&AppView>,
+    was: Option<&AppView>,
+) -> Option<AppView> {
+    let id = match (asked, note) {
+        (Some(0), _) | (None, None) => return None,
+        (Some(id), _) => Some(id),
+        (None, Some(n)) => shelf.games.iter().find(|g| g.n == n.n).map(|g| g.id),
+    };
+    let name = shelf
+        .games
+        .iter()
+        .find(|g| Some(g.id) == id)
+        .map(|g| g.n.clone());
+    let mut v = match note.filter(|n| name.as_ref().is_none_or(|x| *x == n.n)) {
+        Some(n) => AppView { id, ..n.clone() },
+        None => AppView {
+            n: name.unwrap_or_else(|| "Ein alter Eintrag".into()),
+            id,
+            ..AppView::default()
+        },
+    };
+    // A picture that comes back writes the note anew.
+    if let Some(w) = was.filter(|w| w.id == v.id && w.since > 0) {
+        v.since = w.since;
+    }
+    Some(v)
 }
 
 fn session(seat: &seatio::Seat) -> Option<Session> {
@@ -642,6 +744,125 @@ mod tests {
     }
 
     #[test]
+    fn what_somebody_left_open() {
+        // From a real seat, shortened.
+        let info = |id: &str| {
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"200\"><hostname>Seat 1</hostname><PairStatus>0</PairStatus><currentgame>{id}</currentgame><state>SUNSHINE_SERVER_BUSY</state></root>"
+            )
+        };
+        assert_eq!(
+            [
+                current(&info("31389422")),
+                current(&info("0")),
+                current(&info("")),
+                current(&info("-1")),
+                current(""),
+                current("<currentgame>12"),
+            ],
+            [Some(31_389_422), Some(0), None, None, None, None]
+        );
+
+        let shelf = Shelf {
+            games: vec![Game::plain(1, "Desktop"), Game::plain(7, "GTA VI")],
+            ..Shelf::default()
+        };
+        let note = |n: &str, since| AppView {
+            n: n.into(),
+            since,
+            w: 3840,
+            ..AppView::default()
+        };
+        let see = |asked, n: Option<&AppView>, was: Option<&AppView>| {
+            entry(&shelf, asked, n, was).map(|v| (v.n, v.id, v.since, v.w))
+        };
+        let gta = note("GTA VI", 500);
+        // While somebody streams, and while Sunshine does not answer.
+        let both = Some(("GTA VI".to_owned(), Some(7), 500, 3840));
+        assert_eq!(see(Some(7), Some(&gta), None), both);
+        assert_eq!(see(None, Some(&gta), None), both);
+        // Left without quitting, and quit.
+        let left = entry(&shelf, Some(7), Some(&gta), None);
+        assert_eq!(
+            see(Some(7), None, left.as_ref()),
+            Some(("GTA VI".into(), Some(7), 500, 0))
+        );
+        assert_eq!(see(Some(0), Some(&gta), left.as_ref()), None);
+        assert_eq!(see(None, None, left.as_ref()), None);
+        // Back again: open since the first time. Another one: since now.
+        let again = note("GTA VI", 900);
+        assert_eq!(
+            see(Some(7), Some(&again), left.as_ref()).map(|v| v.2),
+            Some(500)
+        );
+        let desk = note("Desktop", 900);
+        assert_eq!(
+            see(Some(1), Some(&desk), left.as_ref()),
+            Some(("Desktop".into(), Some(1), 900, 3840))
+        );
+        // A note about something else, and an entry that is no longer in the list.
+        assert_eq!(
+            see(Some(7), Some(&desk), None),
+            Some(("GTA VI".into(), Some(7), 0, 0))
+        );
+        assert_eq!(
+            see(Some(9), None, None),
+            Some(("Ein alter Eintrag".into(), Some(9), 0, 0))
+        );
+        assert_eq!(
+            see(Some(9), Some(&gta), None).map(|v| v.0),
+            Some("GTA VI".into())
+        );
+    }
+
+    #[test]
+    fn a_seat_nobody_watches_goes_off() {
+        let view = |ready, stream: bool, game: Option<bool>| SeatView {
+            n: "seat1".into(),
+            ready,
+            stream: stream.then(StreamView::default),
+            game: game.map(|steam| GameView {
+                steam,
+                ..GameView::default()
+            }),
+            ..SeatView::default()
+        };
+        let mut slot = Slot::default();
+        let mut was = SeatView::default();
+        let mut look = |v: SeatView, now| {
+            slot.view = v;
+            slot.rest(&was, 1800, now);
+            was = slot.view.clone();
+            was.off
+        };
+        let idle = || view(true, false, None);
+        // Idle before the board looked, so nobody knows since when.
+        assert_eq!(look(idle(), 0), None);
+        assert_eq!(look(idle(), 10), None);
+        // A minute after the picture is gone the time runs, whatever happens in the seat.
+        assert_eq!(look(view(true, true, Some(false)), 20), None);
+        assert_eq!(look(view(true, false, Some(false)), 100), Some(1960));
+        assert_eq!(look(idle(), 200), Some(1960));
+        // Steam's own game keeps it awake for as long as it runs, not longer.
+        assert_eq!(look(view(true, false, Some(true)), 300), None);
+        assert_eq!(look(idle(), 400), Some(1960));
+        assert_eq!(look(idle(), 2050), Some(1960));
+        assert_eq!(look(idle(), 2051), Some(3760));
+        // Somebody comes back, polyseatd works on it, it starts anew.
+        assert_eq!(look(view(true, true, None), 2100), None);
+        assert_eq!(look(idle(), 2200), Some(4060));
+        let mut busy = idle();
+        busy.busy = "x".into();
+        assert_eq!(look(busy, 2300), None);
+        assert_eq!(look(idle(), 2400), Some(4200));
+        assert_eq!(look(view(false, false, None), 2500), None);
+        assert_eq!(look(idle(), 2600), Some(4400));
+        // And never, if the owner wants it that way.
+        slot.rest(&was, 0, 9000);
+        assert_eq!(slot.view.off, None);
+    }
+
+    #[test]
     fn sessions() {
         let s = parse_session(r#"{"app":"GTA VI","width":3840,"height":2160,"fps":60,"hdr":"1","client":"SHIELD","peer":"192.168.1.9","started":"2026-12-23T20:15:07Z"}"#).unwrap();
         assert_eq!(
@@ -733,13 +954,19 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("seats/seat2.json.before"), "{}").unwrap();
+        fs::write(
+            dir.join("polyseatd.json"),
+            r#"{"state_dir":"/","idle_stop_minutes":30}"#,
+        )
+        .unwrap();
         let paths = Paths {
             root: dir.clone(),
             run: dir.clone(),
             state: dir.clone(),
         };
-        let s = Seats::new(&paths);
-        assert!(s.refresh(&dir, None, &[]).is_empty());
+        let (s, daemon) = (Seats::new(&paths), Daemon::new(&paths));
+        assert_eq!(daemon.standby(), 1800);
+        assert!(s.refresh(&daemon, None, &[]).is_empty());
         assert_eq!(
             s.names(),
             [

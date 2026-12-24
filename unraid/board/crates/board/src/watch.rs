@@ -197,9 +197,7 @@ pub fn seats(app: &App) {
         None
     };
     let devices = app.store.get(|c| c.devices.clone());
-    let wishes = app
-        .seats
-        .refresh(&app.daemon.state_dir(), api.as_ref(), &devices);
+    let wishes = app.seats.refresh(&app.daemon, api.as_ref(), &devices);
     for w in wishes {
         if devices.iter().any(|d| d.id == w.device && d.mode != w.mode) {
             let saved = app.store.edit(|c| {
@@ -348,7 +346,7 @@ pub fn probe(app: &App) -> Value {
     let api = (play.state == State::Running).then(|| app.daemon.get("/api/state"));
     let error = api.as_ref().and_then(|a| a.as_ref().err().cloned());
     app.seats.refresh(
-        &app.daemon.state_dir(),
+        &app.daemon,
         api.and_then(Result::ok).as_ref(),
         &app.store.get(|c| c.devices.clone()),
     );
