@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Declared like the real one, as far as it matters here. device-test.sh makes an Artemis of it as well. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.limelight"
+    android:versionCode="1"
+    android:versionName="12.1">
+
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
+
+    <application android:label="Fake Moonlight" android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity
+            android:name="com.limelight.ShortcutTrampoline"
+            android:exported="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+        <activity
+            android:name="com.limelight.Game"
+            android:exported="false"
+            android:noHistory="true"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+    </application>
+</manifest>

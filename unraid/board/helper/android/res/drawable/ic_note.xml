@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The chip of the board, in one colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#fff" android:pathData="M8,5.5h8a2.5,2.5 0 0 1 2.5,2.5v8a2.5,2.5 0 0 1 -2.5,2.5h-8a2.5,2.5 0 0 1 -2.5,-2.5v-8a2.5,2.5 0 0 1 2.5,-2.5z" />
+    <path android:fillColor="#fff" android:pathData="M9.4,2.2a.9,.9 0 0 1 .9,.9v17.8a.9,.9 0 0 1 -1.8,0v-17.8a.9,.9 0 0 1 .9,-.9z" />
+    <path android:fillColor="#fff" android:pathData="M14.6,2.2a.9,.9 0 0 1 .9,.9v17.8a.9,.9 0 0 1 -1.8,0v-17.8a.9,.9 0 0 1 .9,-.9z" />
+    <path android:fillColor="#fff" android:pathData="M2.2,9.4a.9,.9 0 0 1 .9,-.9h17.8a.9,.9 0 0 1 0,1.8h-17.8a.9,.9 0 0 1 -.9,-.9z" />
+    <path android:fillColor="#fff" android:pathData="M2.2,14.6a.9,.9 0 0 1 .9,-.9h17.8a.9,.9 0 0 1 0,1.8h-17.8a.9,.9 0 0 1 -.9,-.9z" />
+</vector>

@@ -1,0 +1,4 @@
+# What build.sh makes does not belong in here, and a key least of all.
+*.apk
+*.p12
+*.pass

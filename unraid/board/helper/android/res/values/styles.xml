@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The colours of the board. The rest of them is in Look.java, where the pages are built. -->
+    <style name="Page" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0b0a0c</item>
+        <item name="android:colorAccent">#ff6b57</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowSplashScreenBackground">#0b0a0c</item>
+    </style>
+
+    <!-- It is there for a moment only, and nothing should move or flash. -->
+    <style name="Page.Open">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>
