@@ -9,7 +9,7 @@ installable `.plg`.
 | Kind | Location | Survives reboot | Owned by plugin |
 |---|---|---|---|
 | Settings | `/boot/config/plugins/polyseat-unraid/polyseat-unraid.cfg` | yes (flash) | **no** — user data, kept on uninstall |
-| Phone board: its switch and its own settings (owner builds) | `.../board/enabled`, `board.json`, `adbkey.pem` | yes | **no**, kept on uninstall |
+| Phone board: its switch and its own settings (owner builds) | `.../board/enabled`, `board.json`, `adb/*.pem` | yes | **no**, kept on uninstall |
 | Verified bundles | `/boot/config/plugins/polyseat-unraid/bundles/<sha256>.{tar.gz,manifest.json,manifest.json.sig}` | yes | yes, exact names only |
 | Pinned signer | `.../allowed_signers` | yes | yes |
 | Transaction state | `.../state/pointer.json`, `journal.json` | yes | yes |

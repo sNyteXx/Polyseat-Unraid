@@ -14,8 +14,12 @@ const OUTPUTS: u32 = 3;
 const TREE: u32 = 4;
 const INPUTS: u32 = 100;
 
-/// A full tree is some tens of kilobytes. sway itself stops at four megabytes.
-const LIMIT: usize = 8 << 20;
+/// A full tree is some tens of kilobytes. As values, text can take a hundred times the room it had,
+/// so what only calls itself sway must not get to send much of it.
+const LIMIT: usize = 1 << 20;
+
+/// More windows than this nobody can choose from.
+const WINDOWS: usize = 100;
 
 /// The most bytes a command may have. Linux takes 128 KiB for one argument, and as numbers they can
 /// be four times as many. sway would not say that it was too much.
@@ -50,7 +54,7 @@ pub struct Output {
 }
 
 impl Seat {
-    /// All windows, in the order of sway's own tree.
+    /// All windows, in the order of sway's own tree. No more than a hundred.
     pub fn windows(&self) -> io::Result<Vec<Window>> {
         let mut windows = Vec::new();
         collect(&self.ask(TREE, "")?, -1, &mut windows);
@@ -239,6 +243,9 @@ pub(crate) fn tidy(name: &str) -> String {
 
 /// Every node with a process of its own is a window; the others only arrange them.
 fn collect(node: &Value, workspace: i32, windows: &mut Vec<Window>) {
+    if windows.len() >= WINDOWS {
+        return;
+    }
     let workspace = if text(node, "type") == "workspace" {
         small(node.get("num")).unwrap_or(-1)
     } else {
@@ -458,6 +465,19 @@ mod tests {
         }
         let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
         assert!(serde_json::from_str::<Value>(&deep).is_err());
+    }
+
+    #[test]
+    fn nobody_has_thousands_of_windows() {
+        let one = json!({"id": 1, "pid": 7, "name": "x"});
+        for tree in [
+            json!({"nodes": vec![one.clone(); 5000]}),
+            json!({"nodes": vec![json!({"floating_nodes": vec![one; 60]}); 60]}),
+        ] {
+            let mut windows = Vec::new();
+            collect(&tree, -1, &mut windows);
+            assert_eq!(windows.len(), WINDOWS);
+        }
     }
 
     #[test]

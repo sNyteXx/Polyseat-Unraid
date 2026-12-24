@@ -44,6 +44,10 @@ pub struct App {
     pub quiet: AtomicBool,
 }
 
+/// So many devices the board finds by itself. A seat that says it is paired with ever new ones fills neither the page nor
+/// the flash drive.
+const DEVICES: usize = 48;
+
 /// A device that waits for its PIN.
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Pairing {
@@ -101,7 +105,7 @@ impl App {
             docker: Docker::new(&paths),
             daemon: Daemon::new(&paths),
             seats: Seats::new(&paths),
-            devices: Devices::new(paths.state.clone()),
+            devices: Devices::new(paths.state.join("adb")),
             jobs: Jobs::default(),
             alerts: Alerts::load(&paths),
             cameras: Cameras::default(),
@@ -145,6 +149,7 @@ impl App {
             let mut new: Vec<String> = names.filter(|n| !known(n)).cloned().collect();
             new.sort();
             new.dedup();
+            new.truncate(DEVICES.saturating_sub(c.devices.len()));
             new
         });
         if new.is_empty() {

@@ -188,10 +188,15 @@ fn signal(limit: Duration) -> Option<i32> {
 
 // --------------------------------------------------------------- the service
 
+/// It needs a few megabytes. A picture, a page or a list is never more than some tens of them.
+const MEMORY: u64 = 512 << 20;
+
 fn serve(a: Args) {
     if let Some(l) = &a.log {
         log::start(l);
     }
+    util::end_on_fault();
+    util::limit_memory(MEMORY);
     // Before any thread starts, so that all of them leave the signals to this one.
     mask(libc::SIG_BLOCK);
     let Some(socket) = a.socket else { return };

@@ -58,6 +58,32 @@ struct Code {
     device: String,
 }
 
+impl Codes {
+    /// Uses a code up. Returns the device it was made for.
+    fn redeem(&mut self, text: &str, helper: bool) -> Option<String> {
+        let text: String = text
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase())
+            .take(LENGTH + 1)
+            .collect();
+        self.open.retain(|x| x.until > Instant::now());
+        let at = self
+            .open
+            .iter()
+            .position(|x| x.text == text && x.device.is_empty() != helper);
+        if let Some(i) = at {
+            return Some(self.open.remove(i).device);
+        }
+        self.wrong += 1;
+        if self.wrong >= WRONG && !self.open.is_empty() {
+            crate::log!("{WRONG} wrong codes: the open ones are no longer good");
+            self.open.clear();
+        }
+        None
+    }
+}
+
 /// What a client may know about a connected device.
 #[derive(Serialize)]
 pub struct KeyView {
@@ -95,29 +121,9 @@ impl Access {
         Ok(text)
     }
 
-    /// Uses a code up. Returns the device it was made for.
+    #[cfg(test)]
     fn redeem(&self, text: &str, helper: bool) -> Option<String> {
-        let text: String = text
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_uppercase())
-            .take(LENGTH + 1)
-            .collect();
-        let mut c = lock(&self.codes);
-        c.open.retain(|x| x.until > Instant::now());
-        let at = c
-            .open
-            .iter()
-            .position(|x| x.text == text && x.device.is_empty() != helper);
-        if let Some(i) = at {
-            return Some(c.open.remove(i).device);
-        }
-        c.wrong += 1;
-        if c.wrong >= WRONG && !c.open.is_empty() {
-            crate::log!("{WRONG} wrong codes: the open ones are no longer good");
-            c.open.clear();
-        }
-        None
+        lock(&self.codes).redeem(text, helper)
     }
 
     /// Notes that a device is there. True if it was not for the last ten minutes.
@@ -220,7 +226,9 @@ pub fn helper_line(app: &App, base: &str, device: &str) -> Result<Value, String>
 
 /// Turns a code into a key. Returns its id and the key itself, which nobody can look up later.
 pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<(String, String), String> {
-    let Some(device) = app.access.redeem(code, helper) else {
+    // Held until the new key is there: `disconnect` takes the codes and the keys as one.
+    let mut codes = lock(&app.access.codes);
+    let Some(device) = codes.redeem(code, helper) else {
         return Err("Dieser Code stimmt nicht oder ist abgelaufen".into());
     };
     let key = util::b64url(&util::random::<32>().map_err(|e| e.to_string())?);
@@ -248,18 +256,23 @@ pub fn join(app: &App, code: &str, name: &str, helper: bool) -> Result<(String, 
         });
         Ok(())
     })?;
+    drop(codes);
     crate::log!("connected: \"{name}\" ({id})");
     app.show_settings();
     Ok((id, key))
 }
 
-/// Takes a device its key, and with it its notifications. What it has open ends by itself.
+/// Takes a device its key, and with it its notifications. What it has open ends by itself. Codes that nobody has used yet
+/// are no longer good: it may have asked for one, and would be back with that.
 pub fn disconnect(app: &App, id: &str) -> Result<bool, String> {
+    let mut codes = lock(&app.access.codes);
     let gone = app.store.edit(|c| {
         let at = c.keys.iter().position(|k| k.id == id);
         Ok(at.map(|i| c.keys.remove(i).name))
     })?;
     if let Some(name) = &gone {
+        codes.open.clear();
+        drop(codes);
         crate::log!("no longer connected: \"{name}\" ({id})");
         app.show_settings();
     }

@@ -14,6 +14,9 @@ use crate::util;
 
 pub const MOONLIGHT: &str = "com.limelight";
 
+/// So many addresses can have an ADB key.
+const KEYS: usize = 32;
+
 /// What Moonlight needs to know.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Goal {
@@ -33,15 +36,15 @@ pub struct Found {
 }
 
 pub struct Devices {
-    /// The board's own ADB key lives here. It is made when the first device needs it.
-    state: PathBuf,
+    /// The board's own ADB keys live here, each made when its device needs it.
+    keys: PathBuf,
     helpers: Helpers,
 }
 
 impl Devices {
-    pub fn new(state: PathBuf) -> Devices {
+    pub fn new(keys: PathBuf) -> Devices {
         Devices {
-            state,
+            keys,
             helpers: Helpers::default(),
         }
     }
@@ -51,9 +54,27 @@ impl Devices {
     }
 
     fn adb(&self, addr: &str, wait: Duration) -> Result<adb::Adb, String> {
-        let key = adb::Key::open(&self.state)
+        let key = self
+            .key(&private_addr(addr)?)
             .map_err(|e| format!("Der ADB-Schlüssel lässt sich nicht anlegen: {e}"))?;
         adb::Adb::connect(addr, &key, wait).map_err(|e| reason(&e))
+    }
+
+    /// Every address has a key of its own. A device proves nothing about itself, and the board signs what it is sent: with
+    /// one key for all, somebody could have it connect to a machine of theirs and use the signature at the television.
+    fn key(&self, addr: &str) -> std::io::Result<adb::Key> {
+        let ip = addr.split(':').next().unwrap_or_default();
+        let file = self.keys.join(format!("{ip}.pem"));
+        if !file.exists() {
+            std::fs::create_dir_all(&self.keys)?;
+            if std::fs::read_dir(&self.keys)?.count() >= KEYS {
+                return Err(std::io::Error::other(format!(
+                    "in {} liegen schon {KEYS}, lösche die alten",
+                    self.keys.display()
+                )));
+            }
+        }
+        adb::Key::open(&file)
     }
 
     /// Opens the stream there. Returns when the device has been told, not when the picture is there.
@@ -259,7 +280,7 @@ fn home_call(home: &Home, method: &str, path: &str, body: &str) -> Result<Value,
 }
 
 /// Home Assistant on this server or in the home network, never anywhere else: the token goes there in clear text.
-fn home_target(url: &str) -> Option<(String, u16)> {
+pub fn home_target(url: &str) -> Option<(String, u16)> {
     let url = if url.is_empty() {
         "http://127.0.0.1:8123"
     } else {
@@ -471,6 +492,28 @@ mod tests {
                 && !service_ok("notify")
                 && !service_ok("mobile_app_../x")
         );
+    }
+
+    #[test]
+    fn every_address_has_a_key_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("board-adb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = Devices::new(dir.join("adb"));
+        let of = |addr: &str| d.key(addr).map(|k| k.public().to_owned());
+        let tv = of("192.168.1.20:5555").unwrap();
+        assert_ne!(tv, of("192.168.1.21:5555").unwrap());
+        // Neither another port nor the next time makes a new one: the television would ask again.
+        assert_eq!(tv, of("192.168.1.20:5556").unwrap());
+        assert!(dir.join("adb/192.168.1.20.pem").is_file());
+        for i in 2..KEYS {
+            std::fs::write(dir.join(format!("adb/10.0.0.{i}.pem")), "x").unwrap();
+        }
+        assert!(of("192.168.1.22:5555").is_err());
+        assert_eq!(tv, of("192.168.1.20:5555").unwrap());
+        // What is no address does not become a file, whoever wrote it into board.json.
+        assert!(d.adb("../../x:5555", Duration::ZERO).is_err());
+        assert_eq!(std::fs::read_dir(dir.join("adb")).unwrap().count(), KEYS);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

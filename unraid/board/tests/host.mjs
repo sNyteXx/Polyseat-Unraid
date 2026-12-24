@@ -25,14 +25,20 @@ const certificate = () => pems ||= (() => {
   const p = { key: readFileSync(`${d}/key`), cert: readFileSync(`${d}/cert`) }; rmSync(d, { recursive: true }); return p;
 })();
 
+/* A PNG with these rows, each with a zero before it. palette: its colours; then a point is one byte and no longer three. */
+function picture(w, h, rows, palette) {
+  const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
+  const chunk = (t, d) => { const n = Buffer.alloc(4), e = Buffer.alloc(4), body = Buffer.concat([Buffer.from(t), d]); n.writeUInt32BE(d.length); e.writeUInt32BE(crc(body)); return Buffer.concat([n, body, e]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, palette ? 3 : 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), ...(palette ? [chunk('PLTE', Buffer.from(palette))] : []), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
 /* A picture as Polyseat makes it: a plain tile, or one with something in its upper half. */
 function png(w, h, dot) {
   const row = y => { const b = Buffer.alloc(1 + w * 3); for (let x = 0; x < w; x++) { const on = dot && (x - w / 2) ** 2 + (y - h * 0.3) ** 2 < (w * 0.22) ** 2; b.set(on ? dot : [30, 36, 48], 1 + x * 3); } return b; };
-  const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
-  const chunk = (t, d) => { const n = Buffer.alloc(4), e = Buffer.alloc(4), body = Buffer.concat([Buffer.from(t), d]); n.writeUInt32BE(d.length); e.writeUInt32BE(crc(body)); return Buffer.concat([n, body, e]); };
-  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: h }, (_, y) => row(y))))), chunk('IEND', Buffer.alloc(0))]);
+  return picture(w, h, Buffer.concat(Array.from({ length: h }, (_, y) => row(y))));
 }
+/* One point and one and a third colours, which is more than the library can take. */
+export const TRAP = picture(1, 1, Buffer.alloc(2), [1, 2, 3, 4]);
 
 /* space: gigabytes of a file system of its own for the seats. It holds next to nothing, so it costs nothing.
    closed: the door is not expected to open by itself, so no device is connected either. */
@@ -41,7 +47,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
   const put = (p, text, mode) => { const f = at(p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(`${f}.new`, typeof text === 'object' && !Buffer.isBuffer(text) ? JSON.stringify(text) : text); if (mode) chmodSync(`${f}.new`, mode); renameSync(`${f}.new`, f); };
   const drop = p => rmSync(at(p), { force: true }); Object.assign(h, { at, put, drop });
   const RUN = 'var/run/polyseat-unraid', DATA = 'mnt/cache/polyseat', seatRoot = s => `${DATA}/incus/incus/storage-pools/default/containers/${s}/rootfs`;
-  h.room = (gb, how = 'remount,') => execFileSync('mount', ['--options-mode', 'ignore', '-t', 'tmpfs', '-o', `${how}size=${gb * 1024}m,mode=755`, 'none', at(DATA)]); if (space) { mkdirSync(at(DATA), { recursive: true }); h.room(space, ''); }
+  h.inside = (s, p) => `${seatRoot(s)}${p}`; h.room = (gb, how = 'remount,') => execFileSync('mount', ['--options-mode', 'ignore', '-t', 'tmpfs', '-o', `${how}size=${gb * 1024}m,mode=755`, 'none', at(DATA)]); if (space) { mkdirSync(at(DATA), { recursive: true }); h.room(space, ''); }
 
   // ---------------------------------------------------------------- the machine
   h.ticks = 0;
@@ -56,7 +62,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
   mem('docker', 21); mem('polyseat-unraid-workloads', 10.2); mem('docker/aa11', 5); mem('docker/bb22', 4);
   put('sys/bus/pci/devices/0000:01:00.0/vendor', '0x10de\n'); put('sys/bus/pci/devices/0000:01:00.0/class', '0x030000\n'); mkdirSync(at('drivers/nvidia'), { recursive: true }); mkdirSync(at('drivers/vfio-pci'), { recursive: true });
   h.driver = n => { drop('sys/bus/pci/devices/0000:01:00.0/driver'); symlinkSync(at(`drivers/${n}`), at('sys/bus/pci/devices/0000:01:00.0/driver')); }; h.driver('nvidia'); mkdirSync(at('var/run/gpu-holds'), { recursive: true });
-  put('usr/bin/nvidia-smi', `#!/bin/bash\nfrom=$EPOCHREALTIME\necho "NVIDIA GeForce RTX 5070 Ti, 58, 97, 235.6, 250.00, 12800, 16303, 2647"\necho "$from $EPOCHREALTIME" >> ${at('smi.log')}\n`, 0o755); h.asked = () => existsSync(at('smi.log')) ? readFileSync(at('smi.log'), 'utf8').trim().split('\n').map(l => l.split(' ').map(x => Math.round(x.replace(',', '.') * 1000))) : [];
+  put('usr/bin/nvidia-smi', `#!/bin/bash\nfrom=$EPOCHREALTIME\necho "NVIDIA GeForce RTX 5070 Ti, 58, 97, 235.6, 250.00, 12800, 16303, 2647"\necho "$from $EPOCHREALTIME" >> ${at('smi.log')}\nulimit -v > ${at('smi.limit')}\n`, 0o755); h.asked = () => existsSync(at('smi.log')) ? readFileSync(at('smi.log'), 'utf8').trim().split('\n').map(l => l.split(' ').map(x => Math.round(x.replace(',', '.') * 1000))) : [];
   /* From when to when the controller moved the card, and every nvidia-smi that ran meanwhile: the real one refuses a session then. */
   h.moves = []; h.clashes = () => h.asked().flatMap(([a, b]) => h.moves.filter(([c, d]) => a < d && b > c).map(([c, d]) => `from ${a - c} to ${b - c} ms of ${d - c}`)); const settled = () => { const m = h.moves.at(-1); if (m) m[1] = Math.min(m[1], Date.now()); };
 

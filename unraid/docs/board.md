@@ -35,7 +35,8 @@ next to the controller, and `polyseatctl` starts and stops it. The web app is em
   one gets no answer. No cloud, no VPN, no forwarded port.
 - **The network is no login.** A device is connected once, with a code that is good for ten minutes and for one device.
   For that it gets a key of its own: 256 random bits, of which the server keeps only the hash. Without a key there is
-  nothing but the empty page. A key can be taken back at any time, and whatever that device has open ends.
+  nothing but the empty page. A key can be taken back at any time: whatever that device has open ends, and codes that
+  nobody has used yet are no longer good.
 - **No cookies.** A browser sends the cookies of a host to every port of it, and Unraid's own page is on the same host.
   The key goes into the `Authorization` header instead, or into the list of protocols of a WebSocket. A foreign page can
   neither read it nor make a browser send it.
@@ -43,9 +44,12 @@ next to the controller, and `polyseatctl` starts and stops it. The web app is em
   directory). `polyseatctl` asks there for the board's state and for codes.
 - **It runs a fixed set of actions** (`crates/board/src/act.rs`). Nothing a client sends becomes a path, a command or an
   address without being looked up in a list the board made itself, or checked.
-- **It is small.** The release binary has 3.4 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
-  to the 2.4 MB of the program itself, with 10 or 11 threads. Its supervisor needs 0.1 MB. A live picture of a 4K seat
+- **It is small.** The release binary has 3.7 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
+  to the 2.5 MB of the program itself, with 10 or 11 threads. Its supervisor needs 0.1 MB. A live picture of a 4K seat
   needs a buffer of up to 33 MB, which goes away 10 s after the last look.
+- **It has an end.** All it reads from a seat has a limit: files, answers of sway, pictures, the numbers of games,
+  windows and devices. Should one of them fail, the service itself may take 512 MB at most. Then it ends, and its
+  supervisor starts a clean one. What it starts, the controller above all, has no such limit.
 
 [security-analysis.md](security-analysis.md) says what this adds to the host.
 
@@ -95,7 +99,7 @@ In `board.json` only (stop the board first with `polyseatctl board-stop`, or it 
 
 | Way | For | What it needs once |
 |---|---|---|
-| ADB | Android TV, for instance a Shield | network debugging on, the board's key confirmed on its screen |
+| ADB | Android TV, for instance a Shield | network debugging on, the board's key confirmed on its screen, once more if it gets another address |
 | Helper | Windows | one line in PowerShell, which the app shows ([helper/README.md](../board/helper/README.md)) |
 | Home Assistant | an Android tablet with the Home Assistant app | address and token under *System*; for the Home Assistant app the Android permission to display over other apps |
 | By hand | anything | nothing: the board prepares everything, says what to tap, and waits |
@@ -153,7 +157,7 @@ that has become free is opened. While Unraid writes its files anew, what works s
 |---|---|
 | `/boot/config/plugins/polyseat-unraid/board/enabled` | JSON `{"schema":1,"port":8443}`; its existence means "on" |
 | `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
-| `/boot/config/plugins/polyseat-unraid/board/adbkey.pem` | the board's own ADB key (0600) |
+| `/boot/config/plugins/polyseat-unraid/board/adb/<address>.pem` | the board's own ADB keys, one for each device it opens that way (0600) |
 | `/boot/config/plugins/polyseat-unraid/board/covers/` | the owner's own covers, see above |
 | `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
 | `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
@@ -175,7 +179,8 @@ connection, HTTP/1.1 over TLS, `Authorization: Bearer KEY`.
 | `GET /api/art?seat=&id=&v=` | the cover of an entry. It needs no key but the entry's `art` from the state as `v`, because a page loads its pictures without a header |
 | WebSocket `/api/remote?seat=`, protocols `board` and the key | touchpad and keyboard |
 
-Without a good key the answer is 401. Ten wrong codes in a row, and no open one is good any more.
+Without a good key the answer is 401. After ten wrong codes in a row, or when a device is taken off the list, no open
+code is good any more.
 
 A key for a program: *Connect a device* shows a code, and
 
@@ -209,7 +214,7 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `invite` | what `polyseat-board invite` prints |
 | `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
-| `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back) |
+| `settings`, `home_services` | `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
 
 The remote's messages are arrays: `["m",dx,dy]`, `["b","l|r|m",down]`, `["s",dx,dy]`, `["k",key,down]`, `["t",text]`,
 `["p"]`. It answers `{"ok":true}`, `{"cannot":"€"}` for what the seat's keyboard has no key for, and `{"keys":false}` once
@@ -235,8 +240,9 @@ unraid/board/
 ```
 
 Rules for all of them: Rust 2024 edition, the toolchain in `rust-toolchain.toml`, no async runtime, threads with small
-stacks, few crates, `panic = "abort"` (the supervisor starts a clean service), no `unwrap` on anything that comes from
-outside. Comments say why, not what.
+stacks, few crates, no `unwrap` on anything that comes from outside. A panic ends the whole service, and the supervisor
+starts a clean one (`util::end_on_fault`); only the library that reads the pictures of a seat is kept apart
+(`util::contain`). Comments say why, not what.
 
 What to know about the libraries:
 
@@ -246,7 +252,8 @@ What to know about the libraries:
   gets keys and pointer in through the compositor's own protocols. No device is added to a seat. `end_game` sends TERM,
   waits 6 s and then KILL, to the game only, never to Steam or gamescope. `exec` hands its text to a shell, so callers
   quote what is not theirs.
-- **adb** makes its key with openssl once. `Error::Unconfirmed` means that the device is asking its user.
+- **adb** makes a key with openssl where there is none in the file it is given. Give each device its own: what one asks to
+  have signed can be good at another. `Error::Unconfirmed` means that the device is asking its user.
 
 ## Building and testing
 

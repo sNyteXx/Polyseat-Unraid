@@ -1,5 +1,6 @@
 //! Small things every part of the service needs.
 
+use std::cell::Cell;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -19,6 +20,59 @@ pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+thread_local! {
+    static CONTAINED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on a fault anywhere ends this service as a whole, and its supervisor starts a clean one: better than going on
+/// with half of it. Only within [`contain`] it does not.
+pub fn end_on_fault() {
+    let say = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |what| {
+        say(what);
+        if !CONTAINED.get() {
+            std::process::abort();
+        }
+    }));
+}
+
+/// Reads something a seat has made with a library that was not written here. A fault in there is an error like any other.
+/// The bound sees to it that nothing the rest of the service uses can be left half done.
+pub fn contain<T>(work: impl FnOnce() -> io::Result<T> + std::panic::UnwindSafe) -> io::Result<T> {
+    CONTAINED.set(true);
+    let done = std::panic::catch_unwind(work);
+    CONTAINED.set(false);
+    done.unwrap_or_else(|_| {
+        Err(io::Error::other(
+            "es hat das Programm verwirrt, das es liest",
+        ))
+    })
+}
+
+fn address_space(change: impl FnOnce(&mut libc::rlimit)) -> io::Result<()> {
+    // SAFETY: plain system calls with a limit that lives across them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        change(&mut limit);
+        if libc::setrlimit(libc::RLIMIT_AS, &raw const limit) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The most memory this service gets. All it reads has a limit of its own, and this is for the day one of them turns out
+/// to be none: then the service ends and starts again, and the server keeps its memory. What it starts gets all there
+/// is, see [`run`]: the controller brings up whole seats.
+pub fn limit_memory(bytes: u64) {
+    if let Err(e) = address_space(|l| l.rlim_cur = bytes.min(l.rlim_max)) {
+        crate::log!("no limit for this service's memory: {e}");
+    }
 }
 
 /// A panic aborts the process, so a poisoned lock cannot be seen; this only saves the ceremony.
@@ -119,6 +173,11 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
 pub fn quote(s: &str) -> String {
     let s: String = s.chars().filter(|c| !c.is_control()).collect();
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A name from a seat, as something to show and to keep: one line, and no novel.
+pub fn cut(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
 /// CRC-32 as zip, png and Sunshine use it.
@@ -280,7 +339,10 @@ impl Done {
 /// started in its own process group, or left alone if `leave` is set.
 pub fn run(program: &Path, args: &[&str], limit: Duration, leave: bool) -> io::Result<Done> {
     let (out, err) = (memfd()?, memfd()?);
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // SAFETY: only system calls that are allowed between fork and exec.
+    unsafe { command.pre_exec(|| address_space(|l| l.rlim_cur = l.rlim_max)) };
+    let mut child = command
         .args(args)
         .env_clear()
         .env(
@@ -482,6 +544,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!((d.out.len(), d.err.len()), (262_144, 200_000));
+    }
+
+    /// Runs one test of this program once more in a process of its own, with a word that tells it so.
+    fn again(test: &str, word: &str) -> std::process::Output {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("util::tests::{test}"), "--nocapture"])
+            .env("BOARD_TEST", word)
+            .output()
+            .unwrap()
+    }
+
+    fn is_again(word: &str) -> bool {
+        std::env::var("BOARD_TEST").is_ok_and(|w| w == word)
+    }
+
+    #[test]
+    fn a_fault_ends_the_service_or_only_what_it_read() {
+        if is_again("fault") {
+            end_on_fault();
+            let e = contain(|| -> io::Result<()> { panic!("in a library") }).unwrap_err();
+            println!("still here: {e}");
+            assert!(contain(|| Ok(7)).is_ok_and(|n| n == 7));
+            // On another thread, as almost all of the service is.
+            let _ = std::thread::spawn(|| panic!("everywhere else")).join();
+            println!("nobody is here");
+            return;
+        }
+        use std::os::unix::process::ExitStatusExt;
+        let seen = again("a_fault_ends_the_service_or_only_what_it_read", "fault");
+        let out = String::from_utf8_lossy(&seen.stdout);
+        assert_eq!(seen.status.signal(), Some(libc::SIGABRT), "{out}");
+        assert!(
+            out.contains("still here: ") && !out.contains("nobody"),
+            "{out}"
+        );
+        let said = String::from_utf8_lossy(&seen.stderr);
+        assert!(said.contains("in a library") && said.contains("everywhere else"));
+    }
+
+    #[test]
+    fn memory_has_an_end_but_not_for_what_is_started() {
+        if is_again("memory") {
+            limit_memory(256 << 20);
+            let limit = |shell: &str| {
+                run(
+                    Path::new("/bin/sh"),
+                    &["-c", shell],
+                    Duration::from_secs(5),
+                    false,
+                )
+                .unwrap()
+                .out
+            };
+            println!(
+                "child: {}",
+                limit("ulimit -v; ulimit -Hv").replace('\n', " ")
+            );
+            println!("small: {}", vec![1u8; 100 << 20].len());
+            println!("large: {}", vec![1u8; 300 << 20].len());
+            return;
+        }
+        let seen = again("memory_has_an_end_but_not_for_what_is_started", "memory");
+        let out = String::from_utf8_lossy(&seen.stdout);
+        assert!(
+            out.contains("child: unlimited unlimited \nsmall: 104857600"),
+            "{out}"
+        );
+        assert!(!seen.status.success() && !out.contains("large: "), "{out}");
     }
 
     #[test]

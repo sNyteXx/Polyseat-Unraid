@@ -344,7 +344,7 @@ polyseatd's interface (static `/`, `/app.js`, `/style.css`, and `/api/...` with 
 | `daemon/polyseat-daemon.tar` (+ `daemon/polyseat-daemon.tar.sig` unless the controller pins its hash) | the polyseatd bundle |
 | `state/pointer.json`, `state/journal.json` | active bundle and transaction journal (existing) |
 | `board/enabled` | the phone board is turned on, and its port: `{"schema":1,"port":8443}`. Its existence is the switch; `board-off` removes it |
-| `board/board.json`, `board/adbkey.pem` | the phone board's own settings and its key for Android TV (never removed). They hold secrets, see [security-analysis.md](security-analysis.md) |
+| `board/board.json`, `board/adb/*.pem` | the phone board's own settings and its keys for Android TV (never removed). They hold secrets, see [security-analysis.md](security-analysis.md) |
 
 In RAM (gone at reboot): the runtime slots, `/var/lib/polyseat-unraid-seat-image`, `/var/lib/polyseat-unraid-daemon`,
 `/var/run/polyseat-unraid/*` (approval, lock, status, evidence, the phone board's socket and pid file). Persistent state

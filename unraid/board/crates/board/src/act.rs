@@ -407,6 +407,15 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                     };
                 }
                 if let Some(u) = home_url {
+                    // The token goes to that address in clear text. Whoever names a new one has to know the token, or
+                    // any connected device could have it sent to itself.
+                    let same = devices::home_target(&u) == devices::home_target(&c.home.url);
+                    if !same && !c.home.token.is_empty() && home_token.is_none() {
+                        return Err(
+                            "Für eine andere Adresse braucht das Board auch das Token noch einmal"
+                                .into(),
+                        );
+                    }
                     c.home.url = u;
                 }
                 if let Some(t) = home_token {

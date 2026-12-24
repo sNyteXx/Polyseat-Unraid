@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use crate::seat::{Seat, wait};
+use crate::seat::{Seat, late, wait};
 
 /// The largest message there can be: the length has sixteen bits.
 const MESSAGE: usize = 0xffff;
@@ -22,6 +22,9 @@ const DESCRIPTORS: usize = 28;
 /// The most sway may say between two things it is asked. Some hundred bytes are usual. Without an
 /// end, a program that only calls itself sway could keep this process busy and fill its memory.
 const ANSWER: usize = 1 << 20;
+
+/// The most things sway may offer at a time. It has about sixty.
+const GLOBALS: usize = 256;
 
 /// sway numbers its sockets from 0 and takes the first free one.
 const SOCKETS: u32 = 33;
@@ -294,8 +297,14 @@ impl Wire {
     }
 
     /// The next message, or None when there is none yet and no time was given to wait for it.
+    ///
+    /// The deadline also holds when there always is a next one: a sway that never stops talking must
+    /// not keep anybody here.
     pub fn next(&mut self, deadline: Option<Instant>) -> io::Result<Option<Event>> {
         self.check()?;
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(late());
+        }
         loop {
             // Nothing can be made of a connection after any of these errors, except for one that
             // only took too long.
@@ -433,6 +442,12 @@ impl Wire {
                 }
             }
             (Kind::Registry, 0) => {
+                if self.globals.len() >= GLOBALS {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        "sway offers far more than any sway has",
+                    ));
+                }
                 let global = Global {
                     name: event.uint()?,
                     interface: event.text()?,
@@ -752,6 +767,42 @@ mod tests {
             start.elapsed() >= Duration::from_millis(200)
                 && start.elapsed() < Duration::from_secs(2)
         );
+    }
+
+    #[test]
+    fn talk_without_end_ends_with_the_time_too() {
+        let mut bed = Bed::new();
+        let seat = bed.wire.create(Kind::Seat);
+        for _ in 0..3 {
+            bed.sway.write_all(&message(seat, 0, &[3])).unwrap();
+        }
+        assert!(bed.wire.next(Some(soon())).unwrap().is_some());
+        // There is more to hear, but no time left for it.
+        let e = bed.wire.next(Some(Instant::now())).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        // That is no fault of the connection.
+        assert!(bed.wire.next(Some(soon())).unwrap().is_some());
+        assert!(bed.wire.next(None).unwrap().is_some());
+        assert!(bed.wire.next(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_sway_offers_no_end_of_things() {
+        let mut bed = Bed::new();
+        let mut offer = |name: u32| {
+            let global = [&[name][..], &words("wl_output"), &[4]].concat();
+            bed.sway.write_all(&message(2, 0, &global)).unwrap();
+            bed.wire.next(None).map(|e| assert!(e.is_none()))
+        };
+        // One was there already.
+        for name in 1..GLOBALS as u32 {
+            offer(name).unwrap();
+        }
+        assert_eq!(
+            offer(9999).unwrap_err().kind(),
+            ErrorKind::ConnectionAborted
+        );
+        assert_eq!(bed.wire.globals.len(), GLOBALS);
     }
 
     #[test]

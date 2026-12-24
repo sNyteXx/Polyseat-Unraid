@@ -6,7 +6,8 @@
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const de = (x, n = 0) => Number(x).toLocaleString('de-DE', { minimumFractionDigits: n, maximumFractionDigits: n });
-const buzz = p => { try { navigator.vibrate?.(p); } catch { /* not allowed here */ } };
+// Before the first tap no browser allows it, and says so in its console.
+const buzz = p => { try { navigator.userActivation?.hasBeenActive !== false && navigator.vibrate?.(p); } catch { /* not allowed here */ } };
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), wide = matchMedia('(min-width: 700px) and (min-height: 520px)');
 
 // ------------------------------------------------------------------ drawing

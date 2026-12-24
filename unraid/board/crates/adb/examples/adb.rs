@@ -12,12 +12,12 @@ usage: adb [options] key                     show the key, and make it if there 
        adb [options] open ADDR UUID [APP]    show the stream of APP, or of whatever runs there
        adb [options] leave ADDR              end the stream and leave the game running
 
-  --dir DIR          where adbkey.pem is (default: the current directory)
+  --key FILE         the key (default: adbkey.pem in the current directory)
   --id NUMBER        the id of APP at the Sunshine host, better than its name alone
   --package NAME     which Moonlight (default: com.limelight)";
 
 fn main() -> ExitCode {
-    let mut dir = PathBuf::from(".");
+    let mut key = PathBuf::from("adbkey.pem");
     let mut id = None;
     let mut package = PACKAGES[0].to_owned();
     let mut words = Vec::new();
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_default();
         match arg.as_str() {
-            "--dir" => dir = value().into(),
+            "--key" => key = value().into(),
             "--package" => package = value(),
             "--id" => match value().parse() {
                 Ok(number) => id = Some(number),
@@ -39,8 +39,8 @@ fn main() -> ExitCode {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
 
     let done = match words[..] {
-        ["key"] => show_key(&dir),
-        ["describe", addr] => connect(&dir, addr).and_then(|mut adb| {
+        ["key"] => show_key(&key),
+        ["describe", addr] => connect(&key, addr).and_then(|mut adb| {
             let device = adb::describe(&mut adb)?;
             println!("{}, Android {}", device.model, device.android);
             for moonlight in device.moonlight {
@@ -49,7 +49,7 @@ fn main() -> ExitCode {
             Ok(())
         }),
         ["open", addr, uuid] | ["open", addr, uuid, _] => {
-            connect(&dir, addr).and_then(|mut adb| {
+            connect(&key, addr).and_then(|mut adb| {
                 let stream = Stream {
                     package: &package,
                     uuid,
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             })
         }
         ["leave", addr] => {
-            connect(&dir, addr).and_then(|mut adb| adb::leave_moonlight(&mut adb, &package))
+            connect(&key, addr).and_then(|mut adb| adb::leave_moonlight(&mut adb, &package))
         }
         _ => return usage(),
     };
@@ -78,15 +78,15 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn show_key(dir: &std::path::Path) -> Result<(), Error> {
-    let key = Key::open(dir)?;
+fn show_key(file: &std::path::Path) -> Result<(), Error> {
+    let key = Key::open(file)?;
     println!("{}\n{}", key.public(), key.fingerprint()?);
     Ok(())
 }
 
 /// Tries without a question first, so that whoever is here knows when to look at the screen.
-fn connect(dir: &std::path::Path, addr: &str) -> Result<Adb, Error> {
-    let key = Key::open(dir)?;
+fn connect(file: &std::path::Path, addr: &str) -> Result<Adb, Error> {
+    let key = Key::open(file)?;
     match Adb::connect(addr, &key, Duration::ZERO) {
         Err(Error::Unconfirmed) => {
             eprintln!("The device asks on its screen now. This server is");

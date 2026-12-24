@@ -281,12 +281,16 @@ fn peer(stream: &UnixStream) -> io::Result<i32> {
     }
 }
 
+pub(crate) fn late() -> Error {
+    Error::new(ErrorKind::TimedOut, "sway does not answer")
+}
+
 /// Waits until a socket can be read or written. An error once the time is up.
 pub(crate) fn wait(fd: &impl AsRawFd, events: libc::c_short, deadline: Instant) -> io::Result<()> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Error::new(ErrorKind::TimedOut, "sway does not answer"));
+            return Err(late());
         }
         // Rounded up, or the last millisecond would be spent in a circle.
         let left = i32::try_from(left.as_millis() + 1).unwrap_or(i32::MAX);

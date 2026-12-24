@@ -21,8 +21,17 @@ const ASSETS: &str = "/usr/share/sunshine";
 const OWN: &str = "covers";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8\xff";
-/// The most bytes a picture may have.
+/// The most bytes a picture may have, and all covers of a seat together.
 const MAX: u64 = 16 << 20;
+const COVERS: u64 = 256 << 20;
+
+/// The most bytes one of Sunshine's two files may have. As values, text can take a hundred times the room it had.
+const FILE: u64 = 1 << 20;
+/// More entries nobody finds anything in, and more paired devices no household has.
+const ENTRIES: usize = 200;
+const CLIENTS: usize = 64;
+/// The longest an entry's line may be. sway takes 30,000 bytes, and jobs.rs puts something before it.
+const LONGEST: usize = 29_000;
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 pub struct Game {
@@ -31,9 +40,10 @@ pub struct Game {
     pub n: String,
     /// Changes with the picture, so a browser may keep it for good. Empty: Sunshine's placeholder.
     pub art: String,
-    /// What the entry does, as one line for a shell in a seat that is already on a screen. Empty: nothing.
+    /// What the entry does, as one line for a shell in a seat that is already on a screen. Empty: nothing. None: it is
+    /// too long for that.
     #[serde(skip)]
-    pub run: String,
+    pub run: Option<String>,
     /// The number Steam knows the game by.
     #[serde(skip)]
     pub steam: Option<u64>,
@@ -55,7 +65,7 @@ impl Game {
             id,
             n: name.into(),
             art: String::new(),
-            run: String::new(),
+            run: Some(String::new()),
             steam: None,
             pic: None,
         }
@@ -127,7 +137,7 @@ fn hash(picture: &[u8]) -> String {
 pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
     let root = util::open_root(&root(paths, seat))?;
     let json = |path: &str| -> Value {
-        util::read_in(&root, path, 4 << 20)
+        util::read_in(&root, path, FILE)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Value::Null)
@@ -142,20 +152,23 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
         })
         .collect();
     let none = Vec::new();
+    let env = exports(&apps["env"]);
+    let mut left = COVERS;
     let mut games: Vec<Game> = Vec::new();
     for (i, app) in apps["apps"]
         .as_array()
         .unwrap_or(&none)
         .iter()
         .enumerate()
-        .take(500)
+        .take(ENTRIES)
     {
         // As Sunshine reads it, see `expand`: the number is made from this.
         let Some(name) = app["name"].as_str().map(|n| n.replace("$$", "$")) else {
             continue;
         };
         let found = cover(app["image-path"].as_str().unwrap_or("")).and_then(|p| {
-            let b = util::read_in(&root, &p, MAX).ok()?;
+            let b = util::read_in(&root, &p, MAX.min(left)).ok()?;
+            left -= b.len() as u64;
             b.starts_with(PNG).then(|| (hash(&b), Pic::Seat(p)))
         });
         // Sunshine's number comes from its own picture, whatever the board shows.
@@ -173,9 +186,9 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
         games.push(Game {
             id,
             art: shown.get(..12).unwrap_or("").into(),
-            run: script(&apps["env"], app),
+            run: script(&env, app),
             steam: starts(app).find_map(|c| c.rsplit_once("rungameid/")?.1.parse().ok()),
-            n: name,
+            n: util::cut(&name),
             pic,
         });
     }
@@ -183,10 +196,11 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
         .as_array()
         .unwrap_or(&none)
         .iter()
+        .take(CLIENTS)
         .filter_map(|d| {
             Some(Client {
-                n: d["name"].as_str()?.into(),
-                id: d["uuid"].as_str().unwrap_or("").into(),
+                n: util::cut(d["name"].as_str()?),
+                id: util::cut(d["uuid"].as_str().unwrap_or("")),
                 on: d["enabled"].as_bool().unwrap_or(true),
             })
         })
@@ -194,7 +208,7 @@ pub fn load(paths: &Paths, seat: &str) -> io::Result<Shelf> {
     Ok(Shelf {
         games,
         clients,
-        uuid: state["root"]["uniqueid"].as_str().unwrap_or("").into(),
+        uuid: util::cut(state["root"]["uniqueid"].as_str().unwrap_or("")),
     })
 }
 
@@ -209,9 +223,20 @@ fn starts(app: &Value) -> impl Iterator<Item = &str> {
         .filter(|c| !c.is_empty())
 }
 
+/// The variables Sunshine gives to everything it starts. One by one: a later one may use an earlier one.
+fn exports(env: &Value) -> String {
+    env.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| variable(k))
+        .filter_map(|(k, v)| Some(format!("export {k}={}; ", expand(v.as_str()?))))
+        .collect()
+}
+
 /// Does in a shell what Sunshine does without one: the variables, the folder, one preparation after the other as long as
-/// they succeed, then everything else side by side. `parse` and `execute` in its `process.cpp`.
-fn script(env: &Value, app: &Value) -> String {
+/// they succeed, then everything else side by side. `parse` and `execute` in its `process.cpp`. None if that is more than
+/// can be handed over: the variables come again with every entry, so nothing may be kept that is of no use.
+fn script(env: &str, app: &Value) -> Option<String> {
     let command = |c: &str| {
         let words: Vec<String> = words(c).iter().map(|w| expand(w)).collect();
         words.join(" ")
@@ -228,20 +253,13 @@ fn script(env: &Value, app: &Value) -> String {
         steps.push(format!("{{ {} }}", rest.join(" ")));
     }
     if steps.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
     if let Some(dir) = app["working-dir"].as_str().filter(|d| !d.is_empty()) {
         steps.insert(0, format!("cd {}", expand(dir)));
     }
-    // One by one: a later one may use an earlier one.
-    let env: String = env
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| variable(k))
-        .filter_map(|(k, v)| Some(format!("export {k}={}; ", expand(v.as_str()?))))
-        .collect();
-    env + &steps.join(" && ")
+    let steps = steps.join(" && ");
+    (env.len() + steps.len() <= LONGEST).then(|| env.to_owned() + &steps)
 }
 
 fn variable(name: &str) -> bool {
@@ -331,7 +349,7 @@ pub fn art(paths: &Paths, seat: &str, game: &Game) -> io::Result<Option<Vec<u8>>
         file.take(MAX).read_to_end(&mut b)?;
         return Ok(Some(b));
     }
-    let (w, h, mut rgb) = shrink(file, 320)?;
+    let (w, h, mut rgb) = util::contain(move || shrink(file, 320))?;
     if !own {
         if blank(w, h, &rgb) {
             return Ok(None);
@@ -347,12 +365,20 @@ pub fn art(paths: &Paths, seat: &str, game: &Game) -> io::Result<Option<Vec<u8>>
 
 /// Decodes a PNG row by row and averages it down to at most `max` pixels in width. The whole picture is never in memory.
 fn shrink(file: impl io::BufRead + Seek, max: usize) -> io::Result<(usize, usize, Vec<u8>)> {
-    let mut d = png::Decoder::new(file);
+    // The largest row there can be takes 64 KB.
+    let mut d = png::Decoder::new_with_limits(file, png::Limits { bytes: 4 << 20 });
+    d.set_ignore_text_chunk(true);
+    d.set_ignore_iccp_chunk(true);
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = d.read_info().map_err(io::Error::other)?;
     let info = r.info();
     let (w, h) = (info.width as usize, info.height as usize);
-    if info.interlaced || w == 0 || h == 0 || w > 8192 || h > 8192 {
+    // The library falls over a palette with half a colour in it.
+    let whole = info
+        .palette
+        .as_ref()
+        .is_none_or(|p| p.len().is_multiple_of(3));
+    if info.interlaced || !whole || w == 0 || h == 0 || w > 8192 || h > 8192 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "ein Bild in einer Form, die das Board nicht liest",
@@ -509,12 +535,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            s.games[0].run,
-            "'polyseat-workspace' '2' && { 'setsid' 'steam' 'steam://rungameid/7' & }"
+            s.games[0].run.as_deref(),
+            Some("'polyseat-workspace' '2' && { 'setsid' 'steam' 'steam://rungameid/7' & }")
         );
         assert_eq!(
-            (s.games[0].steam, s.games[1].steam, s.games[1].run.as_str()),
-            (Some(7), None, "")
+            (
+                s.games[0].steam,
+                s.games[1].steam,
+                s.games[1].run.as_deref()
+            ),
+            (Some(7), None, Some(""))
         );
         assert_eq!(
             (s.games[0].art.as_str(), s.games[3].art.as_str()),
@@ -534,6 +564,80 @@ mod tests {
         assert!(super::art(&p, "seat1", &s.games[3]).unwrap().is_none());
         assert!(load(&p, "seat9").is_err());
         fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    /// Whoever sits in a seat can write there what they like.
+    #[test]
+    fn nothing_in_a_seat_is_without_end() {
+        let p = fake("endless");
+        let art = picture(4, 4, png::ColorType::Rgb, |_, _| vec![7; 3]);
+        put(&p, "usr/share/sunshine/a.png", &art);
+        let write = |apps: Value| put(&p, &APPS[1..], &serde_json::to_vec(&apps).unwrap());
+        let entry = |i: u32| serde_json::json!({"name": format!("G{i}"), "cmd": "x"});
+        // The variables are written into every entry, and a quote becomes four characters.
+        let entries: Vec<Value> = (0..5000).map(entry).collect();
+        write(serde_json::json!({"env": {"A": "'".repeat(400_000)}, "apps": entries}));
+        let s = load(&p, "seat1").unwrap();
+        assert_eq!(s.games.len(), ENTRIES);
+        assert!(s.games.iter().all(|g| g.run.is_none()));
+        // One that has to say more than there is room for, beside one that fits.
+        let long = |n: usize| serde_json::json!({"name": "L", "cmd": "x".repeat(n)});
+        write(serde_json::json!({"env": {"A": "1"}, "apps": [long(LONGEST), long(LONGEST - 40)]}));
+        let s = load(&p, "seat1").unwrap();
+        assert_eq!(s.games[0].run, None);
+        assert!(
+            s.games[1]
+                .run
+                .as_ref()
+                .is_some_and(|r| r.len() > LONGEST - 40)
+        );
+        // Moonlight's number comes from the whole name, whatever is shown of it.
+        let name = format!("{}\n", "ä".repeat(2000));
+        write(serde_json::json!({"apps": [{"name": name, "image-path": "a.png"}]}));
+        let s = load(&p, "seat1").unwrap();
+        assert_eq!(s.games[0].n, "ä".repeat(120));
+        assert_eq!(s.games[0].id, number(&format!("{name}{}", hash(&art))));
+        let device = |i: u32| serde_json::json!({"name": format!("{i}{name}"), "uuid": name});
+        let devices: Vec<Value> = (0..70).map(device).collect();
+        let state = serde_json::json!({"root": {"uniqueid": name, "named_devices": devices}});
+        put(&p, &STATE[1..], &serde_json::to_vec(&state).unwrap());
+        let s = load(&p, "seat1").unwrap();
+        assert_eq!(s.clients.len(), CLIENTS);
+        let long = |t: &str| t.chars().count() > 120;
+        assert!(!s.clients.iter().any(|c| long(&c.n) || long(&c.id)) && !long(&s.uuid));
+        // A file that is too large is as good as none.
+        put(&p, &APPS[1..], &vec![b' '; FILE as usize + 1]);
+        assert!(load(&p, "seat1").unwrap().games.is_empty());
+        fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    /// 83 bytes that end a program: the library takes three bytes for each colour without looking.
+    #[test]
+    fn a_picture_that_is_a_trap() {
+        let chunk = |kind: &[u8; 4], data: &[u8]| {
+            let body = [kind, data].concat();
+            let (size, sum) = (data.len() as u32, util::crc32(&body));
+            [&size.to_be_bytes()[..], &body, &sum.to_be_bytes()].concat()
+        };
+        let with = |palette: &[u8]| {
+            // One point, eight bits, colours from a palette. Its only row: no filter, colour 0.
+            let head = [0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0];
+            let row = [0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01];
+            [
+                PNG,
+                &chunk(b"IHDR", &head),
+                &chunk(b"PLTE", palette),
+                &chunk(b"IDAT", &row),
+                &chunk(b"IEND", &[]),
+            ]
+            .concat()
+        };
+        let read = |palette: &[u8]| shrink(io::Cursor::new(with(palette)), 100);
+        assert_eq!(read(&[1, 2, 3]).unwrap(), (1, 1, vec![1, 2, 3]));
+        assert_eq!(read(&[1, 2, 3, 4, 5, 6]).unwrap().2, [1, 2, 3]);
+        for trap in [&[1, 2, 3, 4][..], &[1, 2, 3, 4, 5]] {
+            assert!(read(trap).is_err());
+        }
     }
 
     #[test]
@@ -636,7 +740,7 @@ mod tests {
                 "export OUT={} TOOLS={}; {}\nwait",
                 util::quote(&dir.join("out").to_string_lossy()),
                 util::quote(&dir.to_string_lossy()),
-                script(&env, &app)
+                script(&exports(&env), &app).unwrap()
             );
             util::run(
                 std::path::Path::new("/bin/sh"),
@@ -673,7 +777,8 @@ mod tests {
             ""
         );
         assert!(start(serde_json::json!({"cmd": "game x"}))[1].starts_with("[x] "));
-        assert_eq!(script(&env, &serde_json::json!({"cmd": ""})), "");
+        let nothing = serde_json::json!({"cmd": ""});
+        assert_eq!(script(&exports(&env), &nothing).as_deref(), Some(""));
         fs::remove_dir_all(&dir).unwrap();
     }
 

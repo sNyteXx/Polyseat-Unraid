@@ -56,6 +56,8 @@ pub(crate) enum End {
     Silence,
     /// Events without end that have nothing to do with it.
     Flood,
+    /// Every buffer it gets makes it ask for one once more.
+    Again,
     Error,
 }
 
@@ -313,6 +315,10 @@ impl Fake {
             End::Flood => {
                 let one = message(frame, 4, &[0; 4]).repeat(1000);
                 while self.stream.write_all(&one).is_ok() {}
+            }
+            End::Again => {
+                self.seen.push("copy again".to_string());
+                self.offer(frame, scene);
             }
             End::Error => {
                 let body = [&[frame, 2][..], &words("invalid buffer")].concat();

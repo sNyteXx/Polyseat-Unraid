@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::{Device, Open};
 use crate::games::{self, Client, Game, Shelf};
 use crate::host::{self, GB, Paths};
-use crate::util::{self, read, tenth};
+use crate::util::{self, cut, read, tenth};
 
 /// What Polyseat's own hook in the seat wrote down when Sunshine started the entry that runs.
 const SESSION: &str = "/home/player/.local/share/polyseat/session.json";
@@ -413,11 +413,6 @@ impl Slot {
         let secs = then.elapsed().as_secs_f64();
         (secs > 0.2 && us >= old).then(|| tenth((us - old) as f64 / 1e6 / secs))
     }
-}
-
-/// Window titles are the games' own text; nobody needs a novel.
-fn cut(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(120).collect()
 }
 
 struct Session {

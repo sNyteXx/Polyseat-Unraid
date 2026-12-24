@@ -12,15 +12,16 @@ has none.
 | Listeners | HTTPS (TLS 1.2 and 1.3) on this server's LAN address, port 8443 or the one chosen. For root, one Unix socket, 0600, in the run directory (0700) |
 | Certificate | the one Unraid has for this server (Settings, *Management Access*), or its self-signed one if there is no other |
 | Way out | only what is listed below |
-| On the flash | `board/board.json` and `board/adbkey.pem`, 0600, both with secrets |
+| On the flash | `board/board.json` and `board/adb/*.pem`, 0600, all with secrets |
+| Memory | 512 MB of address space at most for the service, not for the programs it starts |
 
 **Who gets in.** Being in the network is no login. A device is connected once, with a code, and is known by a key of its
 own from then on.
 
-- **The code** has 8 characters out of 32. It is valid for ten minutes and once, and ten wrong tries void all codes. It
-  comes from the Incus page, behind Unraid's login, from the app on a device that is connected already, or from
-  `polyseatctl board-invite` as root. It is in no log. In the QR code it stands behind the `#` of the address, a part
-  that a browser never sends.
+- **The code** has 8 characters out of 32. It is valid for ten minutes and once, and ten wrong tries void all codes, as
+  does taking any device off the list: that one may have asked for a code to come back with. It comes from the Incus
+  page, behind Unraid's login, from the app on a device that is connected already, or from `polyseatctl board-invite` as
+  root. It is in no log. In the QR code it stands behind the `#` of the address, a part that a browser never sends.
 - **The key** is 32 random bytes. The page keeps it in the storage of its own origin and sends it as `Authorization:
   Bearer` with each request, for the WebSocket as a subprotocol. The flash drive holds only its SHA-256. A key does not
   run out. It ends with **Remove** on the Incus page or in the app, or with `board-disconnect`.
@@ -72,6 +73,8 @@ It cannot change the controller's settings, touch the runtime or the workloads d
 - Notifications to the push services of Google, Mozilla, Microsoft and Apple and to no other host. They are encrypted
   for the browser; the service sees when there was one and how long it is.
 - ADB to an Android TV, and Home Assistant with a token, both at private addresses and both in clear text on the LAN.
+  Who is connected can neither read the token nor have it sent to an address of their own: a new address needs the token
+  again.
 - polyseatd and Sunshine at their own addresses, polyseatd with its certificate pinned.
 - The Windows helper is a script on the owner's PC. It comes to the board and fetches its two orders, open and leave,
   through the same port as the phone.
@@ -84,6 +87,9 @@ It cannot change the controller's settings, touch the runtime or the workloads d
 - There is no password. Each device has its own key, so one can be shut out without the others.
 - The program runs only if it has the SHA-256 that the package build pinned in the controller. It gets a clean
   environment and no open descriptor of the caller.
+- The board has one ADB key for each address, not one for all. ADB asks a client to sign what the device sends, and a
+  device proves nothing about itself. With one key, somebody who is connected could enter the address of their own machine
+  and use the signature it gets at the television.
 - What the program says about its address, its devices and an invitation is somebody else's data for the controller and
   the WebUI. Both take known fields of the right form only. A device's name was typed on that device: the page shows it
   as text and never as markup.
@@ -97,16 +103,34 @@ It cannot change the controller's settings, touch the runtime or the workloads d
   key. It is written in Rust, and the board's own code in that part has no `unsafe` but for one socket option. `ring`,
   which does the arithmetic of TLS, has parts in C and assembly.
 - Behind the login the same process reads files, window titles and pictures from inside a seat, which whoever plays there
-  can shape. Paths are resolved inside the seat, and answers are limited in time and size. A few dozen `unsafe` blocks
-  around system calls are not memory-safe by themselves. There is no second barrier between a fault in there and root.
+  can shape. Paths are resolved inside the seat, and what is read is limited in time, size and number. A few dozen
+  `unsafe` blocks around system calls are not memory-safe by themselves. There is no second barrier between a fault in
+  there and root. For memory there is one, the limit above: whoever finds a way to it can end the service again and
+  again, and no more.
+- Whoever takes over the address of a television in the LAN gets signatures that this television accepts. That is ADB
+  over the network, with this client as with any other.
 - The board reads the private key of Unraid's certificate, the one that protects Unraid's own pages too. A fault that
   gives away the board's memory gives away that key.
-- A copy or a backup of the flash drive holds the board's secrets: the key that signs notifications, the ADB key, and
+- A copy or a backup of the flash drive holds the board's secrets: the key that signs notifications, the ADB keys, and
   a Home Assistant token if one was entered. The keys of the devices are not among them.
 - The scans below cover the Go programs, not the board. On 2026-12-24 all 50 foreign crates in `unraid/board/Cargo.lock`
   were compared with the OSV database, which carries the RustSec advisories: none applies. Nothing repeats the comparison
   by itself; do it again before a release.
   `polyseat-board.licenses.txt` in the package names every crate that is linked in.
+
+**What a review found.** Before the first installation somebody who had not written the board looked for ways in, on
+2026-12-24, with programs that tried them. There was none to root and none past the login. There were eight weaknesses
+behind it. All are closed, each has a test, and each of these tests was seen to fail without its fix:
+
+| What could be done | By | Now |
+|---|---|---|
+| fill the server's memory with a large list of games | a program in a seat | limits for the file, the entries and each line, and the limit for the whole service |
+| end the service with a picture of 83 bytes | a program in a seat | that picture is refused, and a fault of that library is an error like any other |
+| keep a live picture from ever ending | a program in a seat | one copy for each picture, and a deadline that also holds while there is something to read |
+| hold everybody up with thousands of paired names or windows | a program in a seat | 64 names, 48 devices, 100 windows |
+| read the Home Assistant token | a connected device | a new address needs the token again |
+| come back with a code after having been removed | a connected device | removing a device voids the codes |
+| get into the television with the board's signature | a connected device | an ADB key for each address |
 
 ## Runtime with Incus 7.7.0 (2026-12-16, LOCAL-development build, not released)
 

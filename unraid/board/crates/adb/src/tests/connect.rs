@@ -16,7 +16,7 @@ fn device(door: Door) -> Device {
 
 fn key() -> (Key, Folder) {
     let dir = folder("key");
-    (Key::open(&dir).unwrap(), dir)
+    (Key::open(&dir.join("adbkey.pem")).unwrap(), dir)
 }
 
 /// What an attempt to get in is answered with, if not with a connection.

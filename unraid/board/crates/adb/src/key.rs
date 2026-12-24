@@ -21,8 +21,6 @@ use crate::broken;
 /// What the device keeps next to the key once its user has said yes.
 const NAME: &str = "polyseat-board";
 
-const FILE: &str = "adbkey.pem";
-
 /// The modulus of a key of 2048 bits, the only size ADB knows.
 const MODULUS: usize = 256;
 
@@ -32,25 +30,27 @@ pub struct Key {
 }
 
 impl Key {
-    /// Reads the key in `dir`, or makes one if there is none. A key that cannot be read is an error
+    /// Reads the key in `file`, or makes one if there is none. A key that cannot be read is an error
     /// and is left alone: with a new one, every device would have to ask its user again.
-    pub fn open(dir: &Path) -> io::Result<Key> {
+    pub fn open(file: &Path) -> io::Result<Key> {
         // Two that find no key at the same time would make one each, and only one of them stays.
         static MAKING: Mutex<()> = Mutex::new(());
         let making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = dir.join(FILE);
         if !file.try_exists()? {
-            create(&file)?;
+            create(file)?;
         }
         drop(making);
-        let public = public(&file).map_err(|e| {
+        let public = public(file).map_err(|e| {
             let file = file.display();
             let message = format!(
-                "{file}: {e} (if the file is deleted, a new key is made, and every device asks once more)"
+                "{file}: {e} (if the file is deleted, a new key is made, and its device asks once more)"
             );
             io::Error::new(e.kind(), message)
         })?;
-        Ok(Key { file, public })
+        Ok(Key {
+            file: file.to_owned(),
+            public,
+        })
     }
 
     /// For a device that lets everybody in.

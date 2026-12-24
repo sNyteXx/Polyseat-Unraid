@@ -31,12 +31,12 @@ unused_must_use = "deny"
 [workspace.lints.clippy]
 unwrap_used = "warn"
 
-# The service is always on, so it is built for size and for one clean restart instead of half a crash.
+# The service is always on, so it is built for size. A fault still ends all of it at once and it starts clean again, but
+# that is what util.rs sees to: with `panic = "abort"` here one bad picture in a seat could do it, too.
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
 strip = true
 
 # Scaling a 4K picture for the phone takes a third of the time this way, for a few kB.

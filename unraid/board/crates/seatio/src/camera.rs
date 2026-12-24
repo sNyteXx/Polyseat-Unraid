@@ -136,6 +136,7 @@ impl Camera {
         self.wire.flush(deadline)?;
         let mut shape = None;
         let mut upside_down = false;
+        let mut asked = false;
         loop {
             // Without a deadline there would be none to wait for, so this always is one.
             let Some(mut event) = self.wire.next(Some(deadline))? else {
@@ -159,8 +160,10 @@ impl Camera {
                 3 => return Ok(None),
                 _ => {}
             }
-            // An old sway offers one kind of buffer and says nothing after it.
-            if event.opcode == if self.says_done { 6 } else { 0 } {
+            // An old sway offers one kind of buffer and says nothing after it. A frame is copied
+            // once; asked again and again, this would never come to an end.
+            if !asked && event.opcode == if self.says_done { 6 } else { 0 } {
+                asked = true;
                 let shape = shape.ok_or_else(|| {
                     Error::new(ErrorKind::Unsupported, "sway offers no picture in memory")
                 })?;
@@ -471,6 +474,24 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         drop(camera);
         sway.join().unwrap();
+    }
+
+    /// Each answer to such a sway used to start the count of what it may say anew.
+    #[test]
+    fn a_sway_that_never_gets_to_the_picture_is_asked_once() {
+        for version in [1, 3] {
+            let good = ending(End::Ready);
+            let (mut camera, sway) = looking_at(version, vec![ending(End::Again), good.clone()]);
+            let start = Instant::now();
+            let error = camera.picture(100).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+            assert!(start.elapsed() < PATIENCE * 3 / 2);
+            check_all(camera.picture(100).unwrap(), &good);
+            drop(camera);
+            let asked = sway.join().unwrap();
+            let copies = asked.iter().filter(|a| *a == "copy again").count();
+            assert_eq!(copies, 1, "{asked:?}");
+        }
     }
 
     #[test]

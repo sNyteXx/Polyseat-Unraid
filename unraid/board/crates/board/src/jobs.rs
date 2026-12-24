@@ -701,9 +701,16 @@ fn quit_app(app: &App, name: &str) -> Result<(), String> {
 
 /// Starts an entry inside a running seat, the way Sunshine would.
 pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
-    if game.run.is_empty() {
-        return Err(format!("„{}“ startet nichts", game.n));
-    }
+    let line = match game.run.as_deref() {
+        Some("") => return Err(format!("„{}“ startet nichts", game.n)),
+        Some(line) => line,
+        None => {
+            return Err(format!(
+                "„{}“ hat zu lange Befehle für das Board. Starte es in Moonlight.",
+                game.n
+            ));
+        }
+    };
     let was = app.seats.view(name).and_then(|v| v.app).unwrap_or_default();
     let mut env = format!(
         "export SUNSHINE_APP_ID={} SUNSHINE_APP_NAME={}",
@@ -714,7 +721,7 @@ pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
         env.push_str(&format!(" SUNSHINE_CLIENT_WIDTH={} SUNSHINE_CLIENT_HEIGHT={} SUNSHINE_CLIENT_FPS={} SUNSHINE_CLIENT_HDR={}", was.w, was.h, was.fps, was.hdr));
     }
     let seat = app.seats.open(name)?;
-    seat.exec(&format!("{env}; {}", game.run))
+    seat.exec(&format!("{env}; {line}"))
         .map_err(|e| e.to_string())
 }
 

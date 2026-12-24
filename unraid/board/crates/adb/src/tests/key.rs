@@ -17,19 +17,22 @@ fn it_is_made_once_and_only_for_its_owner() {
     fs::write(dir.join("adbkey.new"), "half a key").unwrap();
     fs::set_permissions(dir.join("adbkey.new"), fs::Permissions::from_mode(0o644)).unwrap();
 
-    let first = Key::open(&dir).unwrap();
+    let first = Key::open(&dir.join("adbkey.pem")).unwrap();
     let file = dir.join("adbkey.pem");
     let mode = fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let content = fs::read(&file).unwrap();
     assert!(!dir.join("adbkey.new").exists());
 
-    let second = Key::open(&dir).unwrap();
+    let second = Key::open(&dir.join("adbkey.pem")).unwrap();
     assert_eq!(first.public(), second.public());
     assert_eq!(content, fs::read(&file).unwrap());
 
     let other = folder("key");
-    assert_ne!(first.public(), Key::open(&other).unwrap().public());
+    assert_ne!(
+        first.public(),
+        Key::open(&other.join("adbkey.pem")).unwrap().public()
+    );
 }
 
 /// Otherwise the user would be asked about a key that is gone before they answer.
@@ -37,7 +40,12 @@ fn it_is_made_once_and_only_for_its_owner() {
 fn two_that_need_the_first_key_at_once_get_the_same() {
     let dir = folder("key");
     let keys: Vec<String> = thread::scope(|scope| {
-        let open = || Key::open(&dir).unwrap().public().to_owned();
+        let open = || {
+            Key::open(&dir.join("adbkey.pem"))
+                .unwrap()
+                .public()
+                .to_owned()
+        };
         let all: Vec<_> = (0..4).map(|_| scope.spawn(open)).collect();
         all.into_iter().map(|one| one.join().unwrap()).collect()
     });
@@ -55,7 +63,9 @@ fn a_damaged_key_is_an_error_and_stays() {
         (&short.unwrap().stdout, "2048 bits"),
     ] {
         fs::write(&file, content).unwrap();
-        let error = Key::open(&dir).err().expect("this is not a key");
+        let error = Key::open(&dir.join("adbkey.pem"))
+            .err()
+            .expect("this is not a key");
         let message = error.to_string();
         assert!(message.contains(reason), "{message}");
         assert!(
@@ -77,7 +87,7 @@ fn a_key_with_a_password_is_an_error_too() {
         .stderr(Stdio::null())
         .status();
     assert!(made.unwrap().success());
-    assert!(Key::open(&dir).is_err());
+    assert!(Key::open(&dir.join("adbkey.pem")).is_err());
 }
 
 #[test]
@@ -101,7 +111,7 @@ fn it_is_the_same_key_for_the_real_tool() {
     assert!(made.status.success());
 
     let theirs = fs::read_to_string(dir.join("adbkey.pem.pub")).unwrap();
-    let key = Key::open(&dir).unwrap();
+    let key = Key::open(&dir.join("adbkey.pem")).unwrap();
     let ours: Vec<&str> = key.public().split(' ').collect();
     assert_eq!(ours, [theirs.split(' ').next().unwrap(), "polyseat-board"]);
 }
@@ -110,7 +120,7 @@ fn it_is_the_same_key_for_the_real_tool() {
 #[test]
 fn the_fingerprint_is_the_one_on_the_screen() {
     let dir = folder("key");
-    let key = Key::open(&dir).unwrap();
+    let key = Key::open(&dir.join("adbkey.pem")).unwrap();
     fs::write(dir.join("public"), key.public()).unwrap();
     let sum = Command::new("sh")
         .arg("-c")
