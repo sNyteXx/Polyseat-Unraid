@@ -1,6 +1,7 @@
 'use strict';
-/* How a game runs: every picture while it is drawn, and a report when it is over. The service reads along what MangoHud
-   writes down in the seat, and nothing of that is to be seen in the game. Loaded between app.js and remote.js. */
+/* How a game runs: every picture while it is drawn, a report when it is over, and what can be done to make it run better.
+   The service reads along what MangoHud writes down in the seat, and nothing of that is to be seen in the game. Loaded
+   between app.js and remote.js. */
 
 // ------------------------------------------------------------------ the running line
 const Track = {
@@ -54,8 +55,20 @@ const canvas = () => h`<canvas data-keep data-key="line" role="img" aria-label="
 function liveView(s, f) {
   const g = S.gpu || {}, card = S.play?.gpu !== 'intel' && g.ok && [`${g.temp}\u00a0°C`, `${g.watt}\u00a0W`, `${de(g.vram, 1)}\u00a0GB VRAM`].join(', ');
   return h`<div class="now" data-key="now"><p><b>${f.fps > 0 ? Math.round(f.fps) : '–'}</b><i>FPS</i></p><dl>${NUMBERS(f).map(([t, v]) => h`<div><dt>${t}</dt><dd>${v}</dd></div>`)}</dl></div>${canvas()}
-    <p class="note2" data-key="about">${f.n} seit ${dur(now() - (s.game?.since || f.since))}${card && `, GPU ${card}`}. Eine Zacke nach oben ist ein Ruckler.${f.by && ` Nebenbei rechnet ${f.by[0]} mit ${de(f.by[1], 1)}\u00a0Kernen.`}</p>
-    ${f.test ? testing(f, true) : h`<div class="btns" data-key="do"><button class="pill" data-act="measure">60 Sekunden messen</button><button class="pill quiet" data-act="cockpit">Cockpit</button></div>`}`;
+    <p class="note2" data-key="about">${f.n} seit ${dur(now() - (s.game?.since || f.since))}${card && `, GPU ${card}`}. Eine Zacke nach oben ist ein Ruckler.</p>
+    ${f.test ? testing(f, true) : h`<div class="btns" data-key="do"><button class="pill" data-act="measure">60 Sekunden messen</button><button class="pill quiet" data-act="cockpit">Cockpit</button></div>`}
+    ${limits(f.n, f, 'schwankt')}${company(f)}`;
+}
+/* The limits that suit the device, the owner's one, and which one the service would take. */
+function limits(n, { rate, steps, fit }, sways) {
+  if (!steps?.length) return ''; const own = S.set?.limits?.find(l => l.n === n)?.fps, is = own < rate ? steps.find(x => x <= own) ?? steps.at(-1) : 0;
+  return h`<div class="limit" data-key="limit"><h2>FPS-Grenze <span class="mini" role="group" aria-label="FPS-Grenze">${[0, ...steps].map(x => h`<button data-act="limit" data-n="${n}" data-v="${x}" aria-pressed="${x === is}"${x > 0 && x === fit && h` class="hint"`}>${x || 'Ohne'}</button>`)}</span></h2>${fit && fit !== is && h`<p class="note2">Das Spiel ${sways} stark. Eine Grenze von ${fit}&nbsp;FPS könnte es ruhig halten.</p>`}</div>`;
+}
+const hushed = n => S.set?.quiet?.some(q => q.n === n), kerne = n => n === 1 ? 'einen Kern' : `${n}\u00a0Kerne`;
+/* Who else computes at the moment, and who has to make do with less for it. */
+function company(f) {
+  const [n, cores, can] = f.by || [], less = n && hushed(n), held = (S.calm?.held || []).filter(x => x !== n);
+  return [n && h`<div class="card" data-key="by"><span><b>${high(n)} rechnet nebenbei</b><small>mit ${de(cores, 1)}&nbsp;Kernen${less && ', schon gebremst'}</small></span>${can && !less && h`<button class="pill quiet" data-act="hush" data-v="${n}">Bremsen</button>`}</div>`, held.length > 0 && h`<p class="note2" data-key="held">Gebremst, solange du spielst: ${both(held)}.</p>`];
 }
 function quietView(s, f) {
   const why = f?.why || 'idle';
@@ -84,33 +97,46 @@ function fpsView(s) {
     <ul class="list plays" data-key="list">${list.map(reportRow)}</ul>${list.length < all.length && h`<button class="pill quiet" data-key="every" data-act="every">Alle ${all.length} zeigen</button>`}`}`);
 }
 
-/* The frame rate over the whole time, and the slowest picture of each moment. */
+/* The frame rate over the whole time, the slowest picture of each moment, and where there are pictures of it. */
+const minute = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const nice = v => [30, 60, 90, 120, 150, 180, 240, 360, 480, 600].find(x => x >= v) || Math.ceil(v / 100) * 100;
 function curve(p) {
-  const { avg, low, s } = p.line, W = 372, H = 104, hi = nice(Math.max(...avg)), n = avg.length, y = v => (H - Math.min(v, hi) / hi * H).toFixed(1), path = (l, c) => h`<path class="${c}" d="${l.map((v, i) => `${i ? 'L' : 'M'}${(i / Math.max(1, n - 1) * W).toFixed(1)} ${y(v)}`).join('')}${n < 2 ? 'h1' : ''}"/>`;
-  return h`<div class="chart" data-curve="${p.id}" data-key="curve"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="FPS über die Zeit, im Schnitt ${de(p.avg)}">${[0, hi / 2, hi].map(m => h`<path class="g" d="M0 ${y(m)}H${W}"/>`)}${path(low, 'b')}${path(avg, 'a')}</svg>${[hi / 2, hi].map(m => h`<em style="top:${y(m)}px">${de(m)} FPS</em>`)}<span class="tip" data-keep></span>
+  const { avg, low, s } = p.line, at = x => (clamp(x.at / (s * avg.length)) * 372).toFixed(1), W = 372, H = 104, hi = nice(Math.max(...avg)), n = avg.length, y = v => (H - Math.min(v, hi) / hi * H).toFixed(1), path = (l, c) => h`<path class="${c}" d="${l.map((v, i) => `${i ? 'L' : 'M'}${(i / Math.max(1, n - 1) * W).toFixed(1)} ${y(v)}`).join('')}${n < 2 ? 'h1' : ''}"/>`;
+  return h`<div class="chart" data-curve="${p.id}" data-key="curve"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="FPS über die Zeit, im Schnitt ${de(p.avg)}">${[0, hi / 2, hi].map(m => h`<path class="g" d="M0 ${y(m)}H${W}"/>`)}${path(low, 'b')}${path(avg, 'a')}${p.shots.length > 0 && h`<path class="m" d="${p.shots.map(x => `M${at(x)} ${H}v-7`).join('')}"/>`}${p.shots[p.big] && h`<path class="m" d="M${at(p.shots[p.big])} 0V${H}"/>`}</svg>${[hi / 2, hi].map(m => h`<em style="top:${y(m)}px">${de(m)} FPS</em>`)}<span class="tip" data-keep></span>
     <div class="key"><span style="--c:var(--own)">Schnitt</span><span style="--c:var(--ivory)">langsamstes Bild</span></div></div>`;
 }
 document.addEventListener('pointermove', e => {
   const c = e.target.closest?.('[data-curve]'); $$('[data-curve].on').forEach(x => x !== c && x.classList.remove('on')); const l = c && U.sheet?.line; if (!l) return;
   const r = $('svg', c).getBoundingClientRect(), n = l.avg.length, i = Math.round(clamp((e.clientX - r.left) / r.width) * (n - 1)), at = i * l.s; c.style.setProperty('--x', i / Math.max(1, n - 1)); c.classList.add('on');
-  $('.tip', c).textContent = `${l.avg[i]} FPS, kurz ${l.low[i]}, nach ${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, '0')}`;
+  $('.tip', c).textContent = `${l.avg[i]} FPS, kurz ${l.low[i]}, nach ${minute(at)}`;
 });
 document.addEventListener('pointerup', () => setTimeout(() => $$('[data-curve].on').forEach(x => x.classList.remove('on')), 1500));
 
+/* Moments in which it stuttered. The service has a picture of some of them, taken a moment later. */
+function film(x) {
+  const all = x.shots, big = all?.[x.big]; if (!all?.length) return '';
+  return h`<h2 data-key="film">Hier hat es geruckelt</h2>${big && h`<figure data-key="big"><img src="${big.url}" alt="Das Spiel nach ${minute(big.at)}"><figcaption>Nach ${minute(big.at)} hing es ${big.ms}&nbsp;ms${big.by && `, nebenbei rechnete ${big.by}`}.</figcaption></figure>`}
+    <div class="film" data-key="strip">${all.map((s, i) => h`<button data-act="frame" data-v="${i}" aria-pressed="${x.big === i}" aria-label="Nach ${minute(s.at)}, ${s.ms} Millisekunden"><img src="${s.url}" alt=""><small>${minute(s.at)}<b>${s.ms}&nbsp;ms</b></small></button>`)}</div>`;
+}
+/* What can be done about whoever has worked meanwhile. */
+function remedy(w, can) {
+  if (!['who', 'cpu'].includes(w?.k)) return ''; const cores = w.n === 'der Dev-Container' ? 4 : 1, server = w.n === 'der Server selbst';
+  return [can && (hushed(w.n) ? h`<small>Er wird ab jetzt gebremst, solange du spielst.</small><button class="pill quiet" data-act="free" data-v="${w.n}">Nicht mehr bremsen</button>` : h`<button class="pill" data-act="hush" data-v="${w.n}">Beim Spielen bremsen</button><small>Dann bekommt er höchstens ${kerne(cores)}, solange du spielst.</small>`),
+    server && h`<small>Das können Backups sein oder eine Prüfung der Platten.</small>`, !S.set?.first && (server || w.k === 'cpu') && h`<button class="pill" data-act="first">Spielen Vorfahrt geben</button>`];
+}
 /* What stood out whenever a game stuttered. It says what was to be seen and no more: whoever worked then need not be to blame. */
-function because(p) {
+function because(p, can) {
   const w = p.why, [t, more] = !w ? [] : { who: [`während ${w.n} rechnete`, `Das waren zusammen ${dur(w.s)} mit rund ${de(w.cores, 1)}\u00a0Kernen.`], own: ['während das Spiel selbst viel rechnete', 'Meist lädt es dann oder baut Shader. Beim nächsten Mal ruckelt es dort oft weniger.'], vram: ['während der Grafikspeicher voll war', 'Kleinere Texturen helfen dann am meisten.'], cpu: ['während der Prozessor voll war', `Am meisten rechnete ${w.n}, im Schnitt mit ${de(w.cores, 1)}\u00a0Kernen.`] }[w.k] || ['', 'Nichts anderes hat auffällig oft gerechnet, wenn es geruckelt hat.'], most = w?.k === 'cpu' && w.s * 2 >= p.s;
-  return w && h`<p class="cause" data-key="cause"><b>${!t ? 'Am Server war nichts auffällig' : most ? 'Der Prozessor war die meiste Zeit voll' : w.hits >= p.hits ? `Alle ${p.hits} Ruckler kamen, ${t}` : `${w.hits} von ${p.hits} Rucklern kamen, ${t}`}</b><small>${more}</small></p>`;
+  return w && h`<div class="cause" data-key="cause"><b>${!t ? 'Am Server war nichts auffällig' : most ? 'Der Prozessor war die meiste Zeit voll' : w.hits >= p.hits ? `Alle ${p.hits} Ruckler kamen, ${t}` : `${w.hits} von ${p.hits} Rucklern kamen, ${t}`}</b><small>${more}</small>${remedy(w, can)}</div>`;
 }
 SHEETS.play = x => {
   const p = report(x.id); if (!p) return h`<p>Diese Auswertung gibt es nicht mehr.</p>`;
   const tile = (v, unit, t) => h`<div><dd>${v}${unit && h`<i>${unit}</i>`}</dd><dt>${t}</dt></div>`, row = (t, v, unit, n = 0) => v && h`<li><span>${t}</span><b>${de(v[0], n)}&nbsp;${unit}</b><small>höchstens ${de(v[1], n)}</small></li>`;
-  const about = [p.dev.length && `${p.test ? 'Messung ' : ''}am ${both(p.dev)}`, p.w && size(p.w, p.h), p.cap && `höchstens ${p.cap}\u00a0FPS`].filter(Boolean).join(', '), more = [row('GPU-Temperatur', p.temp, '°C'), row('GPU-Leistung', p.watt, 'W'), row('GPU-Last', p.load, '%'), row('VRAM', p.vram, 'GB', 1), row('CPU des Seats', p.cores, 'Kerne', 1)].filter(Boolean);
-  return h`<div class="top">${face(p)}<div><h1>${p.n}</h1><p class="sub">${when(p.end)[0].toUpperCase() + when(p.end).slice(1)}, ${lasted(p)}</p></div></div>
+  const how = [p.w && size(p.w, p.h), p.cap && (p.cap < p.rate ? `mit deiner Grenze von ${p.cap}\u00a0FPS` : `höchstens ${p.cap}\u00a0FPS`)].filter(Boolean).join(p.mixed ? ' und ' : ', '), about = [p.dev.length && `${p.test ? 'Messung ' : ''}am ${both(p.dev)}`, how && `${p.mixed ? 'meist ' : ''}${how}`].filter(Boolean).join(', '), more = [row('GPU-Temperatur', p.temp, '°C'), row('GPU-Leistung', p.watt, 'W'), row('GPU-Last', p.load, '%'), row('VRAM', p.vram, 'GB', 1), row('CPU des Seats', p.cores, 'Kerne', 1)].filter(Boolean);
+  return h`<div class="top">${face(p)}<div><h1>${p.n}</h1><p class="sub">${high(when(p.end))}, ${lasted(p)}</p></div></div>
     <dl class="tiles">${tile(de(p.avg), 'FPS', 'im Schnitt')}${tile(de(p.low), 'FPS', '1\u00a0% Low')}${tile(de(p.low1), 'FPS', '0,1\u00a0% Low')}${tile(de(p.hits), '', 'Ruckler')}${tile(p.worst, 'ms', 'längstes Bild')}${p.s < 600 ? tile(p.s < 90 ? p.s : Math.round(p.s / 60), p.s < 90 ? 's' : 'min', p.test ? 'gemessen' : 'gespielt') : tile(de(p.hits / p.s * 600, 1), '', 'Ruckler je 10 min')}</dl>
-    ${x.line ? curve({ ...p, line: x.line }) : h`<div class="chart" data-key="curve" style="height:131px"></div>`}
-    ${because(p)}${more.length > 0 && h`<ul class="facts">${more}</ul>`}<p class="note2">${about && `${about[0].toUpperCase() + about.slice(1)}. `}1&nbsp;% Low heißt: 99 von 100 Bildern waren mindestens so schnell.</p>
+    ${x.line ? curve({ ...p, ...x }) : h`<div class="chart" data-key="curve" style="height:131px"></div>`}
+    ${film(x)}${because(p, x.can)}${limits(p.n, { ...p, steps: x.steps }, 'schwankte')}${more.length > 0 && h`<ul class="facts" data-key="facts">${more}</ul>`}<p class="note2">${about && `${high(about)}. `}1&nbsp;% Low heißt: 99 von 100 Bildern waren mindestens so schnell.</p>
     <div class="btns"><button class="pill quiet" data-act="forget" data-v="${p.id}">Löschen</button>${plays().length > 1 && h`<button class="pill" data-act="against" data-v="${p.id}">Vergleichen</button>`}</div>`;
 };
 
@@ -123,7 +149,7 @@ function verdict(list) {
 SHEETS.compare = x => {
   const list = x.ids.map(report).filter(Boolean).sort((a, b) => b.avg - a.avg); if (list.length < 2) return h`<p>Dafür braucht es zwei Auswertungen.</p>`;
   const most = Math.max(...list.map(p => p.avg)), sizes = [...new Set(list.map(p => size(p.w, p.h)))], caps = [...new Set(list.map(p => p.cap))], full = list.filter(p => p.cap && p.avg > p.cap * 0.97);
-  const but = [sizes.length > 1 && `Die Auflösung war nicht überall gleich: ${both(sizes)}.`, caps.length > 1 && `Die Grenze auch nicht: ${both(caps.map(c => c ? `${c}\u00a0FPS` : 'keine'))}.`, full.length > 0 && `${both([...new Set(full.map(p => p.n))])} läuft an der Grenze des Bildschirms. Ohne sie wäre vielleicht noch mehr drin.`].filter(Boolean);
+  const but = [sizes.length > 1 && `Die Auflösung war nicht überall gleich: ${both(sizes)}.`, caps.length > 1 && `Die Grenze auch nicht: ${both(caps.map(c => c ? `${c}\u00a0FPS` : 'keine'))}.`, full.length > 0 && `${both([...new Set(full.map(p => p.n))])} läuft an der Grenze${full.every(p => p.cap >= p.rate) ? ' des Bildschirms' : ''}. Ohne sie wäre vielleicht noch mehr drin.`].filter(Boolean);
   return h`<h1>Vergleich</h1><p class="sub">${verdict(list)}</p><div class="key"><span style="--c:var(--pale)">Schnitt</span><span style="--c:var(--own)">1&nbsp;% Low</span></div>
     <ul class="beside">${list.map(p => h`<li><p><b>${p.n}</b><small>${when(p.end)}</small></p><div style="--a:${(p.avg / most).toFixed(3)};--l:${(p.low / most).toFixed(3)}"><i><u>${de(p.low)}</u></i><b>${de(p.avg)}</b></div><small>${p.hits ? `${p.hits} Ruckler in ${lasted(p)}, längstes Bild ${p.worst}\u00a0ms` : `Kein Ruckler in ${lasted(p)}`}${p.watt && `, GPU ${de(p.watt[0])}\u00a0W`}</small></li>`)}</ul>${but.length > 0 && h`<p class="note2">${but.join(' ')}</p>`}`;
 };
@@ -174,10 +200,16 @@ function measured() {
 }
 Object.assign(ACTS, {
   fps: async () => { const to = !S.set?.fps; if (await api('settings', { fps: to })) toast(to ? 'FPS werden gemessen' : 'FPS werden nicht mehr gemessen'); },
+  first: async () => { const to = !S.set?.first; if (await api('settings', { first: to })) toast(to ? 'Spiele haben Vorfahrt' : 'Spiele haben keine Vorfahrt mehr'); },
+  shots: async () => { const to = !S.set?.shots; if (await api('settings', { shots: to })) toast(to ? 'Ruckler werden fotografiert' : 'Es gibt keine Bilder mehr von Rucklern'); },
+  hush: d => said('quiet', { who: d.v, on: true }, `${high(d.v)} wird gebremst, solange du spielst`), free: d => said('quiet', { who: d.v, on: false }, `${high(d.v)} wird nicht mehr gebremst`),
+  limit: d => said('limit', { game: d.n, fps: +d.v }, +d.v ? `${d.n}: höchstens ${d.v}\u00a0FPS` : `${d.n} hat keine Grenze mehr`), frame: d => { const x = U.sheet; x.big = x.big === +d.v ? null : +d.v; },
   live: d => { keep.seat = d.v; U.view = 'fps'; save(); tab('seats'); }, every: () => { U.every = true; },
   measure: async () => { const { n } = seat(), at = now(); if (await api('measure', { seat: n, seconds: 60 })) { U.asked = { seat: n, at }; buzz(15); } }, unmeasure: () => { U.asked = null; api('measure', { seat: seat().n, seconds: 0 }); },
   cockpit: () => { cockpitView(); cockpit.showModal(); cockpit.focus(); light(true); document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}); }, uncockpit: () => cockpit.close(),
-  play: async d => { open('play', { id: +d.v }); const x = U.sheet, r = await call(`/api/play?id=${x.id}`).then(q => q.ok ? q.json() : null, () => null); if (r?.line?.avg?.length && U.sheet === x) { x.line = r.line; paint(); } },
+  play: async d => { open('play', { id: +d.v }); const x = U.sheet, r = await call(`/api/play?id=${x.id}`).then(q => q.ok ? q.json() : null, () => null); if (!r?.line?.avg?.length || U.sheet !== x) return;
+    const { line, steps, can } = r, shots = (r.shots || []).map(({ jpeg, ...s }) => ({ ...s, url: URL.createObjectURL(new Blob([bytes(jpeg)], { type: 'image/jpeg' })) })); Object.assign(x, { line, steps, can, shots }); paint();
+  },
   forget: async d => { const p = report(+d.v); if (p && await ask(`Die Auswertung von ${p.n} (${when(p.end)}) löschen?`, 'Löschen')) said('play_forget', { id: p.id }, 'Gelöscht'); },
   // Whoever has just measured several wants to see those.
   compare: () => { const fresh = plays().filter(p => p.test && now() - p.end < 3 * 3600).slice(0, 6); U.marks = U.marks ? null : fresh.length > 1 ? fresh.map(p => p.id) : []; }, against: d => { shut(); U.marks = [+d.v]; U.view = 'fps'; tab('seats'); },

@@ -25,4 +25,4 @@ exec docker run --rm --name "$image-real-$$" --network none --memory 2g --cpus 4
   --volume "$board/tests:/tests:ro" --volume "$node:/node:ro" --volume "$(realpath "$program"):/usr/local/bin/board:ro" \
   --volume "$certs:/certs:ro" --volume "$certs/hosts:/etc/hosts:ro" --volume "$out:/out" \
   --env CERTS=/certs --env HASH="$HASH" --env NODE_EXTRA_CA_CERTS=/certs/ca.pem \
-  "$image" seat.sh timeout --verbose 85 /node/bin/node /tests/real.mjs
+  "$image" seat.sh timeout --verbose 120 /node/bin/node /tests/real.mjs

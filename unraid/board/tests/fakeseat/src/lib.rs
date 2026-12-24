@@ -168,12 +168,14 @@ impl Seat {
     pub fn timing(&self) -> io::Result<Option<Timing>> {
         let v = self.now()?;
         let t = &v["timing"];
-        Ok(t["on"].as_bool().map(|on| Timing { on, limit: t["limit"].as_u64().unwrap_or(0) as u32 }))
+        let limit = t["limit"].as_u64().unwrap_or(0) as u32;
+        let rate = t["rate"].as_u64().map_or(limit, |r| r as u32);
+        Ok(t["on"].as_bool().map(|on| Timing { on, limit, rate }))
     }
 
     /// The test has to say that it is so.
-    pub fn record(&self, on: bool) -> io::Result<()> {
-        self.told(&json!(["record", on]))
+    pub fn set_timing(&self, on: bool, limit: Option<u32>) -> io::Result<()> {
+        self.told(&json!(["timing", on, limit]))
     }
 
     pub fn output(&self) -> io::Result<Option<Output>> {
@@ -210,6 +212,7 @@ impl Seat {
 pub struct Timing {
     pub on: bool,
     pub limit: u32,
+    pub rate: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -8,8 +8,8 @@ import { createHmac, createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { deflateSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
+import { picture, png } from './png.mjs';
 
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 /* From service.sh: the certificates of this run, and the part of Unraid's host names that no two servers share. */
@@ -26,18 +26,6 @@ const certificate = () => pems ||= (() => {
   const p = { key: readFileSync(`${d}/key`), cert: readFileSync(`${d}/cert`) }; rmSync(d, { recursive: true }); return p;
 })();
 
-/* A PNG with these rows, each with a zero before it. palette: its colours; then a point is one byte and no longer three. */
-function picture(w, h, rows, palette) {
-  const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let i = 0; i < 8; i++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
-  const chunk = (t, d) => { const n = Buffer.alloc(4), e = Buffer.alloc(4), body = Buffer.concat([Buffer.from(t), d]); n.writeUInt32BE(d.length); e.writeUInt32BE(crc(body)); return Buffer.concat([n, body, e]); };
-  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, palette ? 3 : 2, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), ...(palette ? [chunk('PLTE', Buffer.from(palette))] : []), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
-}
-/* A picture as Polyseat makes it: a plain tile, or one with something in its upper half. */
-function png(w, h, dot) {
-  const row = y => { const b = Buffer.alloc(1 + w * 3); for (let x = 0; x < w; x++) { const on = dot && (x - w / 2) ** 2 + (y - h * 0.3) ** 2 < (w * 0.22) ** 2; b.set(on ? dot : [30, 36, 48], 1 + x * 3); } return b; };
-  return picture(w, h, Buffer.concat(Array.from({ length: h }, (_, y) => row(y))));
-}
 /* One point and one and a third colours, which is more than the library can take. */
 export const TRAP = picture(1, 1, Buffer.alloc(2), [1, 2, 3, 4]);
 
@@ -93,6 +81,11 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
   mem('docker', 21); mem('polyseat-unraid-workloads', 10.2); mem('docker/aa11', 5); mem('docker/bb22', 4);
   /* So many seconds of processor time more, for a container and for whatever it is a part of. */
   const used = {}; h.work = (g, s) => { for (const x of [g, ...g.includes('/') ? [g.split('/')[0]] : [], '.']) { used[x] = (used[x] || 5000) + s; put(`sys/fs/cgroup/${x}/cpu.stat`, `usage_usec ${Math.round(used[x] * 1e6)}\nuser_usec 1\nsystem_usec 1\n`); } }; for (const g of ['docker/aa11', 'docker/bb22', 'polyseat-unraid-workloads']) h.work(g, 0);
+  /* What the kernel holds a control group to, and what a test wants it to say. */
+  const group = (g, f) => `sys/fs/cgroup/${g}/cpu.${f}`; h.quota = (g, f) => existsSync(at(group(g, f))) ? readFileSync(at(group(g, f)), 'utf8').trim() : null; h.hold = (g, f, text) => writeFileSync(at(group(g, f)), `${text}\n`);
+  h.hold('docker/aa11', 'max', 'max 100000'); h.hold('docker/bb22', 'max', '1800000 100000'); h.hold('polyseat-unraid-workloads', 'max', 'max 100000');
+  /* A container that was started again is another one with the same name. */
+  h.containers = { aa11: 'medien', bb22: 'modell-server' }; h.anew = (old, id, max) => { h.containers = Object.fromEntries(Object.entries(h.containers).map(([i, n]) => [i === old ? id : i, n])); rmSync(at(`sys/fs/cgroup/docker/${old}`), { recursive: true }); mem(`docker/${id}`, 4); h.work(`docker/${id}`, 0); h.hold(`docker/${id}`, 'max', max); };
   put('sys/bus/pci/devices/0000:01:00.0/vendor', '0x10de\n'); put('sys/bus/pci/devices/0000:01:00.0/class', '0x030000\n'); mkdirSync(at('drivers/nvidia'), { recursive: true }); mkdirSync(at('drivers/vfio-pci'), { recursive: true });
   h.driver = n => { drop('sys/bus/pci/devices/0000:01:00.0/driver'); symlinkSync(at(`drivers/${n}`), at('sys/bus/pci/devices/0000:01:00.0/driver')); }; h.driver('nvidia'); mkdirSync(at('var/run/gpu-holds'), { recursive: true });
   put('usr/bin/nvidia-smi', `#!/bin/bash\nfrom=$EPOCHREALTIME\necho "NVIDIA GeForce RTX 5070 Ti, 58, 97, 235.6, 250.00, 12800, 16303, 2647"\necho "$from $EPOCHREALTIME" >> ${at('smi.log')}\nulimit -v > ${at('smi.limit')}\n`, 0o755); h.asked = () => existsSync(at('smi.log')) ? readFileSync(at('smi.log'), 'utf8').trim().split('\n').map(l => l.split(' ').map(x => Math.round(x.replace(',', '.') * 1000))) : [];
@@ -120,8 +113,8 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
     async 'play-extend'(m) { const a = JSON.parse(readFileSync(at(`${RUN}/owner-approval.json`))); a.expires_at += m * 60; put(`${RUN}/owner-approval.json`, a); return [0, `fine\n${JSON.stringify({ ok: true, expires_at: a.expires_at })}\n`]; },
     async 'play-recover'() { h.rest = 'idle'; return [0, '']; },
   };
-  h.up = () => { settled(); drop(`${RUN}/polyseatd-stop`); put(`${RUN}/polyseatd-status.json`, { alive: true, gpu_mode: 'nvidia', expires_at: now() + 36000 }); h.running = true; };
-  h.down = (rest = 'idle') => { settled(); for (const s of Object.keys(h.seats)) { h.seats[s].state = 'stopped'; drop(`seatio/${s}.json`); drop(`${seatRoot(s)}/home/player/.local/share/polyseat/session.json`); } for (const f of ['polyseatd-status.json', 'owner-approval.json', 'play-end-reason', 'polyseatd-stop']) drop(`${RUN}/${f}`); drop('var/run/gpu-holds/polyseat-play'); h.running = false; h.open = null; h.rest = rest; h.last = { ...h.last, ended_at: now() }; h.lock(false); };
+  h.up = () => { settled(); mkdirSync(at('sys/fs/cgroup/polyseat-unraid-canary'), { recursive: true }); if (!h.running) h.hold('polyseat-unraid-canary', 'weight', 100); drop(`${RUN}/polyseatd-stop`); put(`${RUN}/polyseatd-status.json`, { alive: true, gpu_mode: 'nvidia', expires_at: now() + 36000 }); h.running = true; };
+  h.down = (rest = 'idle') => { settled(); for (const s of Object.keys(h.seats)) { h.seats[s].state = 'stopped'; drop(`seatio/${s}.json`); drop(`${seatRoot(s)}/home/player/.local/share/polyseat/session.json`); } for (const f of ['polyseatd-status.json', 'owner-approval.json', 'play-end-reason', 'polyseatd-stop']) drop(`${RUN}/${f}`); drop('var/run/gpu-holds/polyseat-play'); rmSync(at('sys/fs/cgroup/polyseat-unraid-canary'), { recursive: true, force: true }); h.running = false; h.open = null; h.rest = rest; h.last = { ...h.last, ended_at: now() }; h.lock(false); };
   /* A session somebody else started, for instance in Unraid's own page. */
   h.session = (more = {}) => { h.lock(true); put(`${RUN}/owner-approval.json`, { issued_at: now() - 6000, expires_at: now() + 20000, play_gpu: 'nvidia', ...more }); h.up(); };
   const socket = async (p, on) => { const s = createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => on(q, r, b)); }); mkdirSync(dirname(at(p)), { recursive: true }); drop(p); await new Promise(d => s.listen(at(p), d)); h.closed.push(() => { s.closeAllConnections(); s.close(); }); return s; };
@@ -183,7 +176,7 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
 
   // ---------------------------------------------------------------- Docker and Home Assistant
   h.sharing = ['modell-server'];
-  await socket('var/run/docker.sock', (q, r) => { const u = decodeURIComponent(q.url), all = [{ Id: 'aa11', Names: ['/medien'] }, { Id: 'bb22', Names: ['/modell-server'] }]; r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(u.includes('gpu-yield') ? all.filter(c => h.sharing.includes(c.Names[0].slice(1))) : all)); });
+  await socket('var/run/docker.sock', (q, r) => { const u = decodeURIComponent(q.url), all = Object.entries(h.containers).map(([Id, n]) => ({ Id, Names: [`/${n}`] })); r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(u.includes('gpu-yield') ? all.filter(c => h.sharing.includes(c.Names[0].slice(1))) : all)); });
   const ha = createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => { h.home.push([q.method, q.url, q.headers.authorization, b && JSON.parse(b)]); if (q.headers.authorization !== 'Bearer geheim-token') { r.writeHead(401); return r.end(); } r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(q.method === 'GET' ? [{ domain: 'light', services: {} }, { domain: 'notify', services: { mobile_app_tab: {}, mobile_app_handy: {}, notify: {} } }] : [])); }); });
   await new Promise(d => ha.listen(0, '127.0.0.1', d)); h.closed.push(() => { ha.closeAllConnections(); ha.close(); }); h.homeUrl = `http://127.0.0.1:${ha.address().port}`;
 

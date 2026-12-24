@@ -32,11 +32,27 @@ const CHANCE: f64 = 0.01;
 const PERHAPS: f64 = 0.1;
 /// This share of its memory, and the card has to move things out before others get in.
 const FULL: f64 = 0.95;
+/// What somebody works lately is an average over about so many seconds.
+const LATELY: f64 = 10.0;
+
+/// What the workloads daemon is called, with everything in it.
+pub const WORK: &str = "der Dev-Container";
+
+/// And a container.
+fn called(container: &str) -> String {
+    format!("»{container}«")
+}
+
+/// The container that is called so. None: it is somebody else.
+pub fn container(who: &str) -> Option<&str> {
+    who.strip_prefix('»')?.strip_suffix('«')
+}
 
 /// Tells from one look to the next who has used how much.
 #[derive(Default)]
 pub struct Crowd {
     used: HashMap<String, u64>,
+    lately: HashMap<String, f64>,
     total: u64,
     at: Option<Instant>,
     threads: usize,
@@ -47,6 +63,8 @@ pub struct Crowd {
 pub struct Others {
     /// So many cores each has used, by name. Empty at the first look, for nobody knows yet.
     pub cores: Vec<(String, f64)>,
+    /// Those who have been busy for some seconds now, and how much on average.
+    pub lately: Vec<(String, f64)>,
     /// The share of all cores that was in use.
     pub load: f64,
 }
@@ -72,8 +90,12 @@ impl Crowd {
             let more = us.checked_sub(*old.get(n)?)?;
             Some((n.clone(), cores(more)))
         };
+        let all: Vec<(String, f64)> = self.used.iter().filter_map(more).collect();
+        self.lately = lately(&self.lately, &all, since);
+        let busy = self.lately.iter().filter(|(_, c)| **c >= BUSY);
         Others {
-            cores: self.used.iter().filter_map(more).collect(),
+            lately: busy.map(|(n, c)| (n.clone(), *c)).collect(),
+            cores: all,
             load: cores(total.saturating_sub(before)) / self.threads as f64,
         }
     }
@@ -84,12 +106,22 @@ impl Crowd {
     }
 }
 
+/// The averages with what everybody has done in these seconds. Whoever is gone is not in them any more.
+fn lately(old: &HashMap<String, f64>, now: &[(String, f64)], seconds: f64) -> HashMap<String, f64> {
+    let part = 1.0 - (-seconds / LATELY).exp();
+    let next = |(n, cores): &(String, f64)| {
+        let before = old.get(n).copied().unwrap_or(0.0);
+        (n.clone(), before + (cores - before) * part)
+    };
+    now.iter().map(next).collect()
+}
+
 /// The processor time of everybody so far, in microseconds, and that of all of them together. The names are for people, in
 /// the middle of a sentence.
 fn everybody(app: &App) -> (Vec<(String, u64)>, u64) {
     let group = |p: &str| host::used(&app.paths.at("/sys/fs/cgroup").join(p)).unwrap_or(0);
     let containers = app.docker.used(&app.paths).into_iter();
-    let mut all: Vec<(String, u64)> = containers.map(|(n, us)| (format!("»{n}«"), us)).collect();
+    let mut all: Vec<(String, u64)> = containers.map(|(n, us)| (called(&n), us)).collect();
     for (name, label) in app.seats.names() {
         if let Some(us) = host::used(&host::seat_group(&app.paths, &name)) {
             all.push((label, us));
@@ -100,7 +132,7 @@ fn everybody(app: &App) -> (Vec<(String, u64)>, u64) {
     let total = group("");
     all.extend([
         ("die VM".into(), vm),
-        ("der Dev-Container".into(), work),
+        (WORK.into(), work),
         // Backups, checks of the disks, and whatever the server does for others.
         ("der Server selbst".into(), total.saturating_sub(known)),
     ]);
@@ -108,10 +140,9 @@ fn everybody(app: &App) -> (Vec<(String, u64)>, u64) {
 }
 
 /// The busiest one but the seat itself, if it takes enough to be worth a word.
-pub fn busiest<'a>(others: &'a Others, seat: &str) -> Option<&'a (String, f64)> {
-    let all = others.cores.iter();
-    all.filter(|(n, cores)| n != seat && *cores >= BUSY)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
+pub fn busiest<'a>(all: &'a [(String, f64)], seat: &str) -> Option<&'a (String, f64)> {
+    let busy = |(n, cores): &&(String, f64)| n != seat && *cores >= BUSY;
+    all.iter().filter(busy).max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// What stood out while a game stuttered.
@@ -302,7 +333,40 @@ mod tests {
     fn others(who: Vec<(&str, f64)>) -> Others {
         let load = who.iter().map(|w| w.1).sum::<f64>() / 28.0;
         let cores = who.into_iter().map(|(n, c)| (n.into(), c)).collect();
-        Others { cores, load }
+        Others {
+            cores,
+            load,
+            ..Others::default()
+        }
+    }
+
+    #[test]
+    fn who_has_been_busy_for_a_while() {
+        let of = |n: &str, c| vec![(n.to_owned(), c)];
+        let mut all = HashMap::new();
+        // Six cores for a second are nothing yet.
+        all = lately(&all, &of("»a«", 6.0), 1.0);
+        assert!(all["»a«"] < 1.0);
+        for _ in 0..4 {
+            all = lately(&all, &of("»a«", 6.0), 1.0);
+        }
+        assert!((2.0..3.0).contains(&all["»a«"]));
+        // However long it is from one look to the next.
+        let once = lately(&HashMap::new(), &of("»a«", 6.0), 5.0);
+        assert!((once["»a«"] - all["»a«"]).abs() < 1e-9);
+        // And it does not go with the first moment of rest.
+        all = lately(&once, &of("»a«", 0.0), 1.0);
+        assert!(all["»a«"] > 2.0);
+        assert!(lately(&all, &of("»b«", 1.0), 3.0).keys().eq(["»b«"]));
+        let two = [("Seat 1".to_owned(), 9.0), ("»a«".to_owned(), 3.0)];
+        assert_eq!(busiest(&two, "Seat 1"), Some(&two[1]));
+        assert_eq!(busiest(&[("»a«".to_owned(), 1.9)], "Seat 1"), None);
+    }
+
+    #[test]
+    fn a_name_for_people_and_back() {
+        assert_eq!(container(&called("medien")), Some("medien"));
+        assert!(container(WORK).is_none() && container("»x").is_none());
     }
 
     /// An hour of looks of three seconds each. `at` says for each how often the game stutters and who works how much.
@@ -381,7 +445,11 @@ mod tests {
                     seconds: 3.0,
                     hits: u32::from(hits.contains(&i)),
                     seat: "Seat 1",
-                    others: &Others { cores, load: 0.5 },
+                    others: &Others {
+                        cores,
+                        load: 0.5,
+                        ..Others::default()
+                    },
                     vram: 0.0,
                 });
             }
@@ -507,8 +575,5 @@ mod tests {
         assert_eq!(hour(|_| (0, vec![("Seat 1", 8.0)], 0.0)), None);
         // Nobody knows who else was there.
         assert_eq!(hour(|i| (u32::from(i % 60 == 1), vec![], 0.0)), None);
-        let all = others(vec![("Seat 1", 9.0), ("a", 3.0), ("b", 1.5)]);
-        assert_eq!(busiest(&all, "Seat 1").unwrap().0, "a");
-        assert_eq!(busiest(&others(vec![("b", 1.5)]), "Seat 1"), None);
     }
 }

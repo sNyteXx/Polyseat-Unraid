@@ -6,12 +6,14 @@ mod access;
 mod act;
 mod alerts;
 mod app;
+mod calm;
 mod config;
 mod conn;
 mod crowd;
 mod daemon;
 mod devices;
 mod door;
+mod film;
 mod frames;
 mod games;
 mod gpu;
@@ -243,6 +245,7 @@ fn serve(a: Args) {
     }
     log!("polyseat-board ends");
     let _ = std::fs::remove_file(&socket);
+    app.calm.end(&app.paths);
     // The phones' streams end by themselves, a remote lets go of its keys.
     app.hub.stop();
     std::thread::sleep(Duration::from_millis(300));

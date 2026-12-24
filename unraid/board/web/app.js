@@ -97,7 +97,7 @@ const state = () => S.play?.state || '';
 const page = () => U.tab === 'start' && wide.matches ? 'seats' : U.tab;
 const view = () => U.view || (on(seat()) ? 'win' : 'games');
 
-const onto = d => d.kind !== 'pc' ? `Aufs ${d.n}` : /pc|rechner/i.test(d.n) ? `Auf den ${d.n}` : `Auf ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1);
+const onto = d => d.kind !== 'pc' ? `Aufs ${d.n}` : /pc|rechner/i.test(d.n) ? `Auf den ${d.n}` : `Auf ${d.n}`, low = t => t[0].toLowerCase() + t.slice(1), high = t => t[0].toUpperCase() + t.slice(1);
 /* What an entry started may be long over when nobody looks, so without a picture only a game counts. */
 const entryOf = s => s.streams.length ? s.app : null, what = s => s.game?.n || entryOf(s)?.n || 'Desktop';
 const SIZES = { '3840x2160': '4K', '2560x1440': '1440p', '1920x1080': '1080p', '1280x720': '720p' };
@@ -442,6 +442,7 @@ const myself = () => S.set?.keys?.find(k => k.id === U.me), date = t => new Date
 const seen = k => now() - k.seen < 1200 ? 'gerade da' : `zuletzt ${date(k.seen) === date(now()) ? 'heute' : `am ${date(k.seen)}`}`;
 function system() {
   const c = S.cpu, m = S.mem, i = S.host || {}, n = S.set?.notify || {}, mine = myself()?.notify, bars = (from, to) => c.t.slice(from, to).map(x => h`<i style="--w:${x / 100}"></i>`), top = S.top || [], most = top[0]?.v || 1;
+  const rule = (k, t, sub, b) => h`<li data-key="${k}${t}"><div class="line2"><span><b>${t}</b><small>${sub}</small></span>${b}</div></li>`, own = [...(S.set?.quiet || []).map(q => rule('q', high(q.n), `bekommt höchstens ${kerne(q.cores)}, solange du spielst`, h`<button class="pill quiet" data-act="free" data-v="${q.n}">Freigeben</button>`)), ...(S.set?.limits || []).map(l => rule('l', l.n, `höchstens ${l.fps}\u00a0FPS`, h`<button class="pill quiet" data-act="limit" data-n="${l.n}" data-v="0">Aufheben</button>`))];
   part('system', h`<h1>${i.name || 'System'}</h1><p class="sub">${[i.cpu, m && `${de(m.total)} GB RAM`, i.gpu, i.unraid && `Unraid ${i.unraid}`].filter(Boolean).join(', ')}</p>
     ${c && h`<h2>CPU <span><b>${c.load}</b> %${c.temp != null && h`, <b>${c.temp}</b> °C`}${c.watt != null && h`, <b>${c.watt}</b> W`}${c.mhz && h`, <b>${de(c.mhz / 1000, 1)}</b> GHz`}</span></h2>
     ${c.p > 0 && c.p < c.t.length ? h`<div class="cpu" style="grid-template-columns:${c.p}fr ${c.t.length - c.p}fr"><div><div class="thr p">${bars(0, c.p)}</div><small>${c.p} Threads auf ${c.p / 2} P-Kernen</small></div><div><div class="thr">${bars(c.p)}</div><small>${c.t.length - c.p} E-Kerne</small></div></div>` : h`<div class="thr p">${bars(0)}</div>`}`}
@@ -453,10 +454,12 @@ function system() {
     ${top.length > 0 && h`<h2>Am meisten RAM</h2><ul class="eat">${top.map(({ n: t, v }) => h`<li><span>${t}</span><div><i style="width:${v / most * 100}%"></i></div><b>${de(v, 1)} GB</b></li>`)}</ul>`}
     ${chart()}
     ${S.pools?.length > 0 && h`<h2>Speicher</h2><ul class="pools">${S.pools.map(p => h`<li class="${p.used / p.size > 0.93 && 'full'}"><span>${p.n}</span><div><i style="width:${p.used / p.size * 100}%"></i></div><b>${p.size - p.used > 1500 ? `${de((p.size - p.used) / 1000, 1)} TB` : `${de(p.size - p.used)} GB`} frei${p.temp != null && `, ${p.temp} °C`}</b></li>`)}</ul>${S.pools[0].n === 'Seats' && h`<p class="note2">Für die Seats müssen 8 GB frei bleiben, sonst bricht eine Session ab.</p>`}`}
+    <h2>Beim Spielen</h2><div>${flip(S.set?.first, 'first', '', 'Vorfahrt für Spiele', S.calm?.first ? 'gilt gerade' : 'ist der Prozessor voll, warten Container und Builds')}${flip(S.set?.fps, 'fps', '', 'FPS messen', 'im Spiel ist davon nichts zu sehen')}${S.set?.fps && flip(S.set.shots, 'shots', '', 'Ruckler fotografieren', 'die Bilder bleiben auf dem Server')}</div>
+    ${own.length > 0 && h`<ul class="list">${own}</ul>`}
     <h2>Meldungen</h2><div>${flip(mine, 'phone', '', 'Auf diesem Gerät', !('PushManager' in window) ? 'Dieser Browser kann das nicht' : mine ? 'angemeldet' : 'einmal einschalten und erlauben')}${NOTIFY.map(([k, t, sub]) => [flip(n[k], 'notify', k, t, k === 'ram' ? `unter ${de(n.ram_gb || 7, n.ram_gb % 1 ? 1 : 0)} GB RAM oder 12 GB Platz, solange Polyseat läuft` : sub), k === 'ram' && n.ram && h`<input type="range" data-act="ramgb" min="4.5" max="24" step="0.5" value="${n.ram_gb || 7}" aria-label="Warnen ab so viel freiem RAM">`])}</div>
     ${mine && h`<button class="pill quiet" data-act="pushtest">Testmeldung schicken</button>`}
     <h2>Wer das Board benutzen darf</h2><ul class="list">${(S.set?.keys || []).map(k => h`<li data-key="${k.id}"><button data-act="sheet" data-v="key" data-id="${k.id}">${ic(k.helper ? 'laptop' : 'touch')}<span><b>${k.name}</b><small>${k.id === U.me ? 'dieses Gerät' : seen(k)}${k.notify && ', bekommt Meldungen'}</small></span>${ic('go')}</button></li>`)}</ul><button class="pill quiet" data-act="invite">Weiteres Gerät verbinden</button>
-    <h2>Board</h2><div>${flip(keep.awake, 'awake', '', 'Bildschirm anlassen', 'solange das Board offen ist')}${flip(S.set?.fps, 'fps', '', 'FPS messen', 'im Spiel ist davon nichts zu sehen')}<button class="sw" data-act="sheet" data-v="home"><span>Home Assistant<small>${S.set?.home?.set ? 'verbunden, öffnet Moonlight auf dem Tablet' : 'kann Moonlight auf dem Tablet öffnen'}</small></span>${ic('go')}</button>${U.install && h`<button class="sw" data-act="install"><span>Als App installieren<small>mit eigenem Symbol und ohne Browserleiste</small></span>${ic('go')}</button>`}</div>
+    <h2>Board</h2><div>${flip(keep.awake, 'awake', '', 'Bildschirm anlassen', 'solange das Board offen ist')}<button class="sw" data-act="sheet" data-v="home"><span>Home Assistant<small>${S.set?.home?.set ? 'verbunden, öffnet Moonlight auf dem Tablet' : 'kann Moonlight auf dem Tablet öffnen'}</small></span>${ic('go')}</button>${U.install && h`<button class="sw" data-act="install"><span>Als App installieren<small>mit eigenem Symbol und ohne Browserleiste</small></span>${ic('go')}</button>`}</div>
     <p class="note2">Board ${i.version || ''}</p>`);
 }
 
@@ -508,10 +511,12 @@ const SHEETS = {
 };
 /* It opens empty and is filled afterwards: the browser would put the focus into the first field, and the phone its
    keyboard over the sheet. */
-function open(k, x = {}) { U.sheet = { k, ...x }; delete memo.sheet; sheet.replaceChildren(); if (!sheet.open) sheet.showModal(); sheet.focus(); drawSheet(); sheet.scrollTop = 0; if (k === 'device') services(); }
+function open(k, x = {}) { drop(U.sheet); U.sheet = { k, ...x }; delete memo.sheet; sheet.replaceChildren(); if (!sheet.open) sheet.showModal(); sheet.focus(); drawSheet(); sheet.scrollTop = 0; if (k === 'device') services(); }
 function drawSheet() { if (U.sheet) part('sheet', SHEETS[U.sheet.k](U.sheet)); }
 function shut() { if (sheet.open) sheet.close(); }
-sheet.addEventListener('close', () => { const x = U.sheet; U.sheet = null; x?.done?.(false); });
+/* Pictures it has made for itself stay in memory until somebody says that they may go. */
+const drop = x => x?.shots?.forEach(s => URL.revokeObjectURL(s.url));
+sheet.addEventListener('close', () => { const x = U.sheet; U.sheet = null; drop(x); x?.done?.(false); });
 sheet.addEventListener('click', e => { if (e.target === sheet) { const r = sheet.getBoundingClientRect(); if (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right) shut(); } });
 /* `ways` is what can be answered besides no: one word, or a list with what the service wants to hear for each. */
 const ask = (text, ways = 'Ja') => new Promise(done => { if (U.sheet) { U.sheet.done?.(false); } open('ask', { text, ways: Array.isArray(ways) ? ways : [{ t: ways }], done }); });

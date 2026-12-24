@@ -19,8 +19,12 @@ the Shield, and the board sends it there. It works **in the home network only**.
   `/?p=go&d=DEVICE` does it on one device, for a link or an NFC sticker beside the television. It needs a phone that is
   signed in.
 - **See how a game runs:** its frame rate, every single picture as a line that runs along, what stutters, and a report
-  when it is over. A minute can be measured by itself, and reports can be put beside each other. In the *Cockpit* the
-  phone stands next to the screen and shows nothing but that.
+  when it is over, with pictures of where in the game that was. A minute can be measured by itself, and reports can be put
+  beside each other. In the *Cockpit* the phone stands next to the screen and shows nothing but that.
+- **Games come first.** When all cores have work while somebody plays, the game gets what it needs and containers and
+  builds wait. Whoever disturbs a game all the same can be slowed down with one tap, for as long as somebody plays.
+- **A limit that suits the game.** If it runs unevenly, the board names a limit of the frame rate that would keep it
+  even, and one tap sets it for this game.
 - **End the picture on a device** from the phone, without ending the game.
 - **Pair.** A device that wants to pair is announced on the phone, and the PIN is typed there.
 - **Warn before memory ends the session**, at a limit the owner chooses (7 GB at first; the controller ends a session at
@@ -251,8 +255,8 @@ is to be seen in the game.
 - The switch is MangoHud's own settings file in the seat, `~/.config/MangoHud/MangoHud.conf`, which Polyseat writes
   whenever a device connects. It says `no_display=1` there. The board puts six lines in its place: everything
   transparent, and one log per program in the seat's `/dev/shm`, which is memory. The limit of the frame rate stays as
-  it is. If it is not the file that Polyseat writes, somebody has settings of their own: the board leaves them alone
-  and says so.
+  it is, unless the owner has chosen another one for the game (see below). If it is not the file that Polyseat writes,
+  somebody has settings of their own: the board leaves them alone and says so.
 - It costs the game 1 to 3 µs of processor time for each picture, so 0.02 to 0.04 % at 120 a second. What has been read
   is given back at once, and the log goes when its program ends.
 - **Off** is under *System*, *FPS messen*. The programs stop writing within seconds.
@@ -301,6 +305,61 @@ stands out, a report with three such occasions says that, too. It says nothing a
 often, but it can still be chance. That is what usually comes of a single minute. All of this is what came together, and
 not what caused what. It is about processor time only: a disk that is busy goes unnoticed.
 
+**Where it stuttered.** When the board finds a hitch, it takes a picture of the seat's screen, 640 pixels wide. The report
+shows it with the time, the length of the hitch and whoever else worked most at that moment. It is taken up to three
+seconds late, so it says where in the game that was, and not what was to be seen just then.
+
+- Two of them are at least 15 seconds apart. Whenever there are twelve, the worse one of two that follow each other stays,
+  and from then on they are twice as far apart. So there are never more than eleven, spread over the whole play.
+- The newest 20 plays that have any keep theirs. They are on the pool with the seats and not with the reports: those are
+  on the flash drive, and Unraid Connect can keep a copy of that with Unraid's makers.
+- **Off** is under *System*, *Ruckler fotografieren*.
+
+**A limit of its own.** A game that jumps between 60 and 110 looks worse than one that stays at 60. If one runs unevenly
+(its 1 % Low is less than three quarters of its average) and rarely gets as far as it may, the board names the highest
+limit that 97 of 100 pictures come up to already, or almost. It needs 45 seconds of the game on that device for it.
+
+- Only whole parts of the device's rate are on offer, half of it, a third and so on down to 30: 60, 40 and 30 for 120 Hz,
+  72, 48 and 36 for 144 Hz, 30 for 60 Hz. With anything in between, one picture is to be seen for longer than the next,
+  and the game is uneven for that reason alone.
+- The board only suggests it. A tap on a number sets the limit for this game, on every device from then on. Where it is no
+  whole part of the rate, the next lower one that is one counts, and where the device gets no more than that anyway, none.
+- It takes effect at once, in the game that runs. In MangoHud's settings it is `fps_limit=60 #120`: Polyseat's own stands
+  behind the `#`, which MangoHud takes for a comment, and it is back as soon as something else is played.
+
+## While somebody plays
+
+For Linux a game is worth no more than a backup. That does not matter while there are cores to spare. When all of them
+have work, each control group gets its part: the session is one group, all of Docker is another one, and what the server
+does by itself stands beside them, each process with the weight of a whole group. The board changes two things while
+somebody watches a seat with a game on it, and takes both back afterwards. Polyseat and Docker are not asked, and nothing of
+their settings changes.
+
+**Games come first.** The session gets a `cpu.weight` of 2000 instead of 100. That takes nothing from anybody until all
+cores have work. Then the game gets what it needs first, and the others share the rest. The figure was tried out on an
+i7-14700K, on two cores, each with a thread that needs 12 of every 16.7 ms like that of a game, and with three programs
+that take all they can get:
+
+| `cpu.weight` of the session | Pictures a second |
+|---|---|
+| 100, the usual one | 12 to 50, depending on where the others run |
+| 1000 | 47 to 60 |
+| 2000 | 60 |
+| 5000 | 60, but a small service beside a game that takes everything is late one time in five |
+
+A weight that is neither 100 nor 2000 is somebody else's and stays. **Off** is under *System*, *Vorfahrt für Spiele*.
+
+**Whoever is on the owner's list makes do with less:** a container with one core at the most, the workloads daemon and
+everything in it with four. That is for those that disturb a game in other ways, too: the memory, the cache and the power
+of the processor are shared by all of its cores. *Bremsen* stands beside the name of whoever works most while a game runs,
+*Beim Spielen bremsen* in a report that names somebody, and *Freigeben* under *System*, *Beim Spielen*. Up to 16 can be on
+the list. The server itself, the virtual machine and other seats cannot.
+
+- It is `cpu.max` of the container's control group. Whoever has less than that already keeps it.
+- What it was before is written down first and put back afterwards, unless somebody has changed it meanwhile. If the
+  service was killed, the next one does that.
+- A container that starts again has its own settings back, and is slowed down again at the next look, a few seconds later.
+
 ## Where it gets things
 
 | What | From |
@@ -317,6 +376,7 @@ not what caused what. It is about processor time only: a disk that is busy goes 
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
 | Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
+| Who comes first, and who is slowed down | written, not read: `cpu.weight` and `cpu.max` of the control groups, only while somebody plays, see above |
 | What was played last, and where | the seats, once a game has been seen for a minute |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 
@@ -352,13 +412,15 @@ that has become free is opened. While Unraid writes its files anew, what works s
 | Path | What |
 |---|---|
 | `/boot/config/plugins/polyseat-unraid/board/enabled` | JSON `{"schema":1,"port":8443}`; its existence means "on" |
-| `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
+| `/boot/config/plugins/polyseat-unraid/board/board.json` | who may use the board (hashes of their keys), devices, notification settings and subscriptions, the push key, the Home Assistant token, the limits of games, who is to be slowed down, `vm_script` (0600). One that cannot be read is kept as `board.json.bad` |
 | `/boot/config/plugins/polyseat-unraid/board/adb/<address>.pem` | the board's own ADB keys, one for each device it opens that way (0600) |
 | `/boot/config/plugins/polyseat-unraid/board/covers/` | the owner's own covers, see above |
 | `/boot/config/plugins/polyseat-unraid/board/plays/<id>.json` | the reports, 2 to 4 KB each (0600) |
+| `/mnt/cache/polyseat/board/hitches/<id>.json` | the pictures that belong to one of them (0600) |
 | `/boot/config/plugins/polyseat-unraid/assign.json` | read only: which seat has which keyboard, mouse or controller |
 | `/var/run/polyseat-unraid/board.sock`, `board.pid`, `board.lock` | the running service |
 | `/var/run/polyseat-unraid/board-sleep` | when the sleep timer ends the session |
+| `/var/run/polyseat-unraid/board-calm.json` | who is slowed down just now, and what their limit was before |
 | `/var/log/polyseat-unraid/board.log` | at most 256 KB, one older copy |
 | `/var/local/emhttp/nginx.ini`, `/boot/config/ssl/certs/` | read only: Unraid's LAN address and name, its certificate and the key to it |
 
@@ -375,7 +437,7 @@ connection, HTTP/1.1 over TLS, `Authorization: Bearer KEY`.
 | `POST /api/do`, body `{"do": …}` | 200, or 409 with `error` (why not), or with a question: `ask` is its text and `ways` the answers, each with a label `t` and with what to add to the same request in `with` |
 | `GET /api/shot?seat=&w=` | a JPEG of the seat's screen |
 | `GET /api/art?seat=&id=&v=` | the cover of an entry. It needs no key but the entry's `art` from the state as `v`, because a page loads its pictures without a header |
-| `GET /api/play?id=` | one report with its line: `s` seconds from point to point, `avg` the frame rate, `low` that of the slowest picture |
+| `GET /api/play?id=` | one report with its line: `s` seconds from point to point, `avg` the frame rate, `low` that of the slowest picture. Also `shots`, the pictures of it (`at` so many seconds, `ms` the hitch took, `by` whoever worked most, `jpeg` in base64), `steps`, the limits that suit the device, and `can`: whoever `why` names can be slowed down |
 | WebSocket `/api/remote?seat=`, protocols `board` and the key | touchpad and keyboard |
 
 Without a good key the answer is 401. After ten wrong codes in a row, or when a device is taken off the list, no open
@@ -390,12 +452,17 @@ curl https://<address>:8443/api/join -d '{"code":"K7QF-3MXN","name":"Home Assist
 `version` is a hash of the app's files: an open page loads itself again when the server brings another one.
 
 Sections of the state: `host`, `cpu`, `gpu`, `mem`, `top`, `pools`, `hist`, `play`, `seats`, `games`, `pair`, `devices`,
-`job`, `alerts`, `set`, `fps`, `plays`, `last`. `tests/stage.mjs` has an example of each.
+`job`, `alerts`, `set`, `fps`, `calm`, `plays`, `last`. `tests/stage.mjs` has an example of each.
 
 `fps` has the numbers of each seat, or `why` there are none: `off`, `idle` (nobody watches), `own` (somebody else's
 MangoHud) or `wait` (nothing is drawn). `t` are the pictures since the last look in tenths of a millisecond, only while
 a page is open, and `x` the places of the hitches among them. `k` is another number with every look that found some.
-`by` is whoever else uses two cores or more, and how many.
+`by` is whoever else has used two cores or more for some seconds now, how many, and whether that one can be slowed down.
+`rate` is what the device gets, `cap` the limit just now, `steps` the ones that suit the device, and `fit` the one that
+would suit the game, if it needs one.
+
+`calm` is what is so at this moment: whether games come `first`, and who is `held` back. What the owner wants is in `set`,
+as `first`, `quiet` and `limits`.
 
 A report in `plays` has in `why` what stood out when the game stuttered: `k` is `who` (its name in `n`), `own` (the game
 itself), `vram`, `cpu` (all cores had work, and `n` had most of it), or empty if nothing did. `hits` of the hitches came in
@@ -421,6 +488,8 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `launch` | `seat`, `app` |
 | `measure` | `seat`, `seconds` (10 to 600): a report on these alone, five seconds from now. 0 calls it off |
 | `play_forget` | `id` of a report |
+| `limit` | `game` by its name, `fps` (30 to 500): so many pictures a second at the most. 0 lifts it |
+| `quiet` | `who`, a name as in `by`, and `on`: slowed down while somebody plays, or no longer |
 | `pair` | `seat`, `pin`, `name`; `pair_discard` and `unpair` with `seat`, `id` |
 | `device_save` | `id`?, `name`, `kind`, `clients`, `by` (`hand`, `adb`, `helper`, `home`), `addr` or `service`; `device_remove` and `device_test` with `id` |
 | `subscribe`, `unsubscribe`, `push_test` | notifications of the device that asks: `endpoint`, `p256dh`, `auth` of its browser with the first |
@@ -428,7 +497,7 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `key_save`, `key_remove` | `id` of a connected device, and its new `name` with the first |
 | `helper_line` | `id` of a device that is saved with `by: helper`: the `line` to type there, and `until` when |
 | `helper_page` | the same for an Android device: what `invite` answers, but for the page `/tablet` and good for a helper only |
-| `settings`, `home_services` | `fps` (measure or not), `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
+| `settings`, `home_services` | `fps` (measure or not), `shots` (pictures of hitches), `first` (games come first), `notify`, `home_url`, `home_token` (never read back, so another address needs it again) |
 
 What takes a while is a job: the answer has its number in `job`, the section `job` says how far it is and how it ended,
 and the next one can begin only after it. `cancel` ends the waiting and nothing else: what was asked of the controller
@@ -509,7 +578,7 @@ From `unraid/board/`:
 | `node tests/app.mjs` | the app in a headless Chrome on made-up values (`tests/stage.mjs`) |
 | `bash tests/controller.sh` | the real controller with the real program: each test is root in a namespace with the address, the certificate and the files of an Unraid server |
 | `bash tests/seatio/run.sh` | `seatio` against a real sway, in Docker |
-| `bash tests/real.sh` | the program as the package gets it with a real sway, in Docker, and what it costs there |
+| `bash tests/real.sh` | the program as the package gets it with a real sway, in Docker, and what it costs there. It has control groups of its own, so the kernel itself shows who comes first and who is slowed down |
 | `bash helper/test.sh` | the Windows helper in PowerShell's container |
 | `bash helper/android/test.sh` | the Android helper as far as it needs no Android, with a JDK. `device-test.sh` beside it runs the whole app in an emulator |
 | `python3 helper/shortcuts-test.py` | the entries for what was added to Steam, in a home that is a directory |
@@ -533,6 +602,9 @@ Seen on a real server on 24 December 2026:
   open after somebody had left it.
 - A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
 - The helper on a Windows laptop had the picture there fourteen seconds after a tap on the phone.
+- An evening with a big game on the NVIDIA card. The board started Polyseat and opened Moonlight on the Shield by itself.
+  From there the running game went to a tablet, back to the Shield, to the laptop and to the tablet again, in 7 to 11
+  seconds each. The report on the first fourteen minutes had its figures, those of the card, and all three devices.
 - Two starts called off within three seconds. Polyseat came up all the same, as the board had said, and was sent off with
   *Wieder ausschalten*. That took a minute and fifty seconds, and other programs had lost the card for it, because a start
   cannot be stopped halfway. That is why the first five seconds touch nothing now.
@@ -558,9 +630,11 @@ back; and a television can have two Moonlights, of which only one is paired. The
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
-- Moonlight opened by the board on a Shield, by the helper on an Android tablet and by the Home Assistant app, and brought
-  to the front on a Windows PC.
-- How a real game runs on the NVIDIA card, and going on with the last one.
+- Moonlight opened by the helper on an Android tablet and by the Home Assistant app, and brought to the front on a
+  Windows PC.
+- Going on with the last game.
+- Games that come first, a container slowed down for one, a limit of the owner's in a game, and pictures of its hitches.
+  The kernel, MangoHud and sway in the tests are real ones, the games are not.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
 - An update of a real seat that goes through, and the virtual machine's script.

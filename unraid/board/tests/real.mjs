@@ -11,7 +11,9 @@ run('ip', 'link', 'set', 'lo', 'up'); run('ip', 'address', 'add', '10.77.0.1/32'
 const h = await host({ binary: '/usr/local/bin/board', ip: '10.77.0.1', before: h => {
   // This time the processes, their groups and the controller's lock are real ones.
   h.cpu = () => {}; rmSync(h.at('proc'), { recursive: true }); mkdirSync(h.at('proc')); run('mount', '--rbind', '/proc', h.at('proc'));
-  const g = h.at('sys/fs/cgroup/polyseat-unraid-canary'); mkdirSync(g, { recursive: true }); run('mount', '--rbind', '/cg/polyseat', g);
+  // Only a group without processes of its own can share out the processor among those below it.
+  mkdirSync('/cg/rest'); for (const p of readFileSync('/cg/cgroup.procs', 'utf8').trim().split('\n')) writeFileSync('/cg/rest/cgroup.procs', p); mkdirSync('/cg/docker'); mkdirSync('/cg/workloads'); for (const g of ['/cg', '/cg/docker']) writeFileSync(`${g}/cgroup.subtree_control`, '+cpu'); for (const id of Object.keys(h.containers)) mkdirSync(`/cg/docker/${id}`);
+  for (const [real, n] of [['polyseat', 'polyseat-unraid-canary'], ['docker', 'docker'], ['workloads', 'polyseat-unraid-workloads']]) { const g = h.at(`sys/fs/cgroup/${n}`); rmSync(g, { recursive: true, force: true }); mkdirSync(g, { recursive: true }); run('mount', '--rbind', `/cg/${real}`, g); }
   h.lock = on => { h.holder?.kill('SIGKILL'); h.holder = on ? spawn('flock', ['--no-fork', h.at('var/run/polyseat-unraid/lock'), 'sleep', '600']) : null; };
   const f = 'mnt/cache/polyseat/incus/incus/storage-pools/default/containers/seat1/rootfs/home/player/.config/sunshine/apps.json', a = JSON.parse(readFileSync(h.at(f)));
   a.env = { MANGOHUD: '1', PATH: '$(PATH):$(HOME)/.local/bin', SHIM: '/usr/$LIB/x.so' };
@@ -39,7 +41,17 @@ say('memory, with remote and picture', memory());
 
 await start('Zweites'); await till('a second window has the focus', () => seat().windows.length === 2 && seat().windows.find(x => x.f)?.a === 'zwei'); const [one, two] = ['foot', 'zwei'].map(a => seat().windows.find(x => x.a === a).id);
 await h.do('focus', { seat: 'seat1', id: one }); await till('the first one comes to the front', () => seat().windows.find(x => x.f)?.id === one); await h.do('close_window', { seat: 'seat1', id: two }); await till('the second one is closed', () => seat().windows.length === 1);
-await start('Spiel'); await till('a game is seen', () => !!seat().game); say('as', seat().game); const t1 = Date.now(), k = await h.do('kill_game', { seat: 'seat1' }); say('ending a stubborn game', `${JSON.stringify(k)} after ${Date.now() - t1} ms`); await till('it is gone', () => seat().game === null);
+await start('Spiel'); await till('a game is seen', () => !!seat().game); say('as', seat().game);
+
+// A container and the workloads want more than there is, and somebody watches: only then Sunshine has this port.
+const work = [['docker/aa11', 3], ['workloads', 1]].map(([g, n]) => spawn('sh', ['-c', `echo $$ > /cg/${g}/cgroup.procs; for i in $(seq ${n}); do while :; do :; done & done; wait`], { detached: true }));
+const cores = async g => { const now = () => +/usage_usec (\d+)/.exec(readFileSync(`/cg/${g}/cpu.stat`, 'utf8'))[1], t = performance.now(), a = now(); await wait(1500); return (now() - a) / (performance.now() - t) / 1000; }, set = (g, f) => readFileSync(`/cg/${g}/cpu.${f}`, 'utf8').trim(), held = () => [set('polyseat', 'weight'), set('docker/aa11', 'max'), set('workloads', 'max')], usual = ['100', 'max 100000', 'max 100000'], less = ['2000', '10000 10000', '40000 10000'], is = (what, a, b) => till(what, () => JSON.stringify(a()) === JSON.stringify(b) || a(), 12000);
+for (const who of ['»medien«', 'der Dev-Container']) await h.do('quiet', { who, on: true }); const free = await cores('docker/aa11'); await is('nobody has to wait yet', held, usual);
+const sun = spawn('nsenter', ['-t', String(sway()), '-n', process.execPath, '-e', 'require("dgram").createSocket("udp4").bind(47998)']); await is('while somebody plays the kernel knows who comes first', held, less);
+const slow = await cores('docker/aa11'); say('a container with three loops, in cores', `${free.toFixed(2)}, then ${slow.toFixed(2)}`); if (free < 1.3 || slow > 1.1 || slow < 0.6) { bad++; say('that is not one core', 'FAILED'); }
+process.kill(+run('pgrep', '-P', String(h.proc.pid)).trim().split('\n')[0], 'SIGKILL'); await wait(500); await is('nothing is lost with a service that is killed', held, less); sun.kill(); await is('and all of it is taken back by the next one', held, usual); const again = await h.watch(); Object.assign(w, { S: again.S }); w.stop = again.stop; await till('which knows the seat', () => seat()?.ready === true && !!seat().game); work.forEach(p => process.kill(-p.pid, 'SIGKILL'));
+
+const t1 = Date.now(), k = await h.do('kill_game', { seat: 'seat1' }); say('ending a stubborn game', `${JSON.stringify(k)} after ${Date.now() - t1} ms`); await till('it is gone', () => seat().game === null);
 await till('steam still runs', () => readdirSync('/proc').filter(p => /^\d+$/.test(p)).some(p => { try { return readFileSync(`/proc/${p}/comm`, 'utf8') === 'steam\n'; } catch { return false; } }));
 
 pad.close(); const old = sway(); run('pkill', '-x', 'sway'); await till('sway starts again and is found again', () => sway() !== old && seat().windows.length === 0 && seat().out?.w === 1280, 15000); await till('a picture of the new one', async () => (await h.get('/api/shot?seat=seat1&w=640')).status === 200);

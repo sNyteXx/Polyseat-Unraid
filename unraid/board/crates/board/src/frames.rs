@@ -22,6 +22,35 @@ const HIDDEN: f32 = 900.0;
 const BURST: f32 = 250.0;
 /// At most so many points has the line of a report.
 const POINTS: usize = 240;
+/// Fewer pictures a second than that are no fun, however evenly they come.
+pub const SLOWEST: u32 = 30;
+
+/// The limits that suit a device which gets so many pictures a second, the highest one first. With half or a third of them
+/// each is to be seen for equally long. With anything in between a game would run unevenly for that reason alone.
+pub fn limits(rate: u32) -> impl Iterator<Item = u32> {
+    let even = (2..=rate / SLOWEST).filter(move |n| rate.is_multiple_of(*n));
+    even.map(move |n| rate / n)
+}
+
+/// The limit that would let a game run evenly. None: it does so already, it mostly gets as far as it may, or it is too
+/// slow for all of them.
+///
+/// All but three of a hundred pictures were fast enough for it, or almost. The others get a little faster with a limit,
+/// because then the card has something in reserve.
+pub fn fit(rate: u32, cap: u32, s: &Stats) -> Option<u32> {
+    let (average, most) = (s.average(), s.low(0.03) * 1.05);
+    let uneven = s.low(0.01) < average * 0.75;
+    let short = average < f64::from(cap) * 0.9;
+    let held = |l: &u32| *l < cap && f64::from(*l) <= most;
+    limits(rate).find(held).filter(|_| uneven && short)
+}
+
+/// What a limit comes to on a device that gets so many pictures a second. None: there is nothing to hold back.
+pub fn held(rate: u32, wanted: u32) -> Option<u32> {
+    let next = limits(rate).find(|l| *l <= wanted);
+    next.or_else(|| limits(rate).last())
+        .filter(|_| wanted < rate)
+}
 
 #[derive(Default)]
 pub struct Stats {
@@ -79,11 +108,11 @@ impl Default for Drawing {
 }
 
 impl Stats {
-    /// One more picture. True: whoever plays has seen that it came late.
-    pub fn add(&mut self, ms: f32) -> bool {
+    /// One more picture. If whoever plays has seen that it came late: how long it took.
+    pub fn add(&mut self, ms: f32) -> Option<f32> {
         if ms > PAUSE {
             self.held = None;
-            return false;
+            return None;
         }
         if ms > HIDDEN {
             // One alone may be a game that hung. If the next one takes as long, nobody sees this window.
@@ -91,11 +120,12 @@ impl Stats {
             if !self.hidden {
                 self.held = Some(ms);
             }
-            return false;
+            return None;
         }
         self.hidden = false;
-        let late = self.held.take().is_some_and(|held| self.count(held));
-        self.count(ms) || late
+        let late = self.held.take().filter(|held| self.count(*held));
+        let now = self.count(ms).then_some(ms);
+        late.or(now)
     }
 
     fn count(&mut self, ms: f32) -> bool {
@@ -204,6 +234,57 @@ mod tests {
     }
 
     #[test]
+    fn limits_for_a_device() {
+        let all = |rate| limits(rate).collect::<Vec<u32>>();
+        assert_eq!(all(120), [60, 40, 30]);
+        assert_eq!(all(60), [30]);
+        assert_eq!(all(144), [72, 48, 36]);
+        assert_eq!((all(30), all(0), all(75)), (vec![], vec![], vec![]));
+    }
+
+    #[test]
+    fn the_limit_a_game_can_hold() {
+        // Mostly so many pictures a second, and one in twenty as if there were only so many of them.
+        let of = |mostly: f32, slow: f32| {
+            let mut s = Stats::default();
+            for i in 0..5000 {
+                s.add(1000.0 / if i % 20 == 0 { slow } else { mostly });
+            }
+            s
+        };
+        let fit = |rate, cap, mostly, slow| fit(rate, cap, &of(mostly, slow));
+        assert_eq!(fit(120, 120, 100.0, 61.0), Some(60));
+        // Almost is enough.
+        assert_eq!(fit(120, 120, 85.0, 58.0), Some(60));
+        assert_eq!(fit(120, 120, 85.0, 55.0), Some(40));
+        assert_eq!(fit(120, 120, 45.0, 30.0), Some(30));
+        assert_eq!(fit(120, 120, 40.0, 25.0), None);
+        // It is slower than it may be, but it runs evenly.
+        assert_eq!(fit(120, 120, 100.0, 80.0), None);
+        // It gets as far as it may, and sometimes something disturbs it.
+        assert_eq!(fit(120, 120, 118.0, 70.0), None);
+        // There is a limit already: it keeps to it, or it does not.
+        assert_eq!(fit(120, 60, 60.0, 58.0), None);
+        assert_eq!(fit(120, 60, 55.0, 39.0), Some(40));
+        assert_eq!(fit(60, 60, 50.0, 33.0), Some(30));
+        assert_eq!(fit(0, 0, 45.0, 30.0), None);
+        assert_eq!(super::fit(120, 120, &Stats::default()), None);
+    }
+
+    #[test]
+    fn a_limit_on_another_device() {
+        assert_eq!((held(120, 60), held(240, 60)), (Some(60), Some(60)));
+        // It gets no more than that anyway.
+        assert_eq!(
+            (held(60, 60), held(60, 120), held(0, 60)),
+            (None, None, None)
+        );
+        // Forty would not be even there, and thirty is not possible here.
+        assert_eq!((held(60, 40), held(144, 30)), (Some(30), Some(36)));
+        assert_eq!(held(75, 60), None);
+    }
+
+    #[test]
     fn a_steady_game() {
         let s = of([8.0; 1250]);
         assert_eq!((s.frames, s.hits(), s.worst()), (1250, 0, 8.0));
@@ -258,16 +339,16 @@ mod tests {
     fn a_window_that_nobody_sees() {
         let mut s = of([8.0; 100]);
         for _ in 0..50 {
-            assert!(!s.add(999.8));
+            assert_eq!(s.add(999.8), None);
         }
         s.add(8.0);
         assert_eq!((s.frames, s.hits()), (101, 0));
         // One such picture alone is a game that hung.
-        assert!(!s.add(950.0));
-        assert!(s.add(8.0));
+        assert_eq!(s.add(950.0), None);
+        assert_eq!(s.add(8.0), Some(950.0));
         assert_eq!((s.frames, s.hits(), s.worst()), (103, 1, 950.0));
         // And a pause is neither.
-        assert!(!s.add(30_000.0) && !s.add(8.0));
+        assert_eq!((s.add(30_000.0), s.add(8.0)), (None, None));
         assert_eq!((s.frames, s.hits()), (104, 1));
     }
 

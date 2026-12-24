@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { png } from './png.mjs';
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '../web');
 // The same list the service has, read from its source, so that a file it would not serve is missing here, too.
@@ -47,19 +48,24 @@ const pictures = (cap, n) => {
   while (left > 0) { const late = n % 4 === 1 && i === 31, ms = Math.round(late ? 380 + 160 * Math.abs(noise(7)) : 10000 / cap * (1 + 0.16 * noise(i) + 0.05 * Math.sin((n * cap + i) / 40))); if (late) x.push(t.length); t.push(ms); left -= ms; i++; }
   return { t, x };
 };
-const still = (why, more = {}) => ({ why, n: '', g: null, since: 0, fps: 0, avg: 0, low: 0, hits: 0, worst: 0, cap: 0, k: 0, t: [], x: [], by: null, test: null, ...more });
-const played = (s, cap = 120) => still('', { n: s.game.n, g: s.game.g, since: s.game.since + 40, fps: 97.4, avg: 96.8, low: 61.3, hits: 12, worst: 84, cap, k: 1, ...pictures(100, 1), by: ['»fotos«', 3.4] });
+const still = (why, more = {}) => ({ why, n: '', g: null, since: 0, fps: 0, avg: 0, low: 0, hits: 0, worst: 0, cap: 0, rate: 0, steps: [], fit: null, k: 0, t: [], x: [], by: null, test: null, ...more });
+const played = s => still('', { n: s.game.n, g: s.game.g, since: s.game.since + 40, fps: 97.4, avg: 96.8, low: 61.3, hits: 12, worst: 84, cap: 120, rate: 120, steps: steps(120), fit: 60, k: 1, ...pictures(100, 1), by: ['»fotos«', 3.4, true] });
+/* Half as many pictures as the device gets, a third, and so on. */
+const steps = rate => [2, 3, 4, 5, 6, 7, 8].filter(n => rate % n === 0 && rate / n >= 30).map(n => rate / n);
 /* Reports, the newest first: the same game three ways, and two evenings. */
 const play = (end, min, n, avg, low, hits, more = {}) => ({
-  id: end - Math.round(min * 60) - 3, end, seat: 'seat1', n, g: id('GTA VI'), p: 'gta6', dev: ['Tablet'], w: 2960, h: 1848, cap: 120, test: false, s: Math.round(min * 60), avg, low, low1: +(low * 0.7).toFixed(1), hits, worst: hits ? 40 + hits * 3 : 19,
+  id: end - Math.round(min * 60) - 3, end, seat: 'seat1', n, g: id('GTA VI'), p: 'gta6', dev: ['Tablet'], w: 2960, h: 1848, cap: 120, rate: 120, mixed: false, fit: null, test: false, s: Math.round(min * 60), avg, low, low1: +(low * 0.7).toFixed(1), hits, worst: hits ? 40 + hits * 3 : 19,
   temp: [63.8, 71], watt: [221.4, 249], load: [93.1, 99], vram: [12.4, 13.1], cores: [6.2, 9.8], why: null, ...more,
 });
 const PLAYS = () => [
   play(now() - 700, 1, 'GTA VI (Vulkan)', 104.2, 78.4, 1, { test: true }), play(now() - 1300, 1, 'GTA VI (DX11)', 88.7, 52.9, 9, { test: true, watt: [239.5, 250], why: { k: 'own', n: '', hits: 7, s: 12, cores: 17.4 } }), play(now() - 1900, 1, 'GTA VI', 96.1, 60.8, 3, { test: true, why: { k: '', n: '', hits: 0, s: 0, cores: 0 } }),
-  play(now() - 9400, 97, 'GTA VI', 94.6, 58.2, 31, { dev: ['Tablet', 'Shield'], why: { k: 'who', n: '»modell-server«', hits: 24, s: 340, cores: 6.2 } }), play(now() - 93000, 42, 'Astro Bot', 59.9, 57.1, 0, { g: id('Astro Bot'), p: 'astro', dev: ['Shield'], w: 3840, h: 2160, cap: 60, temp: null, watt: null, load: null, vram: null }),
+  play(now() - 9400, 97, 'GTA VI', 94.6, 58.2, 31, { dev: ['Tablet', 'Shield'], mixed: true, fit: 60, why: { k: 'who', n: '»modell-server«', hits: 24, s: 340, cores: 6.2 } }), play(now() - 93000, 42, 'Astro Bot', 59.9, 57.1, 0, { g: id('Astro Bot'), p: 'astro', dev: ['Shield'], w: 3840, h: 2160, cap: 60, rate: 60, temp: null, watt: null, load: null, vram: null }),
 ];
 /* The line of a report: how it went, and its slowest moments. */
 const curve = r => { const n = Math.min(200, Math.max(10, r.s)), at = i => r.avg * (1 + 0.07 * Math.sin(i / 9) + 0.03 * Math.sin(i * 1.7)); return { s: r.s / n, avg: Array.from({ length: n }, (_, i) => Math.round(Math.min(r.cap, at(i)))), low: Array.from({ length: n }, (_, i) => Math.round(i % 23 === 11 && r.hits ? 22 : Math.min(r.low * 1.1, at(i)) * (0.93 + 0.05 * Math.sin(i)))) }; };
+/* Of some hitches there is a picture. Each of them has a colour of its own. */
+const pose = (r, i) => png(128, 72, [255 - i * 30, 110 + i * 14, 60 + i * 24]).toString('base64');
+const hitches = (r, look) => Array.from({ length: r.hits > 2 ? Math.min(7, r.hits) : 0 }, (_, i) => ({ at: Math.round(r.s * (0.06 + 0.13 * i)), ms: 62 + i * 37 % 90, by: i % 3 && r.why?.n || null, jpeg: look(r, i) }));
 
 export function scene(name) {
   const play = { state: 'idle', gpu: '', since: null, until: null, sleep: null, extend: true, reason: '', last: { at: now() - 9000, clean: true, reason: 'stop-requested', t: 'Von Hand beendet.' } };
@@ -70,7 +76,7 @@ export function scene(name) {
     mem: { total: 78.3, free: 30.9, floor: [4, 2], warn: 7, parts: [{ k: 'work', n: 'Dev-Container', v: 10.2 }, { k: 'docker', n: 'Docker', v: 21.1 }, { k: 'arc', n: 'ZFS-Cache', v: 3.7 }, { k: 'rest', n: 'System', v: 12.4 }] },
     top: [['Dev-Container', 10.2], ['android-host', 5], ['modell-server', 4], ['ZFS-Cache', 3.7], ['paperless', 1.3], ['fotos', 1.1]].map(([n, v]) => ({ n, v })),
     pools: [{ n: 'Seats', used: 231, size: 280, temp: null }, { n: 'cache', used: 897, size: 1044, temp: 47 }, { n: 'download', used: 2959, size: 4722, temp: 45 }, { n: 'Array', used: 44500, size: 46561, temp: 26 }],
-    hist: { at: now() - 20, gt: [], gl: [], ct: [], cl: [], rf: [] }, play, seats: [seat(1), seat(2)], pair: [], job: null, alerts: [],
+    hist: { at: now() - 20, gt: [], gl: [], ct: [], cl: [], rf: [] }, play, seats: [seat(1), seat(2)], pair: [], job: null, alerts: [], calm: { first: false, held: [] },
     games: Object.fromEntries(Object.entries(GAMES).map(([k, list]) => [k, { games: list.map(n => ({ id: id(n), n, art: n.startsWith('<') ? '' : 'v1' })), clients: k === 'seat1' ? [{ n: 'SHIELDAndroidTV', id: 'c1', on: true }, { n: 'Surface', id: 'c2', on: true }, { n: 'TabS9-Ultra', id: 'c3', on: true }] : [{ n: 'SHIELDAndroidTV', id: 'c4', on: true }] }])),
     devices: [
       { id: 'shield', n: 'Shield', kind: 'tv', by: 'adb', ready: true, proven: true, clients: ['SHIELDAndroidTV'], seats: ['seat1', 'seat2'], mode: '3840x2160@120Hz', addr: '192.168.0.20:5555', service: '', helper: null },
@@ -78,18 +84,18 @@ export function scene(name) {
       { id: 'tablet', n: 'Tablet', kind: 'tablet', by: 'hand', ready: false, proven: false, clients: ['TabS9-Ultra'], seats: ['seat1'], mode: '2960x1848@240Hz', addr: '', service: '', helper: null },
     ],
     plays: PLAYS(), last: { dev: 'tablet', seat: 'seat1', app: id('GTA VI'), n: 'GTA VI', at: now() - 15300 },
-    set: { fps: true, notify: { pair: true, ram: true, end: true, ready: true, broken: true, report: true, ram_gb: 7 }, key: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', home: { url: '', set: false }, keys: [{ id: ME, name: 'Mein Handy', added: now() - 9e6, seen: now() - 30, helper: false, notify: false }, { id: 'c0ffee000002', name: 'Tablet', added: now() - 8e6, seen: now() - 3e5, helper: false, notify: true }, { id: 'c0ffee000003', name: 'Helfer am Surface', added: now() - 7e6, seen: now() - 40, helper: true, notify: false }] },
+    set: { fps: true, shots: true, first: true, quiet: [], limits: [], notify: { pair: true, ram: true, end: true, ready: true, broken: true, report: true, ram_gb: 7 }, key: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', home: { url: '', set: false }, keys: [{ id: ME, name: 'Mein Handy', added: now() - 9e6, seen: now() - 30, helper: false, notify: false }, { id: 'c0ffee000002', name: 'Tablet', added: now() - 8e6, seen: now() - 3e5, helper: false, notify: true }, { id: 'c0ffee000003', name: 'Helfer am Surface', added: now() - 7e6, seen: now() - 40, helper: true, notify: false }] },
   };
   for (let i = 0; i < 60; i++) { const play = i > 22 && i < 47; s.hist.gt.push(i === 13 ? null : Math.round(play ? 66 - 22 * Math.exp(-(i - 22) / 4) + Math.sin(i) : 44 + 4 * Math.sin(i / 5))); s.hist.gl.push(i === 13 ? null : Math.round(play ? 93 + 5 * Math.sin(i * 2) : i % 11 > 7 ? 60 : 4)); s.hist.ct.push(Math.round(play ? 71 + 3 * Math.sin(i * 1.7) : 50 + 3 * Math.sin(i))); s.hist.cl.push(Math.round(play ? 42 + 9 * Math.sin(i * 1.3) : 9 + 4 * Math.sin(i * 2))); s.hist.rf.push(+(play ? 14 - 5 * Math.sin((i - 22) / 9) : 31 + Math.sin(i / 7)).toFixed(1)); }
   const running = () => {
     Object.assign(play, { state: 'running', gpu: 'nvidia', since: now() - 6135, until: now() + 15400 }); s.seats = [live1(), seat(2, { state: 'stopped' })];
     Object.assign(s.gpu, { owner: 'polyseat', who: '', temp: 64, load: 93, watt: 221, vram: 12.6 }); Object.assign(s.cpu, { load: 38, temp: 71, watt: 118, t: [70, 44, 88, 52, 63, 30, 91, 47, 58, 72, 66, 31, 80, 49, 73, 28, 22, 17, 34, 12, 9, 14, 26, 31, 8, 11, 19, 24] });
-    s.mem = { ...s.mem, free: 16.4, parts: [{ k: 'seat1', n: 'Seat 1', v: 14.2 }, ...s.mem.parts] };
+    s.calm.first = true; s.mem = { ...s.mem, free: 16.4, parts: [{ k: 'seat1', n: 'Seat 1', v: 14.2 }, ...s.mem.parts] };
   };
   ({
     idle() {}, free() { Object.assign(s.gpu, { owner: 'frei', who: '', temp: 31, load: 0, watt: 12, vram: 0.4 }); },
     vm() { Object.assign(s.gpu, { owner: 'vm', who: 'GamingVM', ok: false }); }, running,
-    both() { running(); Object.assign(s.seats[0], { streams: [], off: now() + 1500 }); s.seats[1] = seat(2, { state: 'running', ready: true, mem: 9.8, streams: ['tablet'], app: { n: 'Once Human', id: id('Once Human'), dev: 'tablet', since: now() - 900, w: 2960, h: 1848, fps: 120, hdr: false }, game: { n: 'Once Human', g: id('Once Human'), since: now() - 880 }, windows: [{ id: 5, t: 'Once Human', a: 'steam_app_2139460', f: true, v: true, g: id('Once Human') }] }); play.sleep = now() + 1700; },
+    both() { running(); Object.assign(s.seats[0], { streams: [], off: now() + 1500 }); s.seats[1] = seat(2, { state: 'running', ready: true, mem: 9.8, streams: ['tablet'], app: { n: 'Once Human', id: id('Once Human'), dev: 'tablet', since: now() - 900, w: 2960, h: 1848, fps: 120, hdr: false }, game: { n: 'Once Human', g: id('Once Human'), since: now() - 880 }, windows: [{ id: 5, t: 'Once Human', a: 'steam_app_2139460', f: true, v: true, g: id('Once Human') }] }); play.sleep = now() + 1700; s.calm.held = ['»medien«']; Object.assign(s.set, { quiet: [{ n: '»medien«', cores: 1 }, { n: 'der Dev-Container', cores: 4 }], limits: [{ n: 'GTA VI', fps: 60 }] }); },
     job() { s.job = JOB(1); play.state = 'starting'; s.gpu.moving = true; }, hand() { running(); s.seats[0].streams = []; s.job = JOB(6, { title: 'GTA VI am Tablet', dev: 'tablet', hint: 'Öffne Moonlight am Tablet und wähle Seat 1, „GTA VI“' }); },
     failed() { s.job = JOB(5, { error: 'Shield: Das Gerät antwortet nicht. Ist es eingeschaltet?' }); s.job.steps[5].s = 'fail'; }, pair() { running(); s.pair = [{ seat: 'seat1', id: 'p1', name: 'Ein neues Gerät', since: now() - 20 }]; },
     alerts() { running(); play.until = now() + 800; play.sleep = now() + 250; s.alerts = [{ k: 'sleep', lv: 2, t: 'Polyseat geht in 4 Minuten schlafen', b: '' }, { k: 'ram', lv: 3, t: 'Nur noch 4,8 GB RAM frei', b: 'Unter 4 GB beendet Polyseat die Session. Am meisten belegen: Seat 1 31,0 GB, Dev-Container 10,2 GB.' }]; s.mem.free = 4.8; },
@@ -123,9 +129,10 @@ function socket(req, sock, onText) {
 
 const tile = (n, w, h_) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h_}" width="${w}" height="${h_}"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="hsl(${id(n) % 360} 55% 42%)"/><stop offset="1" stop-color="hsl(${(id(n) + 60) % 360} 60% 14%)"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><circle cx="${w / 2}" cy="${h_ * 0.3}" r="${w * 0.24}" fill="hsl(${(id(n) + 180) % 360} 70% 70% / .8)"/><text x="50%" y="66%" fill="#fff" font-family="sans-serif" font-weight="700" font-size="${w / 11}" text-anchor="middle">${n.replace(/[<&>]/g, '').slice(0, 18)}</text></svg>`;
 
-/* opt.art(seat, name) may bring other covers, false for one with nothing on it. Returns {port, url, state, calls, keys, joined, set(patch), close()}.
+/* opt.art(seat, name) may bring other covers, false for one with nothing on it, and opt.pose(report, i) other pictures of
+   hitches. Returns {port, url, state, calls, keys, joined, set(patch), close()}.
    calls: what was asked for, keys: what the touchpad sent, joined: the names of the devices that used the code. */
-export function stage({ port = 0, name = 'idle', art = null, live = true } = {}) {
+export function stage({ port = 0, name = 'idle', art = null, pose: look = pose, live = true } = {}) {
   const st = { state: scene(name), calls: [], keys: [], joined: [], answers: {}, version: '0.1.0', good: [KEY] }, open = new Set();
   const say = patch => { for (const r of open) r.write(`data: ${JSON.stringify(patch)}\n\n`); };
   st.set = patch => { Object.assign(st.state, patch); say(patch); };
@@ -160,7 +167,7 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
       if (!g || g.art !== u.searchParams.get('v') || own === false || !own && PLAIN.includes(g.n)) return json(404, { error: 'Kein Bild' });
       r.writeHead(200, { 'Content-Type': own ? 'image/png' : 'image/svg+xml' }); return r.end(own || tile(g.n, 240, 360));
     }
-    if (u.pathname === '/api/play') { const p = st.state.plays.find(x => String(x.id) === u.searchParams.get('id')); return p ? json(200, { ...p, line: curve(p) }) : json(404, { error: 'Diese Auswertung gibt es nicht mehr' }); }
+    if (u.pathname === '/api/play') { const p = st.state.plays.find(x => String(x.id) === u.searchParams.get('id')); return p ? json(200, { ...p, line: curve(p), shots: hitches(p, look), steps: steps(p.rate), can: /^»|^der Dev/.test(p.why?.n || '') }) : json(404, { error: 'Diese Auswertung gibt es nicht mehr' }); }
     if (u.pathname === '/api/shot') {
       const s = st.state.seats.find(x => x.n === u.searchParams.get('seat')), w = s?.windows.find(x => x.f); st.shots = (st.shots || 0) + 1; if (s?.state !== 'running') return json(503, { error: 'Der Seat läuft nicht' });
       r.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }); return r.end(tile(w?.t || 'Desktop', 960, 540));
@@ -181,7 +188,11 @@ export function stage({ port = 0, name = 'idle', art = null, live = true } = {})
         if (d.do === 'sleep') { st.state.play.sleep = d.minutes ? now() + d.minutes * 60 : null; st.set({ play: st.state.play }); return json(200, { sleep: st.state.play.sleep }); }
         if (d.do === 'measure') { st.state.fps[d.seat].test = d.seconds ? { wait: 5, left: d.seconds } : null; st.set({ fps: st.state.fps }); }
         if (d.do === 'play_forget') st.set({ plays: st.state.plays.filter(p => p.id !== d.id) });
-        if (d.do === 'settings' && d.fps !== undefined) st.set({ set: { ...st.state.set, fps: d.fps } });
+        for (const k of ['fps', 'shots', 'first']) if (d.do === 'settings' && d[k] !== undefined) st.set({ set: { ...st.state.set, [k]: d[k] } });
+        /* What is on a list is put there anew or taken off. */
+        const list = (k, n, x) => st.set({ set: { ...st.state.set, [k]: [...st.state.set[k].filter(y => y.n !== n), ...x ? [{ n, ...x }] : []] } });
+        if (d.do === 'limit') list('limits', d.game, d.fps && { fps: d.fps });
+        if (d.do === 'quiet') { list('quiet', d.who, d.on && { cores: d.who === 'der Dev-Container' ? 4 : 1 }); if (st.state.calm.first) st.set({ calm: { ...st.state.calm, held: st.state.set.quiet.map(q => q.n) } }); }
         if (['go', 'resume'].includes(d.do) && d.grace) { const job = JOB(0, d.do === 'go' ? {} : { dev: d.device || st.state.last.dev }); st.set({ job: soon(job, d.grace) }); setTimeout(() => { if (st.state.job?.grace && !st.state.job.error) st.set({ job: soon(job, d.grace, true) }); }, d.grace * 1000).unref(); return json(200, { job: 7 }); }
         if (d.do === 'resume') { st.set({ job: JOB(0, { dev: d.device || st.state.last.dev }) }); return json(200, { job: 7 }); }
         if (['go', 'mode', 'play_start', 'play_stop', 'seat_restart', 'play_recover'].includes(d.do)) { st.set({ job: JOB(0, d.do === 'go' ? {} : { kind: 'start', title: 'Polyseat starten', dev: '' }) }); return json(200, { job: 7 }); }

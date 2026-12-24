@@ -12,12 +12,13 @@ use crate::app::{App, Note};
 use crate::config::{Device, Key, Notify, Open, Push, slug};
 use crate::devices::{self, Known, MOONLIGHT};
 use crate::door::Sign;
+use crate::frames::SLOWEST;
 use crate::http::Reply;
 use crate::jobs::{self, No};
 use crate::play::State;
 use crate::screens::{self, Go, Other};
 use crate::util::{self, lock};
-use crate::{last, watch, web};
+use crate::{calm, last, watch, web};
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
@@ -106,6 +107,16 @@ enum Do {
     PlayForget {
         id: i64,
     },
+    /// Somebody gets less of the processor while a game runs, or no longer.
+    Quiet {
+        who: String,
+        on: bool,
+    },
+    /// A game draws at most so many pictures a second. Zero: as many as the device gets.
+    Limit {
+        game: String,
+        fps: u32,
+    },
     Pair {
         seat: String,
         pin: String,
@@ -165,6 +176,10 @@ enum Do {
     Settings {
         notify: Option<Notify>,
         fps: Option<bool>,
+        /// Pictures of a game that stutters.
+        shots: Option<bool>,
+        /// Games come first when all cores have work.
+        first: Option<bool>,
         home_url: Option<String>,
         /// Written, never read back.
         home_token: Option<String>,
@@ -336,10 +351,47 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
             ok()
         }
         Do::PlayForget { id } => {
+            app.album.forget(id);
             if !app.plays.forget(id) {
                 return Err("Diese Auswertung gibt es nicht mehr".into());
             }
             app.plays.show(&app.hub);
+            ok()
+        }
+        Do::Quiet { who, on } => {
+            if on && !calm::can(&who) {
+                return Err("Das lässt sich nicht bremsen".into());
+            }
+            app.store.edit(|c| {
+                c.quiet.retain(|w| *w != who);
+                if on {
+                    if c.quiet.len() >= calm::MOST {
+                        return Err("Mehr lassen sich nicht bremsen".into());
+                    }
+                    c.quiet.push(who);
+                }
+                Ok(())
+            })?;
+            app.show_settings();
+            ok()
+        }
+        Do::Limit { game, fps } => {
+            if fps != 0 && !(SLOWEST..=500).contains(&fps) {
+                return Err("Zwischen 30 und 500 Bildern in der Sekunde".into());
+            }
+            app.store.edit(|c| {
+                if fps == 0 {
+                    c.limits.remove(&game);
+                    return Ok(());
+                }
+                let fine = !game.is_empty() && game.len() <= 300;
+                if !fine || c.limits.len() >= LIMITS && !c.limits.contains_key(&game) {
+                    return Err("Diese Grenze kann das Board sich nicht merken".into());
+                }
+                c.limits.insert(game, fps);
+                Ok(())
+            })?;
+            app.show_settings();
             ok()
         }
         Do::Pair { seat, pin, name } => pair(app, &seat, &pin, &name),
@@ -456,6 +508,8 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
         Do::Settings {
             notify,
             fps,
+            shots,
+            first,
             home_url,
             home_token,
         } => {
@@ -477,6 +531,12 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                 }
                 if let Some(on) = fps {
                     c.unmeasured = !on;
+                }
+                if let Some(on) = shots {
+                    c.unseen = !on;
+                }
+                if let Some(on) = first {
+                    c.equal = !on;
                 }
                 if let Some(u) = home_url {
                     // The token goes to that address in clear text. Whoever names a new one has to know the token, or
@@ -503,6 +563,8 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
 }
 
 const NO_KEY: &str = "Dieses Gerät ist nicht mehr verbunden";
+/// Nobody has more games with a limit of their own.
+const LIMITS: usize = 200;
 
 /// The device that asks. This server itself has nothing to show a notification on.
 fn own(who: &Who) -> Result<&str, No> {

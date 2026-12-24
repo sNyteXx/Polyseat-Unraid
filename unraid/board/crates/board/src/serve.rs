@@ -8,18 +8,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::access::{self, Who};
 use crate::app::App;
 use crate::conn::Conn;
 use crate::devices::{About, Told};
+use crate::film::Shot;
 use crate::http::{self, Bad, Reply, Request};
 use crate::hub::Wake;
+use crate::plays::Report;
 use crate::util::lock;
 use crate::ws::{self, Socket};
-use crate::{act, games, remote, util, web};
+use crate::{act, calm, frames, games, remote, util, web};
 
 /// The Unix socket has places of its own, so that a full house at the door never locks the server itself out.
 const MOST: usize = 16;
@@ -184,11 +186,30 @@ fn shot(app: &App, r: &Request) -> Reply {
     }
 }
 
-/// One report with the line that is not in the list.
+/// One report with what is not in the list.
+#[derive(Serialize)]
+struct Whole {
+    #[serde(flatten)]
+    report: Report,
+    shots: Vec<Shot>,
+    /// The limits that suit the device it was played on.
+    steps: Vec<u32>,
+    /// Whoever it says has worked meanwhile can be slowed down.
+    can: bool,
+}
+
 fn play(app: &App, r: &Request) -> Reply {
     let id = r.param("id").and_then(|i| i.parse().ok());
     match id.and_then(|i| app.plays.get(i)) {
-        Some(report) => Reply::json(200, &json!(report)),
+        Some(report) => {
+            let whole = Whole {
+                shots: app.album.get(report.id),
+                steps: frames::limits(report.rate).collect(),
+                can: report.why.as_ref().is_some_and(|w| calm::can(&w.n)),
+                report,
+            };
+            Reply::json(200, &whole)
+        }
         None => Reply::error(404, "Diese Auswertung gibt es nicht mehr"),
     }
 }

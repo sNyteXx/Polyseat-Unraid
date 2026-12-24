@@ -204,6 +204,15 @@ impl Cameras {
         }
     }
 
+    /// One picture for somebody who does not go on looking. Its big buffer goes at once, if nobody else needs it.
+    pub fn glimpse(&self, app: &App, name: &str, width: u32) -> Result<Vec<u8>, String> {
+        let jpeg = self.shot(app, name, width);
+        if !app.hub.watched() {
+            lock(&self.all).remove(name);
+        }
+        jpeg
+    }
+
     /// Lets go of cameras nobody looks through.
     pub fn rest(&self) {
         lock(&self.all).retain(|_, lens| match lens.try_lock() {

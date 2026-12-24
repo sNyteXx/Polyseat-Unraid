@@ -19,7 +19,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seatio::{
-    Button, Camera, Drawn, Ended, Kind, Output, Paths, Recorder, Remote, Seat, Window, key_code,
+    Button, Camera, Drawn, Ended, Kind, Output, Paths, Recorder, Remote, Seat, Timing, Window,
+    key_code,
 };
 
 const CGROUP: &str = "/cg/polyseat";
@@ -1108,11 +1109,12 @@ fn every_picture_of_a_program_is_timed() {
             (t.limit == n && !t.on).then_some(())
         });
     };
-    let record = |on: bool| {
-        seat.record(on).unwrap();
+    let record = |on: bool, limit: Option<u32>| {
+        seat.set_timing(on, limit).unwrap();
         until("the other settings", || {
-            seat.timing().unwrap().filter(|t| t.on == on)
-        });
+            let there = |t: &Timing| t.on == on && t.limit == limit.unwrap_or(t.rate);
+            seat.timing().unwrap().filter(there)
+        })
     };
     assert_eq!(seat.timing().unwrap(), None);
     fps(60);
@@ -1125,7 +1127,7 @@ fn every_picture_of_a_program_is_timed() {
     assert_eq!(recorder.look(&seat).unwrap(), []);
     let quiet = colours(&seat);
 
-    record(true);
+    record(true, None);
     let first = second(&seat, &mut recorder);
     assert_eq!(first.program, "vkcube");
     assert!((45..=75).contains(&first.times.len()), "{first:?}");
@@ -1138,12 +1140,22 @@ fn every_picture_of_a_program_is_timed() {
         sleep(ms(300));
         recorder.look(&seat).unwrap().is_empty().then_some(())
     });
-    record(true);
+    record(true, None);
     let next = second(&seat, &mut recorder);
     assert!(next.run > first.run, "{} after {}", next.run, first.run);
     assert!((median(&next) - 33.33).abs() < 2.0, "{next:?}");
 
-    record(false);
+    // Somebody has a limit of their own, then another one, and then none. The program goes on all the while.
+    for (limit, takes) in [(Some(15), 66.67), (Some(10), 100.0), (None, 33.33)] {
+        assert_eq!(record(true, limit).rate, 30);
+        // What was written before that.
+        sleep(ms(300));
+        recorder.look(&seat).unwrap();
+        let held = second(&seat, &mut recorder);
+        assert!((median(&held) - takes).abs() < 3.0, "{limit:?}: {held:?}");
+    }
+
+    record(false, None);
     until("silence", || {
         sleep(ms(300));
         recorder.look(&seat).unwrap().is_empty().then_some(())

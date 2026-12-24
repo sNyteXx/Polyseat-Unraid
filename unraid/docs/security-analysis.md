@@ -13,6 +13,7 @@ has none.
 | Certificate | the one Unraid has for this server (Settings, *Management Access*), or its self-signed one if there is no other |
 | Way out | only what is listed below |
 | On the flash | `board/board.json` and `board/adb/*.pem`, 0600, all with secrets |
+| On the pool | `board/hitches/*.json`, 0600: small pictures of games that stuttered, of the newest 20 plays that have any |
 | Memory | 512 MB of address space at most for the service, not for the programs it starts |
 
 **Who gets in.** Being in the network is no login. A device is connected once, with a code, and is known by a key of its
@@ -63,16 +64,22 @@ in lists that the board made itself.
 - See the picture of a seat, move its pointer, type, start an entry of the seat's own list, close a window, end the
   game. Whoever can type in a seat can do there what its user can, a command line included. The seat stays what it was:
   an unprivileged container on the LAN.
+- Slow down a container or the workloads daemon while somebody plays, and give a game a limit of its frame rate. The
+  board alone knows what is left to whom, a core for a container and four for the daemon, and only a name that Docker
+  could have given becomes a control group, through the id of the running container.
 - Open and leave Moonlight on the owner's devices, and enter the address of such a device, from the private ranges only.
 - Hand the GPU to the owner's virtual machine and take it back, with a script of the owner's own. Its path can only be
   written into `board.json` by hand, and it must belong to root and be writable for nobody else.
 - Connect further devices, and remove any.
 
-It cannot change the controller's settings, touch the runtime or the workloads daemon, update or remove the plugin.
+It cannot change the controller's settings, touch the runtime, do more to the workloads daemon than that, update or
+remove the plugin.
 
 **What it does in a seat without being asked.** It arranges windows, and it runs a script of its own there that turns
 Steam's list of programs added by hand into entries for the menu. Both go through the seat's own sway, as the player, who
 could do the same. The host reads no more for it than the times and lengths of three kinds of files, below the seat's root.
+When a game stutters, it takes a picture of the screen for the report, which shows whatever is on it at that moment. Those
+go to devices with a key only, and the owner can turn them off.
 
 **What goes out.**
 

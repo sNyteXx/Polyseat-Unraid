@@ -8,10 +8,12 @@ use serde::Serialize;
 
 use crate::access::{self, Access, KeyView};
 use crate::alerts::Alerts;
+use crate::calm::{self, Calm};
 use crate::config::{Device, Key, Open, Store, guess, slug};
 use crate::daemon::Daemon;
 use crate::devices::Devices;
 use crate::door::Sign;
+use crate::film::Album;
 use crate::gpu::{Docker, Gpu, GpuView};
 use crate::host::Paths;
 use crate::hub::Hub;
@@ -39,6 +41,8 @@ pub struct App {
     pub alerts: Alerts,
     pub cameras: Cameras,
     pub plays: Plays,
+    pub album: Album,
+    pub calm: Calm,
     pub pairs: Mutex<Vec<Pairing>>,
     /// The last look at the card.
     pub card: Mutex<GpuView>,
@@ -100,12 +104,30 @@ struct HelperView {
 #[derive(Serialize)]
 struct Settings<'a> {
     notify: &'a crate::config::Notify,
-    /// The frame rates of games are measured.
+    /// The frame rates of games are measured, and there are pictures of those that stutter.
     fps: bool,
+    shots: bool,
+    /// Games come first when all cores have work.
+    first: bool,
+    /// Who gets less of the processor while somebody plays, and which games have a limit.
+    quiet: Vec<Quiet<'a>>,
+    limits: Vec<Limit<'a>>,
     /// What a browser needs to subscribe.
     key: String,
     keys: &'a [KeyView],
     home: HomeView<'a>,
+}
+
+#[derive(Serialize)]
+struct Quiet<'a> {
+    n: &'a str,
+    cores: u64,
+}
+
+#[derive(Serialize)]
+struct Limit<'a> {
+    n: &'a str,
+    fps: u32,
 }
 
 #[derive(Serialize)]
@@ -134,6 +156,8 @@ impl App {
             alerts: Alerts::load(&paths),
             cameras: Cameras::default(),
             plays: Plays::load(paths.state.join("plays")),
+            album: Album::new(&paths),
+            calm: Calm::load(&paths),
             pairs: Mutex::default(),
             card: Mutex::default(),
             movers: Arc::default(),
@@ -275,11 +299,20 @@ impl App {
                 url: &c.home.url,
                 set: !c.home.token.is_empty(),
             };
+            let quiet = c.quiet.iter().map(|n| Quiet {
+                n,
+                cores: calm::cores(n),
+            });
+            let limits = c.limits.iter().map(|(n, fps)| Limit { n, fps: *fps });
             self.hub.put(
                 "set",
                 &Settings {
                     notify: &c.notify,
                     fps: !c.unmeasured,
+                    shots: !c.unseen,
+                    first: !c.equal,
+                    quiet: quiet.collect(),
+                    limits: limits.collect(),
                     key,
                     keys: &keys,
                     home,

@@ -259,6 +259,12 @@ impl Docker {
             .collect()
     }
 
+    /// The ids of the running containers by name.
+    pub fn ids(&self, paths: &Paths) -> HashMap<String, String> {
+        let id = |dir: &Path| dir.file_name()?.to_str().map(str::to_owned);
+        self.each(paths, id).into_iter().collect()
+    }
+
     /// What every running container holds, by name, in bytes.
     pub fn memory(&self, paths: &Paths) -> Vec<(String, u64)> {
         self.each(paths, group_memory)
@@ -269,11 +275,11 @@ impl Docker {
         self.each(paths, host::used)
     }
 
-    fn each(&self, paths: &Paths, ask: impl Fn(&Path) -> Option<u64>) -> Vec<(String, u64)> {
+    fn each<T>(&self, paths: &Paths, ask: impl Fn(&Path) -> Option<T>) -> Vec<(String, T)> {
         let Ok(dir) = fs::read_dir(paths.at("/sys/fs/cgroup/docker")) else {
             return Vec::new();
         };
-        let held: Vec<(String, u64)> = dir
+        let held: Vec<(String, T)> = dir
             .flatten()
             .filter_map(|e| Some((e.file_name().into_string().ok()?, ask(&e.path())?)))
             .collect();

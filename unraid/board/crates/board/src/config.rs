@@ -1,6 +1,7 @@
 //! The board's own settings, one JSON file on the flash drive. It holds secrets (the push key, a Home Assistant token), so
 //! nothing of it goes to a client except through the views made for that.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -27,6 +28,14 @@ pub struct Config {
     pub vm_script: String,
     /// The seats are not to tell how long the pictures of a game take.
     pub unmeasured: bool,
+    /// Nor is there to be a picture of a game that stutters.
+    pub unseen: bool,
+    /// Games do not come first when all cores have work.
+    pub equal: bool,
+    /// Whoever has to make do with less while somebody plays, by the names crowd.rs has for them.
+    pub quiet: Vec<String>,
+    /// So many pictures a second a game may draw at the most, by its name.
+    pub limits: BTreeMap<String, u32>,
     pub last: Option<Last>,
 }
 

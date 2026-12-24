@@ -10,6 +10,7 @@ use crate::alerts::{self, FLOOR, german};
 use crate::app::{App, Note, Pairing};
 use crate::host::{self, Cpu, CpuView, GB, History, MINUTE, MemView};
 use crate::play::{State, flocked};
+use crate::seats::SeatView;
 use crate::util::{self, lock, tenth};
 use crate::{games, jobs, last, plays, screens};
 
@@ -200,6 +201,7 @@ pub fn seats(app: &App) {
         None
     };
     let devices = app.store.get(|c| c.devices.clone());
+    let before = playing(app);
     let wishes = app.seats.refresh(&app.daemon, api.as_ref(), &devices);
     app.seats.tend();
     screens::tend(app);
@@ -222,6 +224,20 @@ pub fn seats(app: &App) {
     app.hub.put("games", &app.seats.offers());
     last::tend(app);
     app.show_devices();
+    if playing(app) != before {
+        // Some things are only done while somebody plays, and those begin and end with it.
+        app.hub.nudge();
+    }
+}
+
+/// Of each seat whether somebody watches, and since when its game runs.
+fn playing(app: &App) -> Vec<(bool, i64)> {
+    let views = app.seats.views();
+    let one = |v: &SeatView| {
+        let since = v.game.as_ref().map_or(0, |g| g.since);
+        (!v.streams.is_empty(), since)
+    };
+    views.iter().map(one).collect()
 }
 
 fn pairs(app: &Arc<App>) {

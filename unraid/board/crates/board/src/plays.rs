@@ -14,8 +14,10 @@ use seatio::{Drawn, Recorder};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Note};
+use crate::calm;
 use crate::crowd::{self, Crowd, Look, Others, Watch, Why};
-use crate::frames::{Line, Stats};
+use crate::film::{self, Film, Shot};
+use crate::frames::{self, Line, Stats};
 use crate::hub::Hub;
 use crate::play::State;
 use crate::seats::{GameView, SeatView};
@@ -31,6 +33,8 @@ const LONG: u32 = 300;
 const FRONT: f64 = 10.0;
 /// More programs than that never draw in one game.
 const PROGRAMS: usize = 6;
+/// After so many seconds a game has shown how fast it can be.
+const ENOUGH: f64 = 45.0;
 /// Between the tap on the phone and the start of a measurement: time to take the controller.
 const HANDS: Duration = Duration::from_secs(5);
 
@@ -49,8 +53,13 @@ pub struct Report {
     pub dev: Vec<String>,
     pub w: u32,
     pub h: u32,
-    /// The most pictures a second it was allowed to draw.
+    /// The most pictures a second it was allowed to draw, and how many the device gets.
     pub cap: u32,
+    pub rate: u32,
+    /// That was so for most of the time, and for some of it something else.
+    pub mixed: bool,
+    /// A limit that would let it run evenly, which it did not. None: it did, or nobody could tell.
+    pub fit: Option<u32>,
     /// Only this part of the game was measured, because somebody wanted that.
     pub test: bool,
     /// The seconds for which there were pictures.
@@ -201,6 +210,39 @@ impl Mean {
     }
 }
 
+/// How something was to be seen: the size, the limit of the frame rate, and what it would be if it were only for Polyseat.
+#[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Screen {
+    w: u32,
+    h: u32,
+    cap: u32,
+    rate: u32,
+}
+
+/// A program, and what it has drawn.
+#[derive(Default)]
+struct Program {
+    name: String,
+    all: Stats,
+    /// The same by where it was to be seen. Another device in the middle of a game changes that, and so does a limit.
+    by: BTreeMap<Screen, Stats>,
+    film: Film,
+}
+
+impl Program {
+    /// Where it was to be seen for most of the time.
+    fn screen(&self) -> Option<(&Screen, &Stats)> {
+        let longer = |a: &(_, &Stats), b: &(_, &Stats)| a.1.seconds().total_cmp(&b.1.seconds());
+        self.by.iter().max_by(longer)
+    }
+}
+
+/// The limit that would suit a program there, once there is enough to tell.
+fn fit((on, s): (&Screen, &Stats)) -> Option<u32> {
+    let enough = s.seconds() >= ENOUGH;
+    enough.then(|| frames::fit(on.rate, on.cap, s))?
+}
+
 /// A play as it goes on, or the part of it that is measured.
 #[derive(Default)]
 struct Take {
@@ -211,10 +253,8 @@ struct Take {
     since: i64,
     start: i64,
     end: i64,
-    programs: Vec<(String, Stats)>,
+    programs: Vec<Program>,
     dev: Vec<String>,
-    /// Width, height and limit of the frame rate, and how often it was that. Another device in the middle of it changes them.
-    screen: BTreeMap<(u32, u32, u32), u32>,
     temp: Mean,
     watt: Mean,
     load: Mean,
@@ -228,8 +268,8 @@ struct Front {
     /// Its place in the list of programs.
     i: usize,
     times: Vec<f32>,
-    /// Which of these were hitches.
-    hits: Vec<usize>,
+    /// Which of these were hitches, and how long they took.
+    hits: Vec<(usize, f32)>,
 }
 
 impl Front {
@@ -250,22 +290,26 @@ fn rate(times: &[f32]) -> f64 {
 impl Take {
     /// Counts what was drawn. The one in front is the program that began last of all that draw at a decent rate: a
     /// launcher comes before its game and may go on behind it.
-    fn add(&mut self, drawn: Vec<Drawn>) -> Option<Front> {
+    fn add(&mut self, drawn: Vec<Drawn>, on: Screen) -> Option<Front> {
         let mut front: Option<Front> = None;
         for d in drawn {
-            let i = match self.programs.iter().position(|p| p.0 == d.program) {
+            let i = match self.programs.iter().position(|p| p.name == d.program) {
                 Some(i) => i,
                 None if self.programs.len() < PROGRAMS => {
-                    self.programs.push((d.program, Stats::default()));
+                    self.programs.push(Program {
+                        name: d.program,
+                        ..Program::default()
+                    });
                     self.programs.len() - 1
                 }
                 None => continue,
             };
+            let p = &mut self.programs[i];
+            let there = p.by.entry(on).or_default();
             let mut hits = Vec::new();
             for (n, ms) in d.times.iter().enumerate() {
-                if self.programs[i].1.add(*ms) {
-                    hits.push(n);
-                }
+                there.add(*ms);
+                hits.extend(p.all.add(*ms).map(|ms| (n, ms)));
             }
             if rate(&d.times) >= FRONT && front.as_ref().is_none_or(|f| f.i <= i) {
                 let times = d.times;
@@ -276,35 +320,38 @@ impl Take {
     }
 
     /// The program all of this is about: the one that has drawn the longest. If two have, the one that began last.
-    fn main(&self) -> Option<&(String, Stats)> {
+    fn main(&self) -> Option<&Program> {
         let all = || {
-            let decent = |p: &&(String, Stats)| p.1.average() >= FRONT;
+            let decent = |p: &&Program| p.all.average() >= FRONT;
             self.programs.iter().filter(decent)
         };
-        let most = all().map(|p| p.1.seconds()).fold(0.0, f64::max);
-        all().rfind(|p| p.1.seconds() >= most * 0.8)
+        let most = all().map(|p| p.all.seconds()).fold(0.0, f64::max);
+        all().rfind(|p| p.all.seconds() >= most * 0.8)
     }
 
     fn seconds(&self) -> f64 {
-        self.main().map_or(0.0, |p| p.1.seconds())
+        self.main().map_or(0.0, |p| p.all.seconds())
     }
 
-    /// None: too little was drawn to say anything.
-    fn report(&self, least: f64, test: bool) -> Option<Report> {
-        let (program, s) = self.main().filter(|p| p.1.seconds() >= least)?;
-        let most = self.screen.iter().max_by_key(|x| x.1);
-        let (w, h, cap) = most.map_or((0, 0, 0), |x| *x.0);
-        Some(Report {
+    /// The report, and the pictures that belong to it. None: too little was drawn to say anything.
+    fn report(&self, least: f64, test: bool) -> Option<(Report, &Film)> {
+        let program = self.main().filter(|p| p.all.seconds() >= least)?;
+        let (s, most) = (&program.all, program.screen()?);
+        let Screen { w, h, cap, rate } = *most.0;
+        let report = Report {
             id: self.start,
             end: self.end,
             seat: self.seat.clone(),
             n: self.name.clone(),
             g: self.entry,
-            p: program.clone(),
+            p: program.name.clone(),
             dev: self.dev.clone(),
             w,
             h,
             cap,
+            rate,
+            mixed: most.1.seconds() < s.seconds() * 0.95,
+            fit: fit(most),
             test,
             s: s.seconds().round() as u32,
             avg: tenth(s.average()),
@@ -323,7 +370,8 @@ impl Take {
                 ..w
             }),
             line: s.line(),
-        })
+        };
+        Some((report, &program.film))
     }
 }
 
@@ -343,14 +391,19 @@ struct Live {
     low: f64,
     hits: u32,
     worst: u32,
+    /// The limit just now, the one it would be without the owner's, which others there are, and which one would suit it.
     cap: u32,
+    rate: u32,
+    steps: Vec<u32>,
+    fit: Option<u32>,
     /// Another number with every look that found something. Two looks can find the same.
     k: u64,
     /// The pictures since the last look, in tenths of a millisecond, and the places of the hitches among them.
     t: Vec<u32>,
     x: Vec<usize>,
-    /// Who else works most at the moment, and with how many cores. None: nobody does to speak of.
-    by: Option<(String, f64)>,
+    /// Who else works most lately, with how many cores, and whether that one can be slowed down. None: nobody does to
+    /// speak of.
+    by: Option<(String, f64, bool)>,
     test: Option<TestView>,
 }
 
@@ -382,15 +435,25 @@ struct Follow {
     /// Somebody else has written what MangoHud is to do.
     own: bool,
     cap: u32,
+    rate: u32,
     k: u64,
     /// What the log was told last.
     trouble: String,
 }
 
-/// What the programs of the seat were told to do and do not do yet: how often, and when last.
+/// What the programs of a seat are to do.
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Goal {
+    /// Write down how long their pictures take.
+    on: bool,
+    /// Draw no more of them in a second than that. None: as Polyseat has it.
+    limit: Option<u32>,
+}
+
+/// What they were told and do not do yet: how often, and when last.
 #[derive(Default)]
 struct Told {
-    on: bool,
+    goal: Goal,
     times: u32,
     last: Option<Instant>,
 }
@@ -422,6 +485,12 @@ pub fn watch(app: &Arc<App>) {
             }
             there
         });
+        let playing = |v: &SeatView| {
+            let play = || all.get(&v.n).is_some_and(|f| f.play.is_some());
+            !v.streams.is_empty() && (v.game.is_some() || play())
+        };
+        app.calm.tend(app, views.iter().any(playing));
+        app.calm.show(&app.hub);
         // Sixty files to read, so only while there is something to compare them with.
         let others = if all.values().any(|f| f.play.is_some()) {
             crowd.look(app)
@@ -439,6 +508,7 @@ pub fn watch(app: &Arc<App>) {
             || all.values().any(|f| f.play.is_some() || f.test.is_some());
         let long = Duration::from_secs(if busy { 3 } else { 10 });
         if !app.hub.rest(Duration::from_secs(1), long) {
+            app.calm.end(&app.paths);
             all.values_mut().for_each(|f| f.end(app));
             app.plays.over.store(true, Ordering::SeqCst);
             return;
@@ -459,7 +529,10 @@ impl Follow {
             return nothing(if on { "idle" } else { "off" });
         };
         let playing = !v.streams.is_empty();
-        let drawn = match self.switch(&seat, playing, on) {
+        let game = v.game.as_ref().map(|g| g.n.as_str());
+        let name = game.or(self.play.as_ref().map(|p| p.take.name.as_str()));
+        let limit = name.and_then(|n| app.store.get(|c| c.limits.get(n).copied()));
+        let drawn = match self.switch(&seat, playing, on, limit) {
             Ok(()) => self.recorder.look(&seat),
             Err(e) => Err(e),
         };
@@ -476,14 +549,16 @@ impl Follow {
         let front = self.count(app, v, drawn, others);
         let mut live = match (&self.play, on, playing) {
             (_, false, _) => nothing("off"),
-            (Some(p), _, true) => self.live(app, p, front),
+            (Some(p), _, true) => self.live(app, v, p, front),
             (_, _, false) => nothing("idle"),
             _ if self.own => nothing("own"),
             _ => nothing("wait"),
         };
-        live.cap = self.cap;
+        (live.cap, live.rate) = (self.cap, self.rate);
         if live.why.is_empty() {
-            live.by = crowd::busiest(others, &v.label).map(|(n, c)| (n.clone(), tenth(*c)));
+            live.steps = frames::limits(self.rate).collect();
+            let by = crowd::busiest(&others.lately, &v.label);
+            live.by = by.map(|(n, c)| (n.clone(), tenth(*c), calm::can(n)));
         }
         live.test = self.test.as_ref().map(|t| TestView {
             wait: t.from.saturating_duration_since(Instant::now()).as_secs(),
@@ -492,20 +567,39 @@ impl Follow {
         live
     }
 
-    /// Sees to it that the programs write, for as long as somebody watches. Whenever a device connects, polyseat-fps
-    /// undoes it.
-    fn switch(&mut self, seat: &seatio::Seat, playing: bool, on: bool) -> std::io::Result<()> {
+    /// Sees to it that the programs write, and that the game keeps to the limit its owner has given it, for as long as
+    /// somebody watches. Whenever a device connects, polyseat-fps undoes both.
+    fn switch(
+        &mut self,
+        seat: &seatio::Seat,
+        playing: bool,
+        on: bool,
+        limit: Option<u32>,
+    ) -> std::io::Result<()> {
         let now = seat.timing()?;
         self.own = now.is_none();
-        self.cap = now.map_or(0, |n| n.limit);
+        (self.cap, self.rate) = now.map_or((0, 0), |n| (n.limit, n.rate));
         let Some(now) = now else { return Ok(()) };
-        if now.on == on || on && !playing || self.told.on != on {
+        let is = Goal {
+            on: now.on,
+            limit: (now.limit != now.rate).then_some(now.limit),
+        };
+        let goal = if playing {
+            let limit = limit.and_then(|l| frames::held(now.rate, l));
+            Goal { on, limit }
+        } else {
+            Goal {
+                on: on && is.on,
+                ..is
+            }
+        };
+        if is == goal || self.told.goal != goal {
             self.told = Told {
-                on,
+                goal,
                 ..Told::default()
             };
         }
-        if now.on == on || on && !playing {
+        if is == goal {
             return Ok(());
         }
         // Three times are enough: whatever keeps it from happening will do so again.
@@ -514,9 +608,9 @@ impl Follow {
         if told.times < 3 && told.last.is_none_or(|t| t.elapsed() >= again) {
             told.times += 1;
             told.last = Some(Instant::now());
-            seat.record(on)?;
+            seat.set_timing(goal.on, goal.limit)?;
         }
-        self.own = self.told.times >= 3;
+        self.own = is.on != goal.on && self.told.times >= 3;
         Ok(())
     }
 
@@ -552,13 +646,13 @@ impl Follow {
                 idle: None,
             });
         }
-        let cap = self.cap;
+        let screen = self.screen(v);
         let front = self.play.as_mut().and_then(|p| {
-            let front = p.take.add(drawn);
+            let front = p.take.add(drawn, screen);
             if let Some(f) = &front {
                 p.idle = None;
-                let program = p.take.programs[f.i].0.clone();
-                p.take.about(app, v, &program, cap);
+                let program = p.take.programs[f.i].name.clone();
+                p.take.about(app, v, &program);
                 p.take.compare(app, v, f, others);
             } else {
                 p.idle.get_or_insert_with(Instant::now);
@@ -566,6 +660,7 @@ impl Follow {
             front
         });
         self.test(app, v, front.as_ref(), others);
+        self.snap(app, v, others);
         let limit = match since {
             _ if after => OVER,
             0 => GONE,
@@ -578,7 +673,44 @@ impl Follow {
         front
     }
 
-    fn live(&self, app: &App, p: &Play, front: Option<Front>) -> Live {
+    fn screen(&self, v: &SeatView) -> Screen {
+        let (w, h) = v.out.as_ref().map_or((0, 0), |o| (o.w, o.h));
+        let (cap, rate) = (self.cap, self.rate);
+        Screen { w, h, cap, rate }
+    }
+
+    /// Takes a picture of a game that has just stuttered.
+    fn snap(&mut self, app: &App, v: &SeatView, others: &Others) {
+        let takes = self.play.iter_mut().map(|p| &mut p.take);
+        let mut films: Vec<&mut Film> = takes
+            .chain(self.test.iter_mut().map(|t| &mut t.take))
+            .flat_map(|t| t.programs.iter_mut().map(|p| &mut p.film))
+            .filter(|f| f.due.is_some())
+            .collect();
+        if films.is_empty() {
+            return;
+        }
+        let jpeg = if app.store.get(|c| c.unseen) {
+            None
+        } else {
+            // Without one the next hitch gets its chance. Whatever is wrong with the seat, others say it.
+            let jpeg = app.cameras.glimpse(app, &v.n, film::WIDTH);
+            jpeg.ok().map(|j| util::b64(&j))
+        };
+        for f in &mut films {
+            let (Some((at, ms)), Some(jpeg)) = (f.due.take(), &jpeg) else {
+                continue;
+            };
+            f.add(Shot {
+                at,
+                ms,
+                by: crowd::busiest(&others.cores, &v.label).map(|b| b.0.clone()),
+                jpeg: jpeg.clone(),
+            });
+        }
+    }
+
+    fn live(&self, app: &App, v: &SeatView, p: &Play, front: Option<Front>) -> Live {
         let mut live = Live {
             n: p.take.name.clone(),
             g: p.take.entry,
@@ -586,11 +718,12 @@ impl Follow {
             k: self.k,
             ..Live::default()
         };
-        if let Some((_, s)) = p.take.main() {
+        if let Some(Program { all: s, by, .. }) = p.take.main() {
             live.avg = tenth(s.average());
             live.low = tenth(s.low(0.01));
             live.hits = s.hits();
             live.worst = s.worst().round() as u32;
+            live.fit = by.get_key_value(&self.screen(v)).and_then(fit);
         }
         if let Some(f) = front {
             live.fps = tenth(f.fps());
@@ -598,7 +731,8 @@ impl Follow {
                 let skip = f.times.len().saturating_sub(SENT);
                 let tenths = |ms: &f32| (ms * 10.0).round() as u32;
                 live.t = f.times[skip..].iter().map(tenths).collect();
-                live.x = f.hits.iter().filter_map(|i| i.checked_sub(skip)).collect();
+                let hits = f.hits.iter();
+                live.x = hits.filter_map(|h| h.0.checked_sub(skip)).collect();
             }
         }
         live
@@ -619,11 +753,12 @@ impl Follow {
                 fed: now + HANDS,
             });
         }
+        let screen = self.screen(v);
         let Some(t) = self.test.as_mut().filter(|t| t.from <= now) else {
             return;
         };
         if let (Some(f), Some(p)) = (front, &self.play) {
-            let program = &p.take.programs[f.i].0;
+            let program = &p.take.programs[f.i].name;
             t.fed = now;
             if t.take.start == 0 {
                 t.take.start = util::now();
@@ -635,12 +770,13 @@ impl Follow {
                 left -= f64::from(**ms);
                 more
             });
-            let part = t.take.add(vec![Drawn {
+            let part = Drawn {
                 program: program.clone(),
                 run: String::new(),
                 times: part.copied().collect(),
-            }]);
-            t.take.about(app, v, program, self.cap);
+            };
+            let part = t.take.add(vec![part], screen);
+            t.take.about(app, v, program);
             if let Some(part) = part {
                 t.take.compare(app, v, &part, others);
             }
@@ -649,7 +785,7 @@ impl Follow {
         if done || t.fed.elapsed() >= GONE {
             let Some(t) = self.test.take() else { return };
             match t.take.report(10.0, true) {
-                Some(r) => keep(app, r),
+                Some((r, film)) => keep(app, r, film),
                 None => crate::log!("{}: there was nothing to measure", v.n),
             }
         }
@@ -657,18 +793,17 @@ impl Follow {
 
     fn end(&mut self, app: &Arc<App>) {
         self.test = None;
-        if let Some(r) = self.play.take().and_then(|p| p.take.report(SHORT, false)) {
-            keep(app, r);
+        let Some(p) = self.play.take() else { return };
+        if let Some((r, film)) = p.take.report(SHORT, false) {
+            keep(app, r, film);
         }
     }
 }
 
 impl Take {
     /// What else there is to know while it goes on.
-    fn about(&mut self, app: &App, v: &SeatView, program: &str, cap: u32) {
+    fn about(&mut self, app: &App, v: &SeatView, program: &str) {
         self.end = util::now();
-        let (w, h) = v.out.as_ref().map_or((0, 0), |o| (o.w, o.h));
-        *self.screen.entry((w, h, cap)).or_default() += 1;
         (self.name, self.entry) = called(v.game.as_ref(), program, &self.name, self.entry);
         for name in v.streams.iter().filter_map(|id| Some(app.device(id)?.name)) {
             if !self.dev.contains(&name) {
@@ -693,6 +828,11 @@ impl Take {
 
     /// Puts what the program has drawn beside what everybody else has done meanwhile.
     fn compare(&mut self, app: &App, v: &SeatView, front: &Front, others: &Others) {
+        if let Some((i, ms)) = front.hits.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            let p = &mut self.programs[front.i];
+            let since: f64 = front.times[i + 1..].iter().copied().map(f64::from).sum();
+            p.film.stuttered(p.all.seconds() - since / 1000.0, *ms);
+        }
         let g = lock(&app.card);
         let nvidia = app.play.look().gpu != "intel" && g.ok && g.total > 0.0;
         self.watch.add(&Look {
@@ -720,8 +860,9 @@ fn called(
 }
 
 /// Puts a report to the others and tells whoever wants to know.
-fn keep(app: &Arc<App>, r: Report) {
+fn keep(app: &Arc<App>, r: Report, film: &Film) {
     let r = app.plays.add(r);
+    app.album.keep(r.id, film);
     app.plays.show(&app.hub);
     crate::log!(
         "{} in {}: {} s, {} fps, {} hitches",
@@ -771,10 +912,14 @@ fn words(r: &Report) -> (String, String) {
         }
         _ => String::new(),
     };
+    let fit = match r.fit {
+        Some(fps) => format!(" Mit einer Grenze von {fps} FPS liefe es wohl ruhiger."),
+        None => String::new(),
+    };
     (
         format!("{} lief mit {} FPS", r.n, whole(r.avg)),
         format!(
-            "{time}{place}, in den langsamsten Momenten {} FPS, {hits}.{why}",
+            "{time}{place}, in den langsamsten Momenten {} FPS, {hits}.{why}{fit}",
             whole(r.low)
         ),
     )
@@ -792,32 +937,36 @@ mod tests {
         }
     }
 
+    const TABLET: Screen = Screen {
+        w: 2960,
+        h: 1848,
+        cap: 120,
+        rate: 120,
+    };
+
     #[test]
     fn a_launcher_and_its_game() {
         let mut t = Take::default();
+        let add = |t: &mut Take, all| t.add(all, TABLET).map(|f| (f.i, f.fps().round()));
         // First the launcher alone, then its game over it, and in between a moment without either.
-        assert_eq!(
-            t.add(vec![drawn("Launcher", 16.0, 60.0)]).map(|f| f.i),
-            Some(0)
-        );
-        assert!(t.add(vec![]).is_none());
+        let first = add(&mut t, vec![drawn("Launcher", 20.0, 60.0)]);
+        assert_eq!(first, Some((0, 50.0)));
+        assert_eq!(add(&mut t, vec![]), None);
         let both = || vec![drawn("GTA6", 10.0, 20.0), drawn("Launcher", 16.0, 20.0)];
         for _ in 0..20 {
-            let f = t.add(both()).unwrap();
-            assert_eq!((f.i, f.fps().round()), (1, 100.0));
+            assert_eq!(add(&mut t, both()), Some((1, 100.0)));
         }
         // It has drawn a little longer, and still it is not what somebody played.
-        assert_eq!(t.main().unwrap().0, "GTA6");
-        assert_eq!(t.report(60.0, false).unwrap().avg, 100.0);
+        assert_eq!(t.main().unwrap().name, "GTA6");
+        assert_eq!(t.report(60.0, false).unwrap().0.avg, 100.0);
         // A window with a cursor that blinks is nothing in front of anything.
-        assert!(t.add(vec![drawn("Login", 500.0, 20.0)]).is_none());
         for _ in 0..100 {
-            t.add(vec![drawn("Login", 500.0, 20.0)]);
+            assert_eq!(add(&mut t, vec![drawn("Login", 500.0, 20.0)]), None);
         }
-        assert_eq!(t.main().unwrap().0, "GTA6");
+        assert_eq!(t.main().unwrap().name, "GTA6");
         // However many programs somebody starts.
         for i in 0..50 {
-            t.add(vec![drawn(&format!("x{i}"), 10.0, 1.0)]);
+            add(&mut t, vec![drawn(&format!("x{i}"), 10.0, 1.0)]);
         }
         assert_eq!(t.programs.len(), PROGRAMS);
     }
@@ -825,9 +974,55 @@ mod tests {
     #[test]
     fn too_short_for_a_report() {
         let mut t = Take::default();
-        assert_eq!(t.report(0.0, false), None);
-        t.add(vec![drawn("a", 10.0, 59.0)]);
-        assert!(t.report(60.0, false).is_none() && t.report(10.0, true).unwrap().test);
+        assert!(t.report(0.0, false).is_none());
+        t.add(vec![drawn("a", 10.0, 59.0)], TABLET);
+        assert!(t.report(60.0, false).is_none() && t.report(10.0, true).unwrap().0.test);
+    }
+
+    #[test]
+    fn the_limit_that_suits_it() {
+        let shield = Screen {
+            w: 3840,
+            h: 2160,
+            ..TABLET
+        };
+        let mut t = Take::default();
+        // On the tablet it does not get to 120, and in its slow moments it makes 62.
+        let uneven = |seconds: f32| {
+            let mut d = drawn("GTA6", 10.0, seconds);
+            d.times.iter_mut().step_by(20).for_each(|ms| *ms = 16.0);
+            vec![d]
+        };
+        t.add(uneven(20.0), TABLET);
+        assert_eq!(t.report(10.0, true).unwrap().0.fit, None, "too early");
+        t.add(uneven(40.0), TABLET);
+        let r = t.report(60.0, false).unwrap().0;
+        assert_eq!((r.cap, r.rate, r.fit, r.mixed), (120, 120, Some(60), false));
+        // Then for longer with that limit, and it keeps to it.
+        let less = Screen { cap: 60, ..TABLET };
+        t.add(vec![drawn("GTA6", 16.67, 100.0)], less);
+        let r = t.report(60.0, false).unwrap().0;
+        assert_eq!((r.cap, r.rate, r.fit, r.mixed), (60, 120, None, true));
+        // And for even longer where it is slower.
+        let mut d = drawn("GTA6", 20.0, 300.0);
+        d.times.iter_mut().step_by(10).for_each(|ms| *ms = 32.0);
+        t.add(vec![d], shield);
+        let r = t.report(60.0, false).unwrap().0;
+        assert_eq!((r.w, r.cap, r.fit), (3840, 120, Some(30)));
+    }
+
+    #[test]
+    fn when_it_stuttered() {
+        let mut t = Take::default();
+        t.add(vec![drawn("GTA6", 10.0, 30.0)], TABLET);
+        let mut d = drawn("GTA6", 10.0, 3.0);
+        (d.times[50], d.times[100]) = (70.0, 90.0);
+        let f = t.add(vec![d], TABLET).unwrap();
+        assert_eq!(f.hits, [(50, 70.0), (100, 90.0)]);
+        // A picture that took almost a second is only known as one when the next one is there.
+        assert!(t.add(vec![drawn("GTA6", 950.0, 1.0)], TABLET).is_none());
+        let f = t.add(vec![drawn("GTA6", 10.0, 1.0)], TABLET).unwrap();
+        assert_eq!(f.hits, [(0, 950.0)]);
     }
 
     #[test]
@@ -839,21 +1034,27 @@ mod tests {
             start: 1000,
             end: 1100,
             dev: vec!["Tablet".into()],
-            // For a while it was on another device.
-            screen: BTreeMap::from([((2960, 1848, 120), 90), ((3840, 2160, 60), 10)]),
             ..Take::default()
         };
-        let mut d = drawn("GTA6", 10.0, 100.0);
+        let mut d = drawn("GTA6", 10.0, 90.0);
         d.times[5000] = 80.0;
-        t.add(vec![d]);
+        t.add(vec![d], TABLET);
+        // For a while it was on another device.
+        let shield = Screen {
+            w: 3840,
+            h: 2160,
+            cap: 60,
+            rate: 60,
+        };
+        t.add(vec![drawn("GTA6", 10.0, 10.0)], shield);
         t.temp.add(60.0);
         t.temp.add(71.0);
-        let r = t.report(60.0, false).unwrap();
+        let r = t.report(60.0, false).unwrap().0;
         assert_eq!(
             (r.id, r.end, r.s, r.hits, r.worst),
             (1000, 1100, 100, 1, 80)
         );
-        assert_eq!((r.w, r.h, r.cap), (2960, 1848, 120));
+        assert_eq!((r.w, r.h, r.cap, r.mixed), (2960, 1848, 120, true));
         assert_eq!(
             (r.n.as_str(), r.p.as_str(), r.g),
             ("GTA VI", "GTA6", Some(7))
@@ -875,6 +1076,7 @@ mod tests {
             dev: vec!["Tablet".into(), "Shield".into()],
             hits: 12,
             low: 61.4,
+            fit: Some(60),
             why: Some(Why {
                 k: "who".into(),
                 n: "»medien«".into(),
@@ -884,7 +1086,7 @@ mod tests {
         };
         assert_eq!(
             words(&two).1,
-            "1:07 Stunden am Tablet und am Shield, in den langsamsten Momenten 61 FPS, 12 Ruckler. Auffällig oft rechnete dabei »medien«."
+            "1:07 Stunden am Tablet und am Shield, in den langsamsten Momenten 61 FPS, 12 Ruckler. Auffällig oft rechnete dabei »medien«. Mit einer Grenze von 60 FPS liefe es wohl ruhiger."
         );
     }
 

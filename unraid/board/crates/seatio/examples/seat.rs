@@ -23,7 +23,10 @@ usage: seat [--root DIR] [--cgroup DIR] SEAT COMMAND [ARGUMENTS]
   move DX DY | click     the pointer
   scroll NOTCHES         down is positive
   shot FILE [WIDTH]      a picture of the screen as a JPEG file
-  frames SECONDS         has every program write down how long its pictures take, for so long";
+  frames SECONDS         has every program write down how long its pictures take, for so long
+  limit FPS              so many pictures a second at the most, until a device connects; 0 lifts it";
+
+const NOT_OURS: &str = "MangoHud has no settings yet, or not those of Polyseat";
 
 fn main() {
     if let Err(e) = run() {
@@ -114,18 +117,24 @@ fn run() -> Result<(), Box<dyn Error>> {
             );
         }
         "frames" => frames(&seat, next()?.parse()?)?,
+        "limit" => {
+            let fps: u32 = next()?.parse()?;
+            let on = seat.timing()?.ok_or(NOT_OURS)?.on;
+            seat.set_timing(on, (fps > 0).then_some(fps))?;
+            sleep(Duration::from_millis(500));
+            println!("{:?}", seat.timing()?);
+        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
 }
 
 fn frames(seat: &Seat, seconds: u32) -> Result<(), Box<dyn Error>> {
-    let before = seat
-        .timing()?
-        .ok_or("MangoHud has no settings yet, or not those of Polyseat")?;
+    let before = seat.timing()?.ok_or(NOT_OURS)?;
     println!("{before:?}");
+    let limit = (before.limit != before.rate).then_some(before.limit);
     if !before.on {
-        seat.record(true)?;
+        seat.set_timing(true, limit)?;
     }
     let mut recorder = Recorder::default();
     for _ in 0..seconds {
@@ -146,7 +155,7 @@ fn frames(seat: &Seat, seconds: u32) -> Result<(), Box<dyn Error>> {
         }
     }
     if !before.on {
-        seat.record(false)?;
+        seat.set_timing(false, limit)?;
         // Until its programs have closed their files, and those are gone.
         for _ in 0..4 {
             sleep(Duration::from_secs(1));
