@@ -110,8 +110,9 @@ closes Moonlight's window and does not send its "quit".
 Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
 on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
 game was started from another one, and closes it in Sunshine before something else starts. Polyseat's own note about the
-stream is gone a minute after it ends, so Sunshine itself is asked which entry it has open, the way every Moonlight asks
-it. An entry whose game is over, because it was left or because it crashed, counts for nothing: its game starts anew.
+stream is gone a minute after it ends. From then on Sunshine itself is asked which entry it has open, the way every
+Moonlight asks it, and never during a stream. An entry whose game is over, because it was left or because it crashed,
+counts for nothing: its game starts anew.
 
 A seat nobody watches is switched off by polyseatd after the plugin's `PLAY_IDLE_STOP_MINUTES`. Only what reads Steam's
 library keeps it awake then, so a game from elsewhere ends with it. The board says until when it runs (`off` in the

@@ -338,9 +338,10 @@ impl Seats {
         };
         slot.run = Some(run.clone());
         let session = session(&run);
-        let asked = slot.near.filter(|_| slot.view.ready).and_then(open);
+        let near = slot.near.filter(|_| slot.view.ready);
         let v = &mut slot.view;
-        v.app = entry(&slot.shelf, asked, session.as_ref().map(|s| &s.view), was);
+        let note = session.as_ref().map(|s| &s.view);
+        v.app = entry(&slot.shelf, note, || near.and_then(open), was);
         let mut wish = None;
         if let Some(peer) = run.stream()? {
             let dev = self.device(devices, peer, session.as_ref());
@@ -466,7 +467,7 @@ struct Session {
     peer: Option<IpAddr>,
 }
 
-/// The entry Sunshine has open, asked for the way every Moonlight does. 0: none.
+/// The entry Sunshine has open, asked for the way every Moonlight does.
 fn open(ip: IpAddr) -> Option<u32> {
     let r = httpc::send(
         &httpc::Target::Tcp {
@@ -488,34 +489,34 @@ fn open(ip: IpAddr) -> Option<u32> {
 
 fn current(info: &str) -> Option<u32> {
     let (_, rest) = info.split_once("<currentgame>")?;
-    rest.split_once('<')?.0.parse().ok()
+    let id = rest.split_once('<')?.0.parse().ok()?;
+    (id != 0).then_some(id)
 }
 
-/// Sunshine keeps an entry open for somebody who left without quitting, and Moonlight starts no other one before that is
-/// closed. So Sunshine says what is open. Polyseat's note adds for whom and how large, but is gone a minute after they left.
+/// What is open, for whom and how large, stands in Polyseat's note while somebody streams. A minute after they left without
+/// quitting the note is gone, but Sunshine keeps the entry, and Moonlight starts no other one before that is closed. Only
+/// then Sunshine is asked: every question also makes it collect its children that ended, which must not cross the commands
+/// it runs itself while a stream starts or ends.
 fn entry(
     shelf: &Shelf,
-    asked: Option<u32>,
     note: Option<&AppView>,
+    ask: impl FnOnce() -> Option<u32>,
     was: Option<&AppView>,
 ) -> Option<AppView> {
-    let id = match (asked, note) {
-        (Some(0), _) | (None, None) => return None,
-        (Some(id), _) => Some(id),
-        (None, Some(n)) => shelf.games.iter().find(|g| g.n == n.n).map(|g| g.id),
-    };
-    let name = shelf
-        .games
-        .iter()
-        .find(|g| Some(g.id) == id)
-        .map(|g| g.n.clone());
-    let mut v = match note.filter(|n| name.as_ref().is_none_or(|x| *x == n.n)) {
-        Some(n) => AppView { id, ..n.clone() },
-        None => AppView {
+    let mut games = shelf.games.iter();
+    let mut v = if let Some(n) = note {
+        AppView {
+            id: games.find(|g| g.n == n.n).map(|g| g.id),
+            ..n.clone()
+        }
+    } else {
+        let id = ask()?;
+        let name = games.find(|g| g.id == id).map(|g| g.n.clone());
+        AppView {
             n: name.unwrap_or_else(|| "Ein alter Eintrag".into()),
-            id,
+            id: Some(id),
             ..AppView::default()
-        },
+        }
     };
     // A picture that comes back writes the note anew.
     if let Some(w) = was.filter(|w| w.id == v.id && w.since > 0) {
@@ -751,17 +752,10 @@ mod tests {
                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"200\"><hostname>Seat 1</hostname><PairStatus>0</PairStatus><currentgame>{id}</currentgame><state>SUNSHINE_SERVER_BUSY</state></root>"
             )
         };
-        assert_eq!(
-            [
-                current(&info("31389422")),
-                current(&info("0")),
-                current(&info("")),
-                current(&info("-1")),
-                current(""),
-                current("<currentgame>12"),
-            ],
-            [Some(31_389_422), Some(0), None, None, None, None]
-        );
+        assert_eq!(current(&info("31389422")), Some(31_389_422));
+        for nothing in [&*info("0"), &*info(""), &*info("-1"), "", "<currentgame>12"] {
+            assert_eq!(current(nothing), None);
+        }
 
         let shelf = Shelf {
             games: vec![Game::plain(1, "Desktop"), Game::plain(7, "GTA VI")],
@@ -773,45 +767,39 @@ mod tests {
             w: 3840,
             ..AppView::default()
         };
-        let see = |asked, n: Option<&AppView>, was: Option<&AppView>| {
-            entry(&shelf, asked, n, was).map(|v| (v.n, v.id, v.since, v.w))
-        };
-        let gta = note("GTA VI", 500);
-        // While somebody streams, and while Sunshine does not answer.
-        let both = Some(("GTA VI".to_owned(), Some(7), 500, 3840));
-        assert_eq!(see(Some(7), Some(&gta), None), both);
-        assert_eq!(see(None, Some(&gta), None), both);
-        // Left without quitting, and quit.
-        let left = entry(&shelf, Some(7), Some(&gta), None);
+        let short = |v: Option<AppView>| v.map(|v| (v.n, v.id, v.since, v.w));
+        // While somebody streams, nobody asks.
+        let ask =
+            |n: &AppView, was: Option<&AppView>| entry(&shelf, Some(n), || panic!("asked"), was);
+        let gta = ask(&note("GTA VI", 500), None);
         assert_eq!(
-            see(Some(7), None, left.as_ref()),
+            short(gta.clone()),
+            Some(("GTA VI".into(), Some(7), 500, 3840))
+        );
+        // They left without quitting, and it was closed.
+        let left = |id: Option<u32>, was: Option<&AppView>| entry(&shelf, None, || id, was);
+        assert_eq!(
+            short(left(Some(7), gta.as_ref())),
             Some(("GTA VI".into(), Some(7), 500, 0))
         );
-        assert_eq!(see(Some(0), Some(&gta), left.as_ref()), None);
-        assert_eq!(see(None, None, left.as_ref()), None);
+        assert_eq!(left(None, gta.as_ref()), None);
         // Back again: open since the first time. Another one: since now.
-        let again = note("GTA VI", 900);
         assert_eq!(
-            see(Some(7), Some(&again), left.as_ref()).map(|v| v.2),
+            ask(&note("GTA VI", 900), gta.as_ref()).map(|v| v.since),
             Some(500)
         );
-        let desk = note("Desktop", 900);
         assert_eq!(
-            see(Some(1), Some(&desk), left.as_ref()),
-            Some(("Desktop".into(), Some(1), 900, 3840))
+            ask(&note("Desktop", 900), gta.as_ref()).map(|v| v.since),
+            Some(900)
         );
-        // A note about something else, and an entry that is no longer in the list.
+        // Open since before the board looked, and one that is no longer in the list.
         assert_eq!(
-            see(Some(7), Some(&desk), None),
+            short(left(Some(7), None)),
             Some(("GTA VI".into(), Some(7), 0, 0))
         );
         assert_eq!(
-            see(Some(9), None, None),
+            short(left(Some(9), None)),
             Some(("Ein alter Eintrag".into(), Some(9), 0, 0))
-        );
-        assert_eq!(
-            see(Some(9), Some(&gta), None).map(|v| v.0),
-            Some("GTA VI".into())
         );
     }
 
