@@ -366,7 +366,8 @@ mod tests {
         let mut t = String::new();
         b.read_to_string(&mut t).unwrap();
         assert!(
-            t.starts_with("HTTP/1.1 404 Not Found\r\nConnection: close\r\n"),
+            t.starts_with("HTTP/1.1 404 Not Found\r\nDate: ")
+                && t.contains(" GMT\r\nConnection: close\r\n"),
             "{t}"
         );
         assert!(

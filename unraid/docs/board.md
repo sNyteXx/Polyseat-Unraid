@@ -441,8 +441,9 @@ Seen on a real server on 24 December 2026:
 - A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
 - The helper on a Windows laptop had the picture there fourteen seconds after a tap on the phone.
 
-Seen in a copy of a seat with the seats' own Sunshine and an NVIDIA card, but not in a seat yet: a device that is cut off,
-alone and beside another one, and two devices at once with the build 1.3.
+Seen in a copy of a seat with the seats' own Sunshine, but without a graphics card, and not in a seat yet: a device that is
+cut off, alone and beside another one, with the next one coming at once. And two devices at once with the build 1.3, with
+stand-ins for CUDA and NVENC, which show the crash of the older one and that the newer one does not have it.
 
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
