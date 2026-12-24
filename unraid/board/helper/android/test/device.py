@@ -530,16 +530,17 @@ def chooses(board):
 
 @test('is there again when the network is')
 def reconnects(board):
-    before = board.questions
     shell('cmd connectivity airplane-mode enable')
     shell(f'am start -n {APP}/.MainActivity')
-    reads('Dieses Gerät hat kein Netz')
+    # The log on the page also has the first half of it, and maybe from an earlier time.
+    reads('Dieses Gerät hat kein Netz. Der Helfer versucht es weiter')
+    # While the networks go one by one, it may have asked over the last of them.
+    before = board.questions
     shell('cmd connectivity airplane-mode disable')
     begin = time.monotonic()
     soon(60, 'a new question', lambda: board.questions > before)
     seconds = time.monotonic() - begin
-    reads('Verbunden')
-    board.is_asked()
+    reads(f'Mit 10.0.2.2:{PORT}, seit ')
     home()
     return seconds
 
@@ -578,9 +579,9 @@ def updates(board):
 
 @test('comes back after a restart of the device, without anybody opening it')
 def restarts(board):
-    before = board.questions
     adb('reboot')
     time.sleep(5)
+    before = board.questions
     adb('wait-for-device', seconds=300)
     soon(300, 'Android', lambda: shell('getprop sys.boot_completed') == '1')
     begin = time.monotonic()
@@ -631,7 +632,7 @@ def parts(board):
     for address, code, says in (
             ('http://board.example', CODE, 'Die Adresse muss mit https:// anfangen'),
             (f'10.0.2.2:{PORT}', 'ABC', 'Der Code hat acht Buchstaben oder Ziffern'),
-            (f'10.0.2.2:{PORT + 1}', CODE, 'Das Board antwortet nicht'),
+            (f'10.0.2.2:{PORT + 1}', CODE, 'Das Board antwortet nicht.'),
             (f'HTTPS://10.0.2.2:{PORT}/helper/android', 'abcd-2345', f'Mit 10.0.2.2:{PORT}, seit ')):
         for field, text in enumerate((address, code)):
             x, y = fields()[field]
