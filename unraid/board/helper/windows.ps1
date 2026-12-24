@@ -18,7 +18,7 @@ $Helper = @{
     # It is good for these orders and for nothing else on the board.
     Key     = '@KEY@'
     # Tells the board which orders this one understands.
-    Version = 1
+    Version = 2
     Folder  = "$env:LOCALAPPDATA\Polyseat"
     Mutex   = 'Local\Polyseat-Helper'
 }
@@ -80,8 +80,23 @@ function Send-Alt {
     try { (New-Object -ComObject WScript.Shell).SendKeys('%') } catch { Write-Verbose "$_" }
 }
 
+# To the front, and out of the taskbar if it is there. AppActivate alone would leave it minimized.
 function Show-Window([int] $Id) {
+    $small = $false
+    try {
+        $user32 = Add-Type -Namespace Polyseat -Name User32 -PassThru -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int how);
+'@
+        $window = (Get-Process -Id $Id).MainWindowHandle
+        # The press of Alt would reach the game.
+        if ($user32::GetForegroundWindow() -eq $window) { return }
+        $small = $user32::IsIconic($window)
+    } catch { Write-Verbose "$_" }
     Send-Alt
+    # 9: as large as it was before.
+    if ($small) { [void] $user32::ShowWindowAsync($window, 9) }
     try { [void] (New-Object -ComObject WScript.Shell).AppActivate($Id) } catch { Write-Verbose "$_" }
 }
 
@@ -212,6 +227,13 @@ function Open-Stream([string] $HostName, [string] $App) {
     throw 'Moonlight ist offen, zeigt aber noch keinen Stream. Der Grund steht dort auf dem Bildschirm'
 }
 
+# Brings the stream that runs to the front, as it is.
+function Show-Stream {
+    $shown = @(Get-Stream | Where-Object { $_.Title -like '* - Moonlight' })
+    if (-not $shown.Count) { throw 'Moonlight zeigt hier gerade keinen Stream' }
+    Show-Window $shown[0].Id
+}
+
 # ------------------------------------------------------- The board
 
 # What has gone wrong, without PowerShell's own words about the call it happened in.
@@ -294,7 +316,7 @@ function Read-Order([string] $Text) {
         throw 'Die Antwort des Boards ist nicht zu verstehen'
     }
     $opens = $read.Command -ceq 'open'
-    $read.Problem = if (-not $opens -and $read.Command -cne 'leave') {
+    $read.Problem = if (-not $opens -and $read.Command -cnotin 'front', 'leave') {
         'Diesen Auftrag kennt der Helfer nicht. Er sollte neu installiert werden'
     } elseif ($opens -and $read.Host -cnotmatch '\A[A-Za-z0-9\[][A-Za-z0-9 ._:\[\]-]{0,252}\z') {
         'Das ist kein Name eines Hosts'
@@ -308,7 +330,11 @@ function Invoke-Order($Order) {
     $problem = $Order.Problem
     if (-not $problem) {
         try {
-            if ($Order.Command -ceq 'open') { Open-Stream $Order.Host $Order.App } else { Close-Stream }
+            switch ($Order.Command) {
+                'open' { Open-Stream $Order.Host $Order.App }
+                'front' { Show-Stream }
+                'leave' { Close-Stream }
+            }
         } catch {
             $problem = Get-Reason $_
         }

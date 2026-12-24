@@ -1,7 +1,8 @@
 # The Windows helper
 
-`windows.ps1` opens Moonlight on a Windows PC when the board says so, and ends the stream again without touching the
-game. It runs out of sight for one user, without admin rights, and asks the board for orders. Nothing on the PC listens.
+`windows.ps1` opens Moonlight on a Windows PC when the board says so, brings it to the front, and ends the stream again
+without touching the game. It runs out of sight for one user, without admin rights, and asks the board for orders.
+Nothing on the PC listens.
 
 - **Install:** pair Moonlight there with the seat once, by hand. On the board, choose the helper for this device and let
   it show the line. Paste that into PowerShell: `irm 'https://BOARD/helper/windows.ps1?code=CODE' | iex`. The code is good

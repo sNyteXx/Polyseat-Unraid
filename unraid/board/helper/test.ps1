@@ -297,10 +297,10 @@ Test 'orders: only names get through' {
     foreach ($name in '', ' x', '-x', 'a"b', 'a\', "a`n", "a`0b", "a$([char] 0x9B)b", ('a' * 201)) {
         Assert-Match (& $read @{ id = '1'; cmd = 'open'; host = 'a'; app = $name }).Problem 'App'
     }
-    foreach ($command in 'quit', 'OPEN', 'Leave', '', "leave`n") {
+    foreach ($command in 'quit', 'OPEN', 'Leave', '', "leave`n", "front`n") {
         Assert-Match (& $read @{ id = '1'; cmd = $command; host = 'a'; app = 'x' }).Problem 'Auftrag'
     }
-    Assert-Equal (& $read @{ id = '1'; cmd = 'leave' }).Problem ''
+    foreach ($command in 'front', 'leave') { Assert-Equal (& $read @{ id = '1'; cmd = $command }).Problem '' }
     foreach ($text in '{}', '{"id":""}', '{"id":"1 2","cmd":"leave"}', '{"id":{"a":1},"cmd":"leave"}', '[]', '7', '<html>') {
         $refused = try { [void] (Read-Order $text); $false } catch { $true }
         if (-not $refused) { throw "this is no order: $text" }
@@ -395,7 +395,7 @@ Test 'setup: one line installs it, and it reports for work' {
     Wait-Question
     Wait-Question
     $calls = @($board.Calls)
-    Assert-Equal ($calls.Path | Select-Object -Unique) '/api/helper/next?v=1'
+    Assert-Equal ($calls.Path | Select-Object -Unique) '/api/helper/next?v=2'
     Assert-Equal ($calls.Key | Select-Object -Unique) "Bearer $key"
     Assert-Match (Get-LogText) 'Verbunden mit http://127'
 }
@@ -533,6 +533,26 @@ Test 'open: a Moonlight that ends at once is reported' {
     $answer = Open-App
     Assert-Equal $answer.ok $false
     Assert-Match $answer.error 'gleich wieder beendet'
+}
+
+Test 'front: shows what runs, as it is' {
+    [void] (Install-FromBoard)
+    $stream = Start-ByHand
+    Assert-Equal (ConvertTo-Json (Send-Order @{ id = '8'; cmd = 'front' }) -Compress) '{"id":"8","ok":true,"error":""}'
+    Assert-Equal (Get-Journal)[-1] "show $($stream.Id)"
+    Assert-Equal (Get-Story) 'start, show'
+    if ($stream.HasExited) { throw 'Moonlight is gone' }
+}
+
+Test 'front: says so if there is no stream' {
+    [void] (Install-FromBoard)
+    Set-Content "$env:STATE/behaviour" 'asks'
+    [void] (Start-Process "$env:STATE/Moonlight.exe" -PassThru)
+    Wait-Until { Get-FakeMoonlight } 3 'Moonlight'
+    $answer = Send-Order @{ id = '8'; cmd = 'front' }
+    Assert-Equal $answer.ok $false
+    Assert-Match $answer.error 'gerade keinen Stream'
+    Assert-Equal (Get-Story) 'start'
 }
 
 Test 'leave: closes the window and nothing else' {
