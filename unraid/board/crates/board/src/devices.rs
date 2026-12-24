@@ -583,10 +583,13 @@ impl Helpers {
         }
     }
 
+    /// A helper begins anew. Whatever it had asked before, nobody hears the answer to it any more, and work that comes
+    /// before its next question waits for that one.
     pub fn hello(&self, id: &str, about: About) {
         let mut all = util::lock(&self.all);
         let h = all.entry(id.to_owned()).or_default();
-        (h.seen, h.about) = (Some(Instant::now()), about.tidy());
+        (h.seen, h.about, h.asked) = (Some(Instant::now()), about.tidy(), h.asked + 1);
+        self.news.notify_all();
     }
 
     pub fn about(&self, id: &str) -> About {
@@ -916,6 +919,16 @@ mod tests {
         hung_up.store(false, Ordering::Relaxed);
         assert_eq!(asks().join().unwrap(), (Some("2".into()), true));
         h.done("tab", "2", Ok(Told::Done));
+        assert_eq!(told.join().unwrap(), Ok(Told::Done));
+
+        // It has slept again and says hello, and the order comes before it asks.
+        let old = asks();
+        waits(5);
+        h.hello("tab", About::default());
+        let told = leave();
+        assert_eq!(old.join().unwrap(), (None, true));
+        assert_eq!(asks().join().unwrap(), (Some("3".into()), true));
+        h.done("tab", "3", Ok(Told::Done));
         assert_eq!(told.join().unwrap(), Ok(Told::Done));
     }
 
