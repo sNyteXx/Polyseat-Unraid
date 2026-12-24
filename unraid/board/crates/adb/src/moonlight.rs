@@ -5,6 +5,7 @@
 //! which differ only where it says so below.
 
 use std::fmt::Write;
+use std::io::ErrorKind;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,10 @@ const GAME: &str = "Game";
 const QUERY: Duration = Duration::from_secs(10);
 
 /// What to show, and with which Moonlight.
+#[derive(Clone, Copy)]
 pub struct Stream<'a> {
-    /// One of [`PACKAGES`], as a rule.
+    /// The Moonlight to take, unless the device says that another one knows the host. One of
+    /// [`PACKAGES`], as a rule.
     pub package: &'a str,
     /// The unique id of the Sunshine host, letter by letter as Sunshine writes it: Moonlight looks
     /// it up with the case it has.
@@ -42,6 +45,15 @@ pub struct Device {
     pub android: String,
     /// The Moonlights that are installed, each as its package, a space and its version.
     pub moonlight: Vec<String>,
+    /// Which of them knows whom, as far as the device tells.
+    pub hosts: Vec<Host>,
+}
+
+/// A host in the list of a Moonlight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    pub package: String,
+    pub uuid: String,
 }
 
 /// How long to wait for what.
@@ -100,6 +112,10 @@ impl Patience {
 /// Shows the stream on the device: wakes it, ends a stream that is already there, and starts this
 /// one. That takes a few seconds, or most of a minute if the device or the host do not play along.
 ///
+/// Moonlight and Artemis each have a list of their own of the hosts they are paired with, so the one
+/// that knows this host is taken. If none of them seems to and nothing comes of it, that is
+/// [`Error::Stranger`].
+///
 /// It is done when Moonlight has found the host and opened its player. Whether a picture follows is
 /// between the two of them, and better asked at the host.
 ///
@@ -110,8 +126,9 @@ pub fn open_moonlight(adb: &mut Adb, stream: &Stream) -> Result<(), Error> {
     open(adb, stream, &USUAL)
 }
 
-/// Ends a stream of this Moonlight and leaves the game running on the host, where another device can
-/// go on with it. Nothing happens if there is no stream.
+/// Ends the stream on the device, whichever Moonlight shows it, and leaves the game running on the
+/// host, where another device can go on with it. Nothing happens if there is no stream. `package` is
+/// only needed if it is none of [`PACKAGES`].
 pub fn leave_moonlight(adb: &mut Adb, package: &str) -> Result<(), Error> {
     leave(adb, package, &USUAL)
 }
@@ -137,16 +154,27 @@ pub fn describe(adb: &mut Adb) -> Result<Device, Error> {
             moonlight.push(format!("{package} {}", version.trim()));
         }
     }
+    let hosts = hosts(adb)?;
     Ok(Device {
         model,
         android,
         moonlight,
+        hosts,
     })
 }
 
 pub(crate) fn open(adb: &mut Adb, stream: &Stream, patience: &Patience) -> Result<(), Error> {
+    // Before anything happens on the device.
+    start(stream)?;
+    let hosts = hosts(adb)?;
+    let knows = |package: &&str| {
+        let ours = |host: &Host| host.package == *package && host.uuid == stream.uuid;
+        hosts.iter().any(ours)
+    };
+    let friend = moonlights(stream.package).into_iter().find(knows);
+    let package = friend.unwrap_or(stream.package);
+    let stream = &Stream { package, ..*stream };
     let start = start(stream)?;
-    let package = stream.package;
 
     if !awake(adb)? {
         adb.shell("input keyevent KEYCODE_WAKEUP", QUERY)?;
@@ -155,7 +183,8 @@ pub(crate) fn open(adb: &mut Adb, stream: &Stream, patience: &Patience) -> Resul
         }
     }
     // The stream that is there may be that of another seat. It cannot be asked, and it would ignore
-    // the new request: the player is opened once and does not look at what comes later.
+    // the new request: the player is opened once and does not look at what comes later. And the
+    // other Moonlight would go on behind this one, where nobody sees it.
     leave(adb, package, patience)?;
     // The key does more than going home. It also makes the device tell the TV to switch itself on
     // and to show this input.
@@ -164,7 +193,37 @@ pub(crate) fn open(adb: &mut Adb, stream: &Stream, patience: &Patience) -> Resul
 
     let said = adb.shell(&start, QUERY)?;
     started(&said, package)?;
-    follow(adb, stream, patience)
+    follow(adb, stream, patience).map_err(|e| match e {
+        // It may have more hosts than shortcuts, so this is no more than likely.
+        Error::Refused(why) if friend.is_none() => Error::Stranger(why),
+        e => e,
+    })
+}
+
+/// The Moonlights that may be on a device, `package` before all others.
+fn moonlights(package: &str) -> Vec<&str> {
+    let others = PACKAGES.into_iter().filter(|other| *other != package);
+    [package].into_iter().chain(others).collect()
+}
+
+/// Which app knows which host.
+///
+/// Nobody but Moonlight can read its list. But it makes a shortcut for every host it is paired with
+/// as soon as it sees it, until there is no room for more, and of shortcuts the device tells:
+/// `intents=[Intent { act=android.intent.action.VIEW cmp=com.limelight/.ShortcutTrampoline }/PersistableBundle[{Name=tower, UUID=2B6A1C0E-…}]]`
+fn hosts(adb: &mut Adb) -> Result<Vec<Host>, Error> {
+    let dump = glance(adb, "dumpsys shortcut | grep UUID=")?.unwrap_or_default();
+    let mut hosts = Vec::new();
+    for intent in dump.split("cmp=").skip(1) {
+        let package = intent.split('/').next().unwrap_or_default();
+        // The other thing in there is the name of the host, which can be anything.
+        let ids = intent.split("UUID=").skip(1).filter_map(|id| id.get(..36));
+        hosts.extend(ids.filter(|id| is_uuid(id)).map(|id| Host {
+            package: package.to_owned(),
+            uuid: id.to_owned(),
+        }));
+    }
+    Ok(hosts)
 }
 
 /// The way out is the home screen. Once Moonlight's player is out of sight it closes the connection
@@ -178,8 +237,9 @@ pub(crate) fn leave(adb: &mut Adb, package: &str, patience: &Patience) -> Result
     if !is_package(package) {
         return Err(refused(format!("{package:?} is not the name of an app")));
     }
+    let all = moonlights(package);
     // Somebody may be watching something else by now, and is not to be disturbed.
-    if !streaming(adb, package)? {
+    if streaming(adb, &all)?.is_empty() {
         return Ok(());
     }
     // Android would tell Moonlight that its user is leaving, and it might shrink the stream to a
@@ -187,11 +247,13 @@ pub(crate) fn leave(adb: &mut Adb, package: &str, patience: &Patience) -> Result
     let home = "am start --activity-no-user-action -a android.intent.action.MAIN \
                 -c android.intent.category.HOME";
     adb.shell(home, QUERY)?;
-    if patience.within(patience.stop, || Ok(!streaming(adb, package)?))? {
+    if patience.within(patience.stop, || Ok(streaming(adb, &all)?.is_empty()))? {
         return Ok(());
     }
-    adb.shell(&format!("am force-stop {package}"), QUERY)?;
-    if patience.within(patience.kill, || Ok(!streaming(adb, package)?))? {
+    for package in streaming(adb, &all)? {
+        adb.shell(&format!("am force-stop {package}"), QUERY)?;
+    }
+    if patience.within(patience.kill, || Ok(streaming(adb, &all)?.is_empty()))? {
         return Ok(());
     }
     Err(refused("Moonlight goes on, although it was told to stop"))
@@ -260,8 +322,11 @@ fn follow(adb: &mut Adb, stream: &Stream, patience: &Patience) -> Result<(), Err
     let mut look = Instant::now() + patience.look;
     let mut seen = Instant::now();
     loop {
-        let open = activities(adb, stream.package)?;
-        let shows = |class: &str| open.iter().any(|name| name == class);
+        let open = activities(adb)?;
+        let shows = |class: &str| {
+            let ours = |(owner, name): &(String, String)| owner == stream.package && name == class;
+            open.iter().any(ours)
+        };
         if shows(GAME) {
             return Ok(());
         }
@@ -294,18 +359,22 @@ fn awake(adb: &mut Adb) -> Result<bool, Error> {
     Ok(power.contains("mWakefulness=Awake"))
 }
 
-/// Whether there is a stream, or a Moonlight on its way to one.
-fn streaming(adb: &mut Adb, package: &str) -> Result<bool, Error> {
-    let open = activities(adb, package)?;
-    Ok(open.iter().any(|name| name == GAME || name == TRAMPOLINE))
+/// Which of these have a stream, or are on their way to one.
+fn streaming<'a>(adb: &mut Adb, packages: &[&'a str]) -> Result<Vec<&'a str>, Error> {
+    let open = activities(adb)?;
+    let streams = |package: &str| {
+        open.iter()
+            .any(|(owner, name)| owner == package && (name == GAME || name == TRAMPOLINE))
+    };
+    Ok(packages.iter().copied().filter(|p| streams(p)).collect())
 }
 
-/// The activities of `package` that exist, by the last part of their names. One that is about to
-/// finish still counts, because it may not have been told to stop yet.
+/// The activities that exist, each as the package it belongs to and the last part of its name. One
+/// that is about to finish still counts, because it may not have been told to stop yet.
 ///
 /// The lines look like this, with the class in full if it is not in the package it belongs to:
 /// `* Hist #0: ActivityRecord{e41b0c9 u0 com.limelight/.Game t45}`
-fn activities(adb: &mut Adb, package: &str) -> Result<Vec<String>, Error> {
+fn activities(adb: &mut Adb) -> Result<Vec<(String, String)>, Error> {
     let dump = adb.shell("dumpsys activity activities | grep 'Hist '", QUERY)?;
     let records = dump
         .lines()
@@ -315,21 +384,27 @@ fn activities(adb: &mut Adb, package: &str) -> Result<Vec<String>, Error> {
     if records.clone().next().is_none() {
         return Err(refused("the device does not tell what is on its screen"));
     }
+    let name = |class: &str| class.rsplit('.').next().unwrap_or(class).to_owned();
     Ok(records
-        .filter(|(owner, _)| *owner == package)
-        .map(|(_, class)| class.rsplit('.').next().unwrap_or(class).to_owned())
+        .map(|(owner, class)| (owner.to_owned(), name(class)))
         .collect())
 }
 
-/// What a dialog of `package` says, if there is one. It is worth a look but never an error: the tool
-/// waits for the screen to come to rest and may find that it does not.
+/// What a dialog of `package` says, if there is one. The tool waits for the screen to come to rest
+/// and may find that it does not.
 fn dialog(adb: &mut Adb, package: &str) -> Result<Option<String>, Error> {
     let file = "/data/local/tmp/polyseat-board.xml";
     let look = format!("uiautomator dump {file} >/dev/null 2>&1 && cat {file}; rm -f {file}");
-    match adb.shell(&look, QUERY) {
-        Ok(screen) => Ok(dialog_text(&screen, package)),
-        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => Ok(None),
-        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidData => Ok(None),
+    Ok(glance(adb, &look)?.and_then(|screen| dialog_text(&screen, package)))
+}
+
+/// Something that is worth a look, but no error if there is nothing to see.
+fn glance(adb: &mut Adb, look: &str) -> Result<Option<String>, Error> {
+    match adb.shell(look, QUERY) {
+        Ok(answer) => Ok(Some(answer)),
+        Err(Error::Io(e)) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::InvalidData) => {
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
 }

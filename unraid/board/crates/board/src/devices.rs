@@ -29,10 +29,17 @@ pub struct Goal {
 }
 
 /// What a test of a device showed.
+#[derive(Debug, PartialEq)]
 pub struct Found {
     pub text: String,
-    /// The Moonlight that is installed there.
+    /// The Moonlight there that knows the seats, or the one that is there.
     pub package: Option<String>,
+}
+
+/// A seat, as its owner calls it and as Moonlight knows it.
+pub struct Known {
+    pub label: String,
+    pub uuid: String,
 }
 
 pub struct Devices {
@@ -135,8 +142,8 @@ impl Devices {
         }
     }
 
-    /// Asks the device who it is. For the setup page.
-    pub fn test(&self, d: &Device, home: &Home) -> Result<Found, String> {
+    /// Asks the device who it is, and whether it knows the seats. For the setup page.
+    pub fn test(&self, d: &Device, home: &Home, seats: &[Known]) -> Result<Found, String> {
         let say = |text: &str| {
             Ok(Found {
                 text: text.into(),
@@ -147,26 +154,7 @@ impl Devices {
             Open::Hand => say("Moonlight öffnest du dort selbst"),
             Open::Adb { addr, .. } => {
                 let mut a = self.adb(addr, Duration::from_secs(60))?;
-                let info = adb::describe(&mut a).map_err(|e| reason(&e))?;
-                // "com.limelight 12.1"
-                let package = info
-                    .moonlight
-                    .first()
-                    .and_then(|m| m.split_whitespace().next())
-                    .map(str::to_owned);
-                match package {
-                    Some(p) => Ok(Found {
-                        text: format!(
-                            "{} mit Android {}, Moonlight ist da",
-                            info.model, info.android
-                        ),
-                        package: Some(p),
-                    }),
-                    None => Err(format!(
-                        "{}: Moonlight ist dort nicht installiert",
-                        info.model
-                    )),
-                }
+                met(&adb::describe(&mut a).map_err(|e| reason(&e))?, seats)
             }
             Open::Helper if self.helpers.online(&d.id) => say("Der Helfer meldet sich"),
             Open::Helper => Err("Der Helfer hat sich noch nicht gemeldet".into()),
@@ -191,6 +179,66 @@ impl Devices {
     }
 }
 
+/// What a test over ADB comes to. A television can have Moonlight and Artemis next to each other, and only one of them may be
+/// paired with the seats.
+fn met(device: &adb::Device, seats: &[Known]) -> Result<Found, String> {
+    // "com.limelight 12.1"
+    let all = device.moonlight.iter();
+    let all: Vec<&str> = all.filter_map(|m| m.split_whitespace().next()).collect();
+    let first = all.first().ok_or_else(|| {
+        let model = &device.model;
+        format!("{model}: Moonlight ist dort nicht installiert")
+    })?;
+    let knows = |package: &str| -> Vec<&str> {
+        let there = |s: &&Known| {
+            let mut hosts = device.hosts.iter();
+            hosts.any(|h| h.package == package && h.uuid == s.uuid)
+        };
+        let those = seats.iter().filter(there);
+        those.map(|s| s.label.as_str()).collect()
+    };
+    let mut best = (0, *first);
+    let mut said = vec![];
+    for package in &all {
+        let known = knows(package);
+        if known.len() > best.0 {
+            best = (known.len(), package);
+        }
+        if !known.is_empty() {
+            said.push(format!("{} kennt {}", title(package), known.join(" und ")));
+        }
+    }
+    let who = format!("{} mit Android {}", device.model, device.android);
+    let text = if said.is_empty() {
+        let there: Vec<&str> = all.iter().map(|p| title(p)).collect();
+        let (are, know) = match there.len() {
+            1 => ("ist", "kennt"),
+            _ => ("sind", "kennen"),
+        };
+        let there = there.join(" und ");
+        format!("{who}. {there} {are} da, {know} aber noch keinen Seat. {PAIR}")
+    } else {
+        format!("{who}. {}", said.join(", "))
+    };
+    Ok(Found {
+        text,
+        package: Some(best.1.into()),
+    })
+}
+
+/// What to do about a Moonlight that does not know a seat.
+const PAIR: &str =
+    "Öffne Moonlight am Gerät, wähle den Seat aus und gib die PIN hier unter »Geräte« ein.";
+
+/// What a Moonlight is called on the screen of its device.
+fn title(package: &str) -> &str {
+    match package {
+        MOONLIGHT => "Moonlight",
+        "com.limelight.noir" => "Artemis",
+        other => other,
+    }
+}
+
 fn reason(e: &adb::Error) -> String {
     match e {
         adb::Error::Unreachable(_) => {
@@ -198,6 +246,10 @@ fn reason(e: &adb::Error) -> String {
         }
         adb::Error::Unconfirmed => "Bestätige am Gerät einmal die Frage nach dem Debugging".into(),
         adb::Error::Refused(t) => refusal(t),
+        adb::Error::Stranger(t) => format!(
+            "{}. Wahrscheinlich ist dieser Seat dort noch nicht gekoppelt. {PAIR}",
+            refusal(t).trim_end_matches('.')
+        ),
         adb::Error::Io(e) => format!("Die Verbindung zum Gerät brach ab: {e}"),
     }
 }
@@ -491,6 +543,93 @@ mod tests {
             service_ok("mobile_app_tab_s9")
                 && !service_ok("notify")
                 && !service_ok("mobile_app_../x")
+        );
+    }
+
+    #[test]
+    fn a_test_says_which_moonlight_knows_the_seats() {
+        let seat = |label: &str, uuid: &str| Known {
+            label: label.into(),
+            uuid: uuid.into(),
+        };
+        let seats = [seat("Seat 1", "A1"), seat("Seat 2", "B2"), seat("Neu", "")];
+        let met = |moonlight: &[&str], hosts: &[(&str, &str)]| {
+            let host = |(package, uuid): &(&str, &str)| adb::Host {
+                package: (*package).into(),
+                uuid: (*uuid).into(),
+            };
+            let device = adb::Device {
+                model: "SHIELD".into(),
+                android: "11".into(),
+                moonlight: moonlight.iter().map(|m| (*m).to_owned()).collect(),
+                hosts: hosts.iter().map(host).collect(),
+            };
+            met(&device, &seats).map(|f| (f.text, f.package.unwrap()))
+        };
+        let (moonlight, artemis) = ("com.limelight", "com.limelight.noir");
+        let both = ["com.limelight 12.2", "com.limelight.noir 12.1.250118"];
+        for (there, hosts, text, package) in [
+            // As on the owner's Shield: the first one knows only an old computer.
+            (
+                &both[..],
+                &[(moonlight, "C3"), (artemis, "A1"), (artemis, "B2")][..],
+                "Artemis kennt Seat 1 und Seat 2",
+                artemis,
+            ),
+            (
+                &both,
+                &[(moonlight, "A1")],
+                "Moonlight kennt Seat 1",
+                moonlight,
+            ),
+            (
+                &both,
+                &[(moonlight, "B2"), (artemis, "A1"), (artemis, "B2")],
+                "Moonlight kennt Seat 2, Artemis kennt Seat 1 und Seat 2",
+                artemis,
+            ),
+            (
+                &both,
+                &[(moonlight, "A1"), (artemis, "A1")],
+                "Moonlight kennt Seat 1, Artemis kennt Seat 1",
+                moonlight,
+            ),
+            // Gone, but its shortcuts are still there.
+            (
+                &both[..1],
+                &[(artemis, "A1")],
+                "Moonlight ist da, kennt aber noch keinen Seat. Öffne Moonlight am Gerät, wähle den Seat aus und gib die PIN hier unter »Geräte« ein.",
+                moonlight,
+            ),
+            (
+                &both,
+                &[],
+                "Moonlight und Artemis sind da, kennen aber noch keinen Seat. Öffne Moonlight am Gerät, wähle den Seat aus und gib die PIN hier unter »Geräte« ein.",
+                moonlight,
+            ),
+        ] {
+            let text = format!("SHIELD mit Android 11. {text}");
+            assert_eq!(met(there, hosts), Ok((text, package.to_owned())));
+        }
+        assert_eq!(
+            met(&[], &[]),
+            Err("SHIELD: Moonlight ist dort nicht installiert".into())
+        );
+    }
+
+    #[test]
+    fn a_moonlight_that_does_not_know_the_seat_says_what_to_do() {
+        let said = "Moonlight says on the screen: Verbindungsfehler: Host nicht gefunden.";
+        let known = reason(&adb::Error::Refused(said.into()));
+        assert_eq!(
+            known,
+            "Moonlight fragt oder meldet dort: Verbindungsfehler: Host nicht gefunden."
+        );
+        assert_eq!(
+            reason(&adb::Error::Stranger(said.into())),
+            format!(
+                "{known} Wahrscheinlich ist dieser Seat dort noch nicht gekoppelt. Öffne Moonlight am Gerät, wähle den Seat aus und gib die PIN hier unter »Geräte« ein."
+            )
         );
     }
 

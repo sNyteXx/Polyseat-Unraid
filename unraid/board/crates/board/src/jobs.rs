@@ -1037,7 +1037,10 @@ fn to_screen(
         let done = run.beside(move |app| app.devices.open(&device, &home, &target));
         // Up to 40 s for a yes on the screen, and most of a minute for a TV that takes its time.
         run.wait(130, "Das Gerät antwortet nicht", || lock(&done).clone())
-            .map_err(|e| format!("{}: {e}", d.name))?;
+            .map_err(|e| match e.as_str() {
+                OFF => e,
+                _ => format!("{}: {e}", d.name),
+            })?;
         run.step("picture");
     }
     let limit = if by_hand { 900 } else { 60 };

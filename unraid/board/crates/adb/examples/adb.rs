@@ -46,6 +46,9 @@ fn main() -> ExitCode {
             for moonlight in device.moonlight {
                 println!("{moonlight}");
             }
+            for host in device.hosts {
+                println!("{} knows {}", host.package, host.uuid);
+            }
             Ok(())
         }),
         ["open", addr, uuid] | ["open", addr, uuid, _] => {

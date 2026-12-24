@@ -18,7 +18,7 @@ use std::io::{self, ErrorKind};
 
 pub use client::Adb;
 pub use key::Key;
-pub use moonlight::{Device, PACKAGES, Stream, describe, leave_moonlight, open_moonlight};
+pub use moonlight::{Device, Host, PACKAGES, Stream, describe, leave_moonlight, open_moonlight};
 
 #[derive(Debug)]
 pub enum Error {
@@ -28,6 +28,8 @@ pub enum Error {
     Unconfirmed,
     /// It was understood, and it was not done. The text says what the matter is.
     Refused(String),
+    /// The same, and no Moonlight on the device seems to know the host, which is the likely reason.
+    Stranger(String),
     /// The connection broke or fell silent on the way, or openssl did not work.
     Io(io::Error),
 }
@@ -36,6 +38,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::Unreachable(why) | Error::Refused(why) => f.write_str(why),
+            Error::Stranger(why) => {
+                write!(f, "{why}. The host may not be paired with this device yet")
+            }
             Error::Unconfirmed => f.write_str(
                 "the device has to allow this server first: it asks on its screen, where \"always \
                  allow\" has to be ticked",

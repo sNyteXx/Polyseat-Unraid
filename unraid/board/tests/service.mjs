@@ -1,7 +1,7 @@
 // The service from outside: what a phone at home gets, and what reaches the controller, polyseatd, a seat and other
 // devices.
 // Run it with service.sh.
-import { host, wait, PORT, TRAP } from './host.mjs';
+import { host, television, wait, PORT, TRAP } from './host.mjs';
 import { scene } from './stage.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -122,6 +122,14 @@ const TESTS = {
     const other = t.h.id('Lutris', '/home/player/.local/share/polyseat/art/b.png'), [c, r] = await t.h.do('go', { device: 'shield', seat: 'seat1', app: other }); t.is('another game asks', [c, r.ask], [409, '„GTA VI“ läuft noch auf Seat 1. Beenden und „Lutris“ starten? Nicht gespeicherter Fortschritt ist weg.']);
     await t.h.do('go', { device: 'shield', seat: 'seat1', app: other, force: true }); await t.till('the tablet leaves by itself', () => t.h.home.at(-1)[3].message === 'command_launch_app'); t.h.show('seat1', { peer: null }); await t.till('the game is ended', () => t.h.told('seat1').some(x => x[0] === 'end_game')); t.h.show('seat1', { game: null });
     await t.till('and Sunshine lets go of it', () => t.h.sun?.length === 1); t.is('as Moonlight would', t.h.sun[0].slice(0, 2).concat(t.h.sun[0][3]), ['POST', '/api/apps/close', '{}']); await t.till('the owner is asked to open it', () => w.S.job.hint === 'Öffne Moonlight am Shield und wähle Seat 1, „Lutris“'); await t.h.do('cancel'); await t.till('or not', () => w.S.job.error === 'Abgebrochen'); await t.done();
+  },
+  async 'a television with two Moonlights'(T) {
+    const t = await T({ config: { devices: DEVICES } }), here = other(t.h.ip), noir = 'com.limelight.noir', tv = await television(here, { 'com.limelight': ['0C0C0C0C-0000-4000-8000-ABCDEF012345'], [noir]: [t.h.uuid] }), w = await t.h.watch(), go = (device, seat) => t.h.do('go', { device, seat }), test = async () => (await t.h.do('device_test', { id: 'shield' }))[1].text; t.h.closed.push(tv.off);
+    t.h.put(t.h.inside('seat2', '/home/player/.config/sunshine/sunshine_state.json'), { root: { uniqueid: 'D4D4D4D4-0000-4000-8000-ABCDEF012345', named_devices: [{ name: 'SHIELDAndroidTV', uuid: 'c1', enabled: true }] } }); t.is('is saved like any other', (await t.h.do('device_save', { id: 'shield', name: 'Shield', kind: 'tv', clients: ['SHIELDAndroidTV'], by: 'adb', addr: tv.at }))[0], 200);
+    t.h.session(); t.h.seatUp('seat1'); t.h.seatUp('seat2'); await t.till('the seats run', () => w.S.seats?.length === 2 && w.S.seats.every(s => s.ready)); await go('shield', 'seat1'); await t.till('the one that knows the seat is opened', () => tv.front === `${noir}/com.limelight.Game`);
+    t.is('without a test before, and with what it needs', tv.told, ['input keyevent KEYCODE_HOME', `am start --activity-clear-task -n ${noir}/com.limelight.ShortcutTrampoline --es UUID ${t.h.uuid} --es AppId ${t.h.id('Desktop')} --es AppName 'Desktop'`]); t.h.show('seat1', { peer: here }, { app: 'Desktop', peer: here }); await t.till('there is the picture', () => w.S.job?.done && w.S.seats[0].stream?.dev === 'shield');
+    t.is('a test says which one that is', await test(), 'SHIELD Android TV mit Android 11. Artemis kennt Seat 1'); await t.h.do('dismiss'); await go('surface', 'seat1'); await t.till('it lets go of the picture', () => tv.front === ''); t.is('without quitting anything', tv.told.at(-1), 'am start --activity-no-user-action -a android.intent.action.MAIN -c android.intent.category.HOME'); t.h.show('seat1', { peer: null }, null); await t.till('for another device', () => w.S.job.steps.find(s => s.s !== 'done')?.t === 'Moonlight am Surface öffnen'); await t.h.do('cancel'); await t.till('or none', () => w.S.job.error === 'Abgebrochen'); await t.h.do('dismiss');
+    await go('shield', 'seat2'); await t.till('a seat it does not know', () => w.S.job?.title === 'Seat 2 am Shield' && !!w.S.job.error, 12000); t.is('is said to be one', w.S.job.error, 'Shield: Moonlight fragt oder meldet dort: Verbindungsfehler: Host nicht gefunden. Wahrscheinlich ist dieser Seat dort noch nicht gekoppelt. Öffne Moonlight am Gerät, wähle den Seat aus und gib die PIN hier unter »Geräte« ein.'); await t.done();
   },
   async 'what is plugged in stands there once'(T) {
     const t = await T(), { h } = t, w = await h.watch(), pads = i => (w.S.seats?.[i]?.pads || []).map(p => `${p.kind}: ${p.n}`), mine = ['keyboard: Razer Huntsman Elite', 'controller: Steam Controller Puck'];

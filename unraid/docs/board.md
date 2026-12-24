@@ -111,6 +111,13 @@ In `board.json` only (stop the board first with `polyseatctl board-stop`, or it 
 Moonlight has to be paired with the seat on that device before. Leaving ends the stream and never the game: the board
 closes Moonlight's window and does not send its "quit".
 
+A television can have Moonlight and its variant Artemis next to each other, each paired with hosts of its own. Over ADB
+the board takes the one that knows the seat, and *Testen* in the sheet of the device says which that is. Nobody can read
+the list of a Moonlight, but each makes a shortcut for every host it is paired with, and the device tells those
+(`dumpsys shortcut`). If none has one for the seat, the board tries the one that is in `board.json` (`package`, set by the
+test) and says that the seat may not be paired there yet. Home Assistant always opens Moonlight, because nothing tells
+the board what is on that tablet: for Artemis write `com.limelight.noir` there by hand.
+
 Sunshine keeps the entry open for whoever left like that, and Moonlight starts no other one before it is closed: it asks
 on that screen whether to end what runs. So the board takes the picture over through the entry that is open, even if the
 game was started from another one, and closes it in Sunshine before something else starts. Polyseat's own note about the
@@ -284,7 +291,9 @@ What to know about the libraries:
   waits 6 s and then KILL, to the game only, never to Steam or gamescope. `exec` hands its text to a shell, so callers
   quote what is not theirs.
 - **adb** makes a key with openssl where there is none in the file it is given. Give each device its own: what one asks to
-  have signed can be good at another. `Error::Unconfirmed` means that the device is asking its user.
+  have signed can be good at another. `Error::Unconfirmed` means that the device is asking its user, `Error::Stranger`
+  that nothing came of a stream and no Moonlight there seems to know the host. `cargo run -p adb --example adb` is the
+  same by hand: `describe ADDR` lists the Moonlights of a device and the hosts each of them knows.
 
 ## Building and testing
 
@@ -314,19 +323,21 @@ Seen on a real server on 24 December 2026:
 - On an Android phone in the home network: the board as an installed app, a session started from it with a game that
   Moonlight on a laptop was opened for by hand, the windows and the picture of the seat with real Steam and gamescope on
   the NVIDIA card, a session ended, a test message and a real warning.
-- A Shield took the board's key over ADB and named its Android and Moonlight. Sunshine said which entry it had open after
-  somebody had left it.
+- A Shield took the board's key over ADB, named its Android and both its Moonlights, and told which of them knows the
+  seats. The board read there what Moonlight had to say about a seat it did not know. Sunshine said which entry it had
+  open after somebody had left it.
+- A stream opened by hand on a tablet after the board had asked for it, and more time for a running session.
 
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
-Sunshine's port for a viewer; it lists every input of a keyboard; and a job that is called off does not take the session
-back. The stand-ins behave like that now.
+Sunshine's port for a viewer; it lists every input of a keyboard; a job that is called off does not take the session
+back; and a television can have two Moonlights, of which only one is paired. The stand-ins behave like that now.
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
 - Moonlight opened by the board: on a Shield, by the helper on a Windows PC, and by the Home Assistant app.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
-- An update of a real seat that goes through, more time for a real session, and the virtual machine's script.
+- An update of a real seat that goes through, and the virtual machine's script.
 - A session called off while it starts, and sent off again.
 - The camera of a phone for the code, and a browser other than Chrome.

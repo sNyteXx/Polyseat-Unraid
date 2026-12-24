@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 use super::device::{Device, Nature};
 use super::{Folder, enter, folder};
 use crate::moonlight::{Patience, dialog_text, leave, open, quote};
-use crate::{Error, PACKAGES, Stream, describe};
+use crate::{Error, Host, PACKAGES, Stream, describe};
 
 const UUID: &str = "2B6A1C0E-11f5-4d3a-9b0c-7D8E9FA0B1C2";
+const OTHER: &str = "9C41D7F3-5E20-4B8A-A6D1-0F3E2C5B7A94";
 const GAME: &str = "com.limelight/.Game\n";
 const LOOKING: &str = "com.limelight/.ShortcutTrampoline\n";
+const NOIR: &str = "com.limelight.noir";
+const NOIR_GAME: &str = "com.limelight.noir/com.limelight.Game\n";
+const NOIR_LOOKING: &str = "com.limelight.noir/com.limelight.ShortcutTrampoline\n";
 const NOTHING: &str = "\n";
 
 /// Enough for a device that answers at once.
@@ -68,6 +72,17 @@ power)
     # Long gone, and still talked about.
     echo "    mLastPausedActivity: ActivityRecord{e41b0c9 u0 com.limelight/.Game t45 f}}"
     [ "$(wc -l <"$STATE/plan")" -gt 1 ] && sed -i 1d "$STATE/plan" ;;
+shortcut)
+    [ -e "$STATE/shortcuts" ] || { echo "Can't find service: shortcut"; exit; }
+    echo "Last known Android time: 2026-12-24"
+    # As a Shield prints it.
+    while read -r package id name; do
+        case "$package" in com.limelight) class=.ShortcutTrampoline ;; *) class=com.limelight.ShortcutTrampoline ;; esac
+        echo "      Package: $package  UID: 10116"
+        echo "          ShortcutInfo {id=$id, flags=0x85 [DynIc-rStr]"
+        echo "            shortLabel=$name, resId=0[null]"
+        echo "            intents=[Intent { act=android.intent.action.VIEW cmp=$package/$class }/PersistableBundle[{Name=$name, UUID=$id}]]"
+    done <"$STATE/shortcuts" ;;
 "package "*)
     echo "Packages:"
     echo "  Package [$2] (ab12cd):"
@@ -109,7 +124,7 @@ struct World {
 }
 
 impl World {
-    /// Awake, with Moonlight installed, and with the home screen open.
+    /// Awake, with a Moonlight that knows the host, and with the home screen open.
     fn new() -> World {
         let dir = folder("world");
         fs::create_dir(dir.join("bin")).unwrap();
@@ -135,6 +150,7 @@ impl World {
         world.set("power", "Awake");
         world.set("plan", NOTHING);
         world.set("packages", "com.limelight 12.2\n");
+        world.set("shortcuts", &format!("com.limelight {UUID} tower\n"));
         world.set("answer", "Starting: Intent { flg=0x10008000 cmp=com.limelight/.ShortcutTrampoline (has extras) }\n");
         world
     }
@@ -194,6 +210,17 @@ fn start(extras: &[&'static str]) -> Vec<&'static str> {
     start
 }
 
+/// Which app was asked to show the stream, or `None` if that never happened.
+fn asked(world: &World) -> Option<String> {
+    let journal = world.journal();
+    let target = |line: &Vec<String>| {
+        let at = line.iter().position(|word| word == "-n")?;
+        let (package, _) = line.get(at + 1)?.split_once('/')?;
+        Some(package.to_owned())
+    };
+    journal.iter().find_map(target)
+}
+
 fn refusal(result: Result<(), Error>) -> String {
     match result.unwrap_err() {
         Error::Refused(why) => why,
@@ -245,6 +272,108 @@ fn a_stream_that_is_there_ends_before_the_next_one_begins() {
     // The program that starts Moonlight would have noted if it was called too early.
     let start = start(&["--es", "AppId", "1094517293"]);
     assert_eq!(world.journal(), [go_home(), tv_on(), start]);
+}
+
+#[test]
+fn the_moonlight_that_knows_the_host_is_taken() {
+    let ours = "com.limelight";
+    for (told, shortcuts, taken) in [
+        // As on the first real television: both are there, and only Artemis is paired.
+        (ours, vec![(ours, OTHER), (NOIR, OTHER), (NOIR, UUID)], NOIR),
+        (NOIR, vec![(NOIR, OTHER), (ours, UUID)], ours),
+        // If it is all the same to the device, what was said counts.
+        (ours, vec![(NOIR, UUID), (ours, UUID)], ours),
+        (NOIR, vec![(ours, UUID), (NOIR, UUID)], NOIR),
+        // Another app may put the same words into its shortcuts.
+        (ours, vec![("com.example.launcher", UUID)], ours),
+        // One that is not on the list, because somebody wrote it into the settings.
+        (
+            "com.limelight.debug",
+            vec![(NOIR, OTHER), ("com.limelight.debug", UUID)],
+            "com.limelight.debug",
+        ),
+    ] {
+        let world = World::new();
+        let line = |(package, id): &(&str, &str)| format!("{package} {id} My \"PC\", UUID=1\n");
+        world.set("shortcuts", &shortcuts.iter().map(line).collect::<String>());
+        world.set("started", &format!("{taken}/com.limelight.Game\n"));
+        let stream = Stream {
+            package: told,
+            ..stream()
+        };
+        world.open(&stream).unwrap();
+        assert_eq!(asked(&world).as_deref(), Some(taken), "{shortcuts:?}");
+    }
+}
+
+#[test]
+fn a_device_without_shortcuts_gets_what_was_said() {
+    let world = World::new();
+    fs::remove_file(world.dir.join("shortcuts")).unwrap();
+    world.set("started", &[NOIR_LOOKING, NOIR_GAME].concat());
+    let stream = Stream {
+        package: NOIR,
+        ..stream()
+    };
+    world.open(&stream).unwrap();
+    assert_eq!(asked(&world).as_deref(), Some(NOIR));
+}
+
+#[test]
+fn a_host_nobody_knows_there_is_said_to_be_a_stranger() {
+    for shortcuts in [
+        "",
+        &format!("com.limelight {OTHER} old\n"),
+        // Moonlight compares the letters as they are.
+        &format!("com.limelight {} tower\n", UUID.to_lowercase()),
+    ] {
+        let world = World::new();
+        world.set("shortcuts", shortcuts);
+        world.set("started", LOOKING);
+        world.set(
+            "screen",
+            &screen(&[
+                ("com.limelight", "TextView", "Verbindungsfehler"),
+                ("com.limelight", "TextView", "Host nicht gefunden"),
+                ("com.limelight", "Button", "OK"),
+            ]),
+        );
+        let Err(Error::Stranger(why)) = world.open(&stream()) else {
+            panic!("{shortcuts}");
+        };
+        let said = "Moonlight says on the screen: Verbindungsfehler: Host nicht gefunden";
+        assert_eq!(why, said);
+        let text = Error::Stranger(why).to_string();
+        assert!(text.contains("paired"), "{text}");
+        // It was tried all the same: there can be more hosts than shortcuts.
+        assert_eq!(asked(&world).as_deref(), Some("com.limelight"));
+        // The message goes away with the home screen, and the next attempt may be the good one.
+        world.set("home", NOTHING);
+        world.set("started", &[LOOKING, GAME].concat());
+        world.open(&stream()).unwrap();
+    }
+}
+
+#[test]
+fn the_stream_of_the_other_moonlight_ends_as_well() {
+    let world = World::new();
+    world.set("plan", NOIR_GAME);
+    world.set("home", &[NOIR_GAME, NOTHING].concat());
+    world.set("started", &[LOOKING, GAME].concat());
+    let stream = Stream {
+        app_name: "",
+        ..stream()
+    };
+    world.open(&stream).unwrap();
+    let start = start(&["--es", "AppId", "1094517293"]);
+    assert_eq!(world.journal(), [go_home(), tv_on(), start]);
+
+    // And whoever only wants it gone need not know which of them it is.
+    let world = World::new();
+    world.set("plan", NOIR_LOOKING);
+    world.set("home", NOTHING);
+    world.leave("com.limelight").unwrap();
+    assert_eq!(world.journal(), [go_home()]);
 }
 
 #[test]
@@ -448,6 +577,13 @@ fn a_moonlight_that_closes_again_is_noticed() {
     let why = refusal(world.open(&stream()));
     assert!(why.contains("closed again"), "{why}");
 
+    // The game of another app is not the stream.
+    let world = World::new();
+    let chess = "com.example.chess/.Game";
+    world.set("started", &format!("{chess} {LOOKING}{chess}\n"));
+    let why = refusal(world.open(&stream()));
+    assert!(why.contains("closed again"), "{why}");
+
     // For a moment nothing is there, on the way from one part of Moonlight to the next.
     let world = World::new();
     world.set("started", &[LOOKING, NOTHING, NOTHING, GAME].concat());
@@ -499,7 +635,9 @@ fn whoever_watches_something_else_is_not_disturbed() {
         NOTHING,
         "com.netflix.ninja/.MainActivity\n",
         "com.limelight/.PcView com.limelight/.AppView\n",
-        "com.limelight.noir/com.limelight.Game\n",
+        "com.limelight.noir/com.limelight.PcView\n",
+        // Not every game is a stream.
+        "com.example.chess/.Game\n",
     ] {
         let world = World::new();
         world.set("plan", plan);
@@ -510,19 +648,21 @@ fn whoever_watches_something_else_is_not_disturbed() {
 
 #[test]
 fn force_is_the_last_resort() {
-    let kill = vec!["am", "force-stop", "com.limelight.noir"];
-    let artemis = "com.limelight.noir/com.limelight.Game\n";
-    let world = World::new();
-    world.set("plan", artemis);
-    world.set("killed", &[artemis, NOTHING].concat());
-    let start = Instant::now();
-    world.leave("com.limelight.noir").unwrap();
-    assert!(start.elapsed() >= QUICK.stop);
-    assert_eq!(world.journal(), [go_home(), kill.clone()]);
+    // Only the one that goes on is killed, whichever was asked for.
+    let kill = vec!["am", "force-stop", NOIR];
+    for package in PACKAGES {
+        let world = World::new();
+        world.set("plan", NOIR_GAME);
+        world.set("killed", &[NOIR_GAME, NOTHING].concat());
+        let start = Instant::now();
+        world.leave(package).unwrap();
+        assert!(start.elapsed() >= QUICK.stop);
+        assert_eq!(world.journal(), [go_home(), kill.clone()]);
+    }
 
     let world = World::new();
-    world.set("plan", artemis);
-    let why = refusal(world.leave("com.limelight.noir"));
+    world.set("plan", NOIR_GAME);
+    let why = refusal(world.leave(NOIR));
     assert!(why.contains("told to stop"), "{why}");
     assert_eq!(world.journal(), [go_home(), kill]);
 }
@@ -555,6 +695,11 @@ fn a_device_is_described_with_every_moonlight_it_has() {
         assert_eq!(device.model, "SHIELD Android TV");
         assert_eq!(device.android, "11");
         assert_eq!(device.moonlight, expected);
+        let host = Host {
+            package: "com.limelight".into(),
+            uuid: UUID.into(),
+        };
+        assert_eq!(device.hosts, [host]);
     }
     assert_eq!(PACKAGES, ["com.limelight", "com.limelight.noir"]);
 }

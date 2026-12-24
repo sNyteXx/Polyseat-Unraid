@@ -2,6 +2,7 @@
 // Sunshine, Docker and Home Assistant, all as small as the service needs them and quick to change from a test. The board is
 // reached as from a phone at home: through its LAN address, with TLS and with a key.
 import { createServer } from 'node:http';
+import { createServer as listen } from 'node:net';
 import { createServer as createTls } from 'node:https';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -39,6 +40,32 @@ function png(w, h, dot) {
 }
 /* One point and one and a third colours, which is more than the library can take. */
 export const TRAP = picture(1, 1, Buffer.alloc(2), [1, 2, 3, 4]);
+
+/* An Android television that lets everybody in over ADB and has more than one Moonlight. hosts: by package, the ids of the
+   seats each of them is paired with. told: what was done to it, without the looks at it. front: what is on its screen. */
+export async function television(address, hosts) {
+  const TRAMPOLINE = 'com.limelight.ShortcutTrampoline', tv = { told: [], front: '', at: `${address}:5555` }, answer = c => {
+    const model = 'SHIELD Android TV', of = /^dumpsys package (\S+) /.exec(c)?.[1], node = (p, kind, text) => `<node index="0" text="${text}" class="android.widget.${kind}" package="${p}" />`;
+    if (c.startsWith('getprop ')) return c.endsWith('model') ? model : '11';
+    if (of) return hosts[of] ? '    versionName=12.2' : '';
+    if (c.startsWith('dumpsys shortcut ')) return Object.entries(hosts).flatMap(([p, ids]) => ids.map(id => `            intents=[Intent { act=android.intent.action.VIEW cmp=${p}/${TRAMPOLINE} }/PersistableBundle[{Name=x, UUID=${id}}]]`)).join('\n');
+    if (c.startsWith('dumpsys power ')) return '  mWakefulness=Awake';
+    if (c.startsWith('dumpsys activity ')) return `      * Hist #0: ActivityRecord{e41b0c9 u0 ${tv.front || 'com.google.android.tvlauncher/.MainActivity'} t45}`;
+    if (c.startsWith('uiautomator ')) { const p = tv.front.split('/')[0]; return tv.front.endsWith(TRAMPOLINE) ? [['TextView', 'Verbindungsfehler'], ['TextView', 'Host nicht gefunden'], ['Button', 'OK']].map(x => node(p, ...x)).join('') : ''; }
+    tv.told.push(c); const [, p, id] = / -n (\S+?)\/\S+ --es UUID (\S+)/.exec(c) || []; tv.front = p ? `${p}/${hosts[p]?.includes(id) ? 'com.limelight.Game' : TRAMPOLINE}` : ''; return 'Starting: Intent { }';
+  };
+  const server = listen(s => {
+    let b = Buffer.alloc(0), n = 0; s.on('error', () => {});
+    const say = (name, a0, a1, text = '') => { const d = Buffer.from(text), head = Buffer.alloc(24); head.write(name, 'latin1'); [a0, a1, d.length, d.reduce((a, x) => a + x, 0), ~head.readInt32LE() >>> 0].forEach((x, i) => head.writeUInt32LE(x >>> 0, 4 + 4 * i)); s.write(Buffer.concat([head, d])); };
+    s.on('data', d => {
+      for (b = Buffer.concat([b, d]); b.length >= 24 && b.length >= 24 + b.readUInt32LE(12);) {
+        const end = 24 + b.readUInt32LE(12), name = b.toString('latin1', 0, 4), from = b.readUInt32LE(4), text = b.toString('utf8', 24, end - 1); b = b.subarray(end);
+        if (name === 'CNXN') say('CNXN', 0x01000001, 4096, 'device::'); if (name === 'OPEN') { const out = answer(text.replace(/^shell:/, '')); say('OKAY', ++n, from); if (out) say('WRTE', n, from, out); say('CLSE', n, from); }
+      }
+    });
+  });
+  await new Promise(d => server.listen(5555, address, d)); tv.off = () => server.close(); return tv;
+}
 
 /* space: gigabytes of a file system of its own for the seats. It holds next to nothing, so it costs nothing.
    closed: the door is not expected to open by itself, so no device is connected either. */

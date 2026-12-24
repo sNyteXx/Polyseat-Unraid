@@ -10,7 +10,7 @@ use crate::access::{self, Who};
 use crate::alerts::FLOOR;
 use crate::app::{App, Note};
 use crate::config::{Device, Key, Notify, Open, Push, slug};
-use crate::devices::{self, MOONLIGHT};
+use crate::devices::{self, Known, MOONLIGHT};
 use crate::door::Sign;
 use crate::http::Reply;
 use crate::jobs::{self, Go, No};
@@ -637,7 +637,19 @@ fn save_device(app: &App, id: Option<String>, d: Draft) -> Answer {
 fn test_device(app: &App, id: &str) -> Answer {
     let d = app.device(id).ok_or("Dieses Gerät gibt es nicht")?;
     let home = app.store.get(|c| c.home.clone());
-    let found = app.devices.test(&d, &home)?;
+    let seats: Vec<Known> = app
+        .seats
+        .views()
+        .into_iter()
+        .filter_map(|v| {
+            let uuid = app.seats.shelf(&v.n)?.uuid.clone();
+            Some(Known {
+                label: v.label,
+                uuid,
+            })
+        })
+        .collect();
+    let found = app.devices.test(&d, &home, &seats)?;
     if let Some(package) = found.package {
         app.store.edit(|c| {
             for x in c.devices.iter_mut().filter(|x| x.id == id) {
