@@ -607,7 +607,7 @@ impl Slot {
 }
 
 /// For the log, once and not every two seconds. Nothing: it works again.
-fn say(before: &mut String, name: &str, text: &str) {
+pub fn say(before: &mut String, name: &str, text: &str) {
     if before != text {
         if !text.is_empty() {
             crate::log!("{name}: {text}");

@@ -32,6 +32,8 @@ the Shield, and the board sends it there. It works **in the home network only**.
 - **Sleep timer and more time** for the running session.
 - **Touchpad and keyboard** for a seat, and a live picture of it.
 - **End a game that hangs**, without ending Steam or the seat.
+- **Controllers come and go.** One that is switched on after the game, or again after a break, is there for it. Without
+  the board most Windows games do not see it until they are started anew.
 - **Devices:** everything that Moonlight is paired on, once each, with its seats, and the keyboards, mice and controllers
   that are plugged into the server for a seat.
 - Bring a window of the seat to the front, close one, start another entry, fit the picture to the device, refresh Steam.
@@ -62,7 +64,7 @@ next to the controller, and `polyseatctl` starts and stops it. The web app is em
 - **It runs a fixed set of actions** (`crates/board/src/act.rs`). Nothing a client sends becomes a path, a command or an
   address without being looked up in a list the board made itself, or checked.
 - **It is small.** The release binary has 4.3 MB. In the test against a real sway it needed 0.3 to 0.4 MB of its own next
-  to the 3.6 MB of the program itself, with 11 or 12 threads, and its supervisor 0.1 MB. On the owner's server
+  to the 3.6 MB of the program itself, with 12 or 13 threads, and its supervisor 0.1 MB. On the owner's server
   `board-status` reports 4 to 5 MB in all. A live picture of a 4K seat needs a buffer of up to 33 MB, which goes away 10 s
   after the last look.
 - **It has an end.** All it reads from a seat has a limit: files, answers of sway, pictures, the numbers of games,
@@ -221,8 +223,8 @@ no shell takes its command apart.
 
 ## What the board does in a seat by itself
 
-Four things, in every seat that runs. The third is the size and the rate of the picture when several devices watch, or
-one of them stays behind (see above), and the fourth is how a game runs, which has a chapter of its own below. Only that
+Five things, in every seat that runs. The fourth is the size and the rate of the picture when several devices watch, or
+one of them stays behind (see above), and the fifth is how a game runs, which has a chapter of its own below. Only that
 one can be turned off.
 
 **A program somebody added to Steam themselves gets an entry.** Polyseat asks Steam for the games it has installed, and
@@ -245,6 +247,21 @@ beside a terminal, a launcher like Lutris gets half of the screen or a third, an
 right. The board changes that for a workspace whose windows stand side by side as sway put them. It leaves alone what
 somebody arranged, a workspace where a program has the whole screen, and Steam's own. *Super+B* and then opening something
 puts that beside the window in front.
+
+**A game that runs hears of a controller that comes, or comes back.** Steam and its games are in a sandbox, where they
+learn of a device only by what happens to its file. A seat gets a device in two steps: Incus makes an empty file that
+nobody may open, and a moment later it mounts the device over it, which nobody is told. Proton looks at the first step,
+is refused and never looks again. So a controller that was switched on after the game, or had lost its connection, was
+missing until the game was started anew. Steam itself and native games look a little later and mostly find it.
+
+The board looks once a second which devices a seat has. The empty file below a new one gets the time of now. That is
+something programs are told, and they look once more.
+
+- It does so for each device once, and only for new ones. Proton 10 and before take a controller they know for one that
+  was unplugged when they hear of it again, and so does the game.
+- If the board itself starts anew beside a seat that runs, it only takes note of what is there.
+- Polyseat needs half a second to a second to hand a device to a seat, and the board up to one more.
+- `board.log` names each: `seat1: new for its programs: event257 (Microsoft X-Box 360 pad 0)`.
 
 ## How a game runs
 
@@ -373,6 +390,7 @@ the list. The server itself, the virtual machine and other seats cannot.
 | The entry that is open | Polyseat's note in the seat: for whom, which size. When nobody watches, Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
+| Which inputs a seat has, and what is new among them | the device files in its `/dev/input` and `/dev`, and what the kernel has behind each of them (`/sys/dev/char`), only while it runs |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
 | Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
@@ -385,7 +403,7 @@ signs its own short-lived polyseatd session with the key in `<state_dir>/credent
 before: root on this host can already read that key.
 
 With nobody looking, it reads the state of the session every 5 s, CPU, seats and pairing every 10 s, and the rest once a
-minute.
+minute. While a seat runs, it also looks for new inputs there once a second. For 28 devices that takes 33 µs.
 
 ## polyseatctl
 
@@ -533,8 +551,8 @@ no browser sends.
 unraid/board/
   crates/httpc    HTTP/1.1 client over TCP, TLS (rustls) and Unix sockets
   crates/push     Web Push: VAPID, aes128gcm, for the push services of the browsers only
-  crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, the game's processes and how
-                  long its pictures take
+  crates/seatio   one running seat from the host: sway IPC, Wayland input and screenshots, its devices, the game's
+                  processes and how long its pictures take
   crates/adb      ADB client over TCP: opens and leaves Moonlight on Android TV
   crates/board    the service: HTTP server, access, values, jobs
   helper/         what runs elsewhere: the helpers for Windows (PowerShell) and Android (Java), and in the seat what gives
@@ -560,7 +578,9 @@ What to know about the libraries:
 - **seatio** finds a seat by its cgroup and checks its start time, reads its files with `openat2` inside its root, and
   gets keys and pointer in through the compositor's own protocols. No device is added to a seat. `end_game` sends TERM,
   waits 6 s and then KILL, to the game only, never to Steam or gamescope. `exec` hands its text to a shell, so callers
-  quote what is not theirs.
+  quote what is not theirs. `announce` has programs look at a device once more: a thread of its own goes into the seat's
+  mount namespace, gives the file below the device a new time and ends. It starts no program there, because that would
+  have the rights of the host's root.
 - **adb** makes a key with openssl where there is none in the file it is given. Give each device its own: what one asks to
   have signed can be good at another. `Error::Unconfirmed` means that the device is asking its user, `Error::Stranger`
   that nothing came of a stream and no Moonlight there seems to know the host. `cargo run -p adb --example adb` is the
@@ -626,13 +646,15 @@ show the crash of the older build and that 1.3 does not have it.
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
 Sunshine's port for a viewer; it lists every input of a keyboard; a job that is called off does not take the session
-back; and a television can have two Moonlights, of which only one is paired. The stand-ins behave like that now.
+back; a television can have two Moonlights, of which only one is paired; and most games never hear of a controller that
+comes back to a seat. The stand-ins behave like that now.
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
 - Moonlight opened by the helper on an Android tablet and by the Home Assistant app, and brought to the front on a
   Windows PC.
 - Going on with the last game.
+- The owner's own controller coming back while a game runs.
 - Games that come first, a container slowed down for one, a limit of the owner's in a game, and pictures of its hitches.
   The kernel, MangoHud and sway in the tests are real ones, the games are not.
 - An entry that somebody left open, sent on to another device or closed for another game.

@@ -18,6 +18,22 @@ boot)
 	;;
 inside)
 	mount -t tmpfs tmpfs /run
+	# As LXC makes it: a file system of the seat's own, on it the host's devices, each on top of an empty file.
+	mkdir /run/dev
+	mount -t tmpfs -o mode=755 tmpfs /run/dev
+	mkdir /run/dev/input /run/dev/pts /run/dev/shm
+	for device in null zero full random urandom tty; do
+		: >"/run/dev/$device"
+		mount --bind "/dev/$device" "/run/dev/$device"
+	done
+	mount -t devpts -o newinstance,ptmxmode=666,mode=620,gid=5 devpts /run/dev/pts
+	mount -t tmpfs -o mode=1777 tmpfs /run/dev/shm
+	ln -s pts/ptmx /run/dev/ptmx
+	ln -s /proc/self/fd /run/dev/fd
+	mount --move /run/dev /dev
+	rmdir /run/dev
+	# As systemd does it: what is mounted in the seat from now on is there in its sandboxes, too.
+	mount --make-rshared /
 	mount -t tmpfs tmpfs /tmp
 	mount -t tmpfs tmpfs /home
 	install -d -m 700 -o 1000 -g 1000 /run/user/1000 /home/player

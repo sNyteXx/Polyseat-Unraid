@@ -76,10 +76,14 @@ It cannot change the controller's settings, touch the runtime, do more to the wo
 remove the plugin.
 
 **What it does in a seat without being asked.** It arranges windows, and it runs a script of its own there that turns
-Steam's list of programs added by hand into entries for the menu. Both go through the seat's own sway, as the player, who
-could do the same. The host reads no more for it than the times and lengths of three kinds of files, below the seat's root.
-When a game stutters, it takes a picture of the screen for the report, which shows whatever is on it at that moment. Those
-go to devices with a key only, and the owner can turn them off.
+Steam's list of programs added by hand into entries for the menu. Both go through the seat's own sway, as the player,
+who could do the same. The host reads no more for it than the times and lengths of three kinds of files, below the
+seat's root. When a seat has a new keyboard, mouse or controller, a thread of the board goes into the seat's mount
+namespace for less than a millisecond and gives one file there a new time, the empty one below the device, so that games
+look at it. It follows no link, reads nothing and starts no program there. Whoever is root in the seat can have it do
+that to another file which the seat can see and which is called `event` or `hidraw` and a number, and to nothing else.
+When a game stutters, it takes a picture of the screen for the report, which shows whatever is on it at that moment.
+Those go to devices with a key only, and the owner can turn them off.
 
 **What goes out.**
 

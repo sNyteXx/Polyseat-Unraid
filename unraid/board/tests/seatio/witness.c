@@ -10,6 +10,8 @@
 //   witness late LAYOUT               a virtual keyboard whose keymap comes 300 ms late: the mistake this is all about
 //   witness bare                      a virtual keyboard that never gets a keymap, and stays
 //   witness socket PATH [stay]        leaves a dead socket behind, or listens on it without being a compositor
+//   witness pads DIR                  tries a file when something happens to it in DIR and at no other time, which is all
+//                                     that SDL and Wine learn of controllers in a sandbox
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -19,8 +21,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -314,6 +318,34 @@ static int socket_only(const char *path, bool stay) {
 	return 0;
 }
 
+static int pads(const char *dir) {
+	int watch = inotify_init1(IN_CLOEXEC);
+	if (watch < 0 || inotify_add_watch(watch, dir, IN_CREATE | IN_DELETE | IN_MOVE | IN_ATTRIB) < 0) die(dir);
+	printf("ready\n");
+	char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	ssize_t size;
+	while ((size = read(watch, buffer, sizeof buffer)) > 0) {
+		const struct inotify_event *event;
+		for (char *at = buffer; at < buffer + size; at += sizeof *event + event->len) {
+			event = (const struct inotify_event *)at;
+			if (event->len == 0) continue;
+			if (event->mask & (IN_DELETE | IN_MOVED_FROM)) {
+				printf("gone %s\n", event->name);
+				continue;
+			}
+			char path[512];
+			snprintf(path, sizeof path, "%s/%s", dir, event->name);
+			struct stat about;
+			int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+			const char *is = fd < 0 ? "refused" : fstat(fd, &about) == 0 && S_ISCHR(about.st_mode) ? "found" : "empty";
+			printf("%s %s\n", is, event->name);
+			if (fd >= 0) close(fd);
+		}
+	}
+	die("inotify");
+	return 1;
+}
+
 int main(int argc, char **argv) {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	const char *mode = argc > 1 ? argv[1] : "";
@@ -323,6 +355,7 @@ int main(int argc, char **argv) {
 	if (strcmp(mode, "late") == 0 && argc == 3) return virtual_keyboard(argv[2], true);
 	if (strcmp(mode, "bare") == 0) return bare_keyboard();
 	if (strcmp(mode, "socket") == 0 && argc >= 3) return socket_only(argv[2], argc > 3);
+	if (strcmp(mode, "pads") == 0 && argc == 3) return pads(argv[2]);
 	fprintf(stderr, "usage: see the top of witness.c\n");
 	return 2;
 }

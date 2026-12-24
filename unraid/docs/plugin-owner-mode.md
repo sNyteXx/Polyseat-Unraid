@@ -146,6 +146,10 @@ the plugin's settings, one entry for each USB device:
 Polyseat's page shows every input the kernel makes of such a device. The phone board has a list with each device once,
 under *Geräte*.
 
+A game that runs hears of a controller that is switched on after it, or again, only while the phone board is turned on.
+Without the board most Windows games have to be started anew then ([board.md](board.md), *What the board does in a seat
+by itself*). That goes for the controllers of Moonlight as well.
+
 ## Seats that nobody uses
 
 *Seat standby (minutes)* in the settings (`PLAY_IDLE_STOP_MINUTES`; 0, the default, is never; locked while a session runs)

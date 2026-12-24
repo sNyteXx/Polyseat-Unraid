@@ -19,8 +19,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seatio::{
-    Button, Camera, Drawn, Ended, Kind, Output, Paths, Recorder, Remote, Seat, Timing, Window,
-    key_code,
+    Button, Camera, Drawn, Ended, Kind, Node, Output, Paths, Recorder, Remote, Seat, Timing,
+    Window, key_code,
 };
 
 const CGROUP: &str = "/cg/polyseat";
@@ -1062,6 +1062,109 @@ fn the_witness_sees_a_keymap_that_comes_late() {
     );
 }
 
+// ---- controllers that come while a game runs
+
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn a_game_in_a_sandbox_hears_of_a_new_controller() {
+    let seat = seat();
+    let sandbox = "unshare --user --map-current-user --mount --propagation slave";
+    let mut pads = Log::of(&seat, "pads", &format!("{sandbox} witness pads /dev/input"));
+    let mut raw = Log::of(&seat, "raw", &format!("{sandbox} witness pads /dev"));
+    let mut plain = Log::of(&seat, "plain", "witness pads /dev/input");
+    let node = |path: &str, minor| Node {
+        path: path.into(),
+        major: 1,
+        minor,
+    };
+    assert_eq!(seat.nodes().unwrap(), []);
+
+    // What Incus does, only slower. Any device will do, as long as a program can open it.
+    as_root(&seat, "umask 777; : >/dev/input/event7; : >/dev/hidraw3");
+    for (log, name) in [
+        (&mut pads, "event7"),
+        (&mut plain, "event7"),
+        (&mut raw, "hidraw3"),
+    ] {
+        assert_eq!(log.wait("refused"), [format!("refused {name}")]);
+    }
+    assert_eq!(seat.nodes().unwrap(), []);
+    as_root(
+        &seat,
+        "mount --bind /dev/zero /dev/input/event7; mount --bind /dev/full /dev/hidraw3",
+    );
+    let there = [node("/dev/hidraw3", 7), node("/dev/input/event7", 5)];
+    assert_eq!(seat.nodes().unwrap(), there);
+    // Now everybody could use them, and nobody knows.
+    for log in [&mut pads, &mut plain, &mut raw] {
+        assert_eq!(log.rest(), [""; 0]);
+    }
+
+    seat.announce("/dev/input/event7").unwrap();
+    assert_eq!(pads.rest(), ["found event7"]);
+    assert_eq!(plain.rest(), ["found event7"]);
+    assert_eq!(raw.rest(), [""; 0]);
+    seat.announce("/dev/hidraw3").unwrap();
+    assert_eq!(raw.rest(), ["found hidraw3"]);
+    assert_eq!(pads.rest(), [""; 0]);
+
+    // One that has just gone is no trouble, and nothing else is ever touched.
+    seat.announce("/dev/input/event8").unwrap();
+    for path in [
+        "/dev/input/event7/../event7",
+        "/dev/input/../null",
+        "/dev/null",
+        "/etc/passwd",
+        "event7",
+        "",
+    ] {
+        let e = seat.announce(path).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{path}");
+    }
+    assert_eq!(pads.rest(), [""; 0]);
+    assert_eq!(raw.rest(), [""; 0]);
+
+    // Nothing of it is left: the device is still on top, and goes as it came.
+    assert_eq!(seat.nodes().unwrap(), there);
+    as_root(&seat, "umount /dev/input/event7; rm /dev/input/event7");
+    assert_eq!(pads.wait("gone"), ["gone event7"]);
+    assert_eq!(seat.nodes().unwrap(), there[..1]);
+}
+
+/// Whoever may do everything in the seat can put anything at these places.
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn a_seat_cannot_lead_an_announcement_elsewhere() {
+    let seat = seat();
+    let time = |path: &str| {
+        let about = std::fs::metadata(format!("/proc/{}/root{path}", seat.pid)).unwrap();
+        about.modified().unwrap()
+    };
+    as_root(
+        &seat,
+        "mkdir /run/else; touch -d @1 /run/else/event1 /run/else/event2; rmdir /dev/input;
+         ln -s /run/else /dev/input; ln -s /run/else/event2 /dev/hidraw2",
+    );
+    let old = UNIX_EPOCH + Duration::from_secs(1);
+    assert!(seat.announce("/dev/input/event1").is_err());
+    seat.announce("/dev/hidraw2").unwrap();
+    let times = (time("/run/else/event1"), time("/run/else/event2"));
+    assert_eq!(times, (old, old));
+    assert_eq!(seat.nodes().unwrap(), []);
+
+    // A place without devices is no trouble either.
+    as_root(&seat, "rm /dev/input /dev/hidraw2");
+    assert_eq!(seat.nodes().unwrap(), []);
+    run(&format!("kill -KILL {}", seat.pid));
+    until("the end", || (!seat.alive()).then_some(()));
+    for e in [
+        seat.nodes().unwrap_err(),
+        seat.announce("/dev/input/event1").unwrap_err(),
+    ] {
+        assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
+    }
+}
+
 // ---- frame times
 
 /// What is drawn within a second, once something is.
@@ -1625,6 +1728,17 @@ fn inside(seat: &Seat, command: &str) {
     assert!(done.unwrap().success(), "{command}");
 }
 
+/// The same as the seat's own root, whose files are the ones Incus makes there.
+fn as_root(seat: &Seat, command: &str) {
+    let pid = seat.pid.to_string();
+    let done = Command::new("nsenter")
+        .args([
+            "--target", &pid, "--user", "--mount", "--pid", "sh", "-c", command,
+        ])
+        .status();
+    assert!(done.unwrap().success(), "{command}");
+}
+
 /// Connects the seat, which is .2, to the host, which plays the devices with its other addresses.
 fn wire(seat: &Seat) {
     run(&format!(
@@ -1970,7 +2084,8 @@ fn a_stream_is_cut_off() {
     until("the end of the picture", || (!last.sees()).then_some(()));
     sunshine.lets_go_of(&last);
     cutting.join().unwrap().0.unwrap();
-    assert_eq!(keepers(), 1);
+    // A thread gets its name only when it runs for the first time.
+    until("the thread", || (keepers() == 1).then_some(()));
     let start = Instant::now();
     let next = restarted(&stage.seat);
     until("the end of the thread", || (keepers() == 0).then_some(()));

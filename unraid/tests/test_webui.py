@@ -757,7 +757,7 @@ class PhoneBoardAndExtendTests(unittest.TestCase):
       const polls = () => page.requests.filter((r) => r === 'board').length;
       const poll = async () => { page.intervals[1](); await settle(); };
       const timer = () => page.intervals.slice(2).filter(Boolean); // the page has two of its own, the open dialog one more
-      const started = Date.now();
+      const started = Date.now(); let looks = 0; Date.now = () => started + looks++; // a millisecond for each look, however busy this machine is
       const after = async (seconds) => { Date.now = () => started + 1000 * seconds; timer().forEach((tick) => tick()); await settle(); };
       const later = () => { let give; const wait = new Promise((r) => { give = r; }); return {wait, give}; };
       const open = async () => { PSU.initTool(q('#psu-tool'), {csrf: 'TOKEN'}); await settle(); };

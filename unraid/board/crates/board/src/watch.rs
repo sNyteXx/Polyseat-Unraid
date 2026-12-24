@@ -12,7 +12,7 @@ use crate::host::{self, Cpu, CpuView, GB, History, MINUTE, MemView};
 use crate::play::{State, flocked};
 use crate::seats::SeatView;
 use crate::util::{self, lock, tenth};
-use crate::{games, jobs, last, plays, screens};
+use crate::{games, jobs, last, pads, plays, screens};
 
 const fn s(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -44,6 +44,7 @@ pub fn start(app: &Arc<App>) {
     });
     go("pairs", |app, _| pairs(app));
     go("frames", |app, _| plays::watch(app));
+    go("pads", |app, _| pads::watch(app));
     go("slow", slow);
 }
 

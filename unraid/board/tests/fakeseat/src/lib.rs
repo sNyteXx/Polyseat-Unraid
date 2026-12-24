@@ -44,6 +44,13 @@ pub struct Output {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub path: String,
+    pub major: u32,
+    pub minor: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Steam { appid: u32 },
     Scope { unit: String },
@@ -176,6 +183,17 @@ impl Seat {
     /// The test has to say that it is so.
     pub fn set_timing(&self, on: bool, limit: Option<u32>) -> io::Result<()> {
         self.told(&json!(["timing", on, limit]))
+    }
+
+    pub fn nodes(&self) -> io::Result<Vec<Node>> {
+        let v = self.now()?;
+        let n = |v: &Value| v.as_u64().unwrap_or(0) as u32;
+        let one = |d: &Value| Node { path: d[0].as_str().unwrap_or("").into(), major: n(&d[1]), minor: n(&d[2]) };
+        Ok(v["nodes"].as_array().into_iter().flatten().map(one).collect())
+    }
+
+    pub fn announce(&self, path: &str) -> io::Result<()> {
+        if self.now()?["deaf"] == path { Err(io::ErrorKind::InvalidInput.into()) } else { self.told(&json!(["announce", path])) }
     }
 
     pub fn output(&self) -> io::Result<Option<Output>> {

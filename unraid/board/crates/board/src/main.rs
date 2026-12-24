@@ -25,6 +25,7 @@ mod jobs;
 mod last;
 mod locks;
 mod log;
+mod pads;
 mod play;
 mod plays;
 mod remote;
