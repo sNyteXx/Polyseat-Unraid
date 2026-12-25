@@ -485,11 +485,13 @@ pub fn watch(app: &Arc<App>) {
             }
             there
         });
+        let watched = |v: &SeatView| !v.streams.is_empty();
         let playing = |v: &SeatView| {
             let play = || all.get(&v.n).is_some_and(|f| f.play.is_some());
-            !v.streams.is_empty() && (v.game.is_some() || play())
+            watched(v) && (v.game.is_some() || play())
         };
-        app.calm.tend(app, views.iter().any(playing));
+        let (somebody, plays) = (views.iter().any(watched), views.iter().any(playing));
+        app.calm.tend(app, somebody, plays);
         app.calm.show(&app.hub);
         // Sixty files to read, so only while there is something to compare them with.
         let others = if all.values().any(|f| f.play.is_some()) {

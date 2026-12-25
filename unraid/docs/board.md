@@ -381,14 +381,15 @@ limit that 97 of 100 pictures come up to already, or almost. It needs 45 seconds
 
 For Linux a game is worth no more than a backup. That does not matter while there are cores to spare. When all of them
 have work, each control group gets its part: the session is one group, all of Docker is another one, and what the server
-does by itself stands beside them, each process with the weight of a whole group. The board changes two things while
-somebody watches a seat with a game on it, and takes both back afterwards. Polyseat and Docker are not asked, and nothing of
-their settings changes.
+does by itself stands beside them, each process with the weight of a whole group. The board changes two things and takes
+both back afterwards. Polyseat and Docker are not asked, and nothing of their settings changes.
 
-**Games come first.** The session gets a `cpu.weight` of 2000 instead of 100. That takes nothing from anybody until all
-cores have work. Then the game gets what it needs first, and the others share the rest. The figure was tried out on an
-i7-14700K, on two cores, each with a thread that needs 12 of every 16.7 ms like that of a game, and with three programs
-that take all they can get:
+**Games come first.** From the moment a device has the picture of a seat until nobody watches any more, the session gets a
+`cpu.weight` of 2000 instead of 100. It does not wait for a game, because it does not know all of them: what Steam or an
+entry in Moonlight starts is a game, but what somebody starts by hand, out of the desktop, is just another program. That
+takes nothing from anybody until all cores have work. Then the session gets what it needs first, and the others share the
+rest. The figure was tried out on an i7-14700K, on two cores, each with a thread that needs 12 of every 16.7 ms like that of
+a game, and with three programs that take all they can get:
 
 | `cpu.weight` of the session | Pictures a second |
 |---|---|
@@ -403,7 +404,8 @@ A weight that is neither 100 nor 2000 is somebody else's and stays. **Off** is u
 everything in it with four. That is for those that disturb a game in other ways, too: the memory, the cache and the power
 of the processor are shared by all of its cores. *Bremsen* stands beside the name of whoever works most while a game runs,
 *Beim Spielen bremsen* in a report that names somebody, and *Freigeben* under *System*, *Beim Spielen*. Up to 16 can be on
-the list. The server itself, the virtual machine and other seats cannot.
+the list. The server itself, the virtual machine and other seats cannot. Nobody is slowed down for a desktop: this begins
+with a game that Steam or an entry in Moonlight has started, or with one whose pictures MangoHud measures.
 
 - It is `cpu.max` of the container's control group. Whoever has less than that already keeps it.
 - What it was before is written down first and put back afterwards, unless somebody has changed it meanwhile. If the
@@ -428,7 +430,7 @@ the list. The server itself, the virtual machine and other seats cannot.
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
 | Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
-| Who comes first, and who is slowed down | written, not read: `cpu.weight` and `cpu.max` of the control groups, only while somebody plays, see above |
+| Who comes first, and who is slowed down | written, not read: `cpu.weight` and `cpu.max` of the control groups, only while somebody watches a seat, see above |
 | What was played last, and where | the seats, once a game has been seen for a minute |
 | Windows, pointer, keyboard, live picture | the seat's compositor, through `/proc/<pid of sway>/root/run/user/<uid>/` |
 

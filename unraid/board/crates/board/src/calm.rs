@@ -4,10 +4,11 @@
 //! one, and what the server does by itself stands beside them, each process with the weight of a whole group. Two things
 //! are changed here for as long as somebody plays, and both are taken back afterwards:
 //!
-//! - The session weighs more. That takes nothing from anybody while there are cores to spare. Once all of them have work,
-//!   the game gets what it needs first, and the others share the rest.
-//! - Whoever is on the owner's list has to make do with a core. That is for those who disturb a game in other ways, too:
-//!   the memory, the cache and the power of the processor are shared by all of its cores.
+//! - The session weighs more, from the moment a device has its picture. Waiting for a game would not do: one that is
+//!   started by hand, out of the desktop, is not known as one. And it takes nothing from anybody while there are cores to
+//!   spare. Once all of them have work, the game gets what it needs first, and the others share the rest.
+//! - Whoever is on the owner's list has to make do with a core, once a game is known to run. That is for those who disturb
+//!   it in other ways, too: the memory, the cache and the power of the processor are shared by all of its cores.
 //!
 //! Docker and the controller are not asked. A container that starts again has its own settings back, and is slowed down
 //! again at the next look.
@@ -30,7 +31,7 @@ const GROUPS: &str = "/sys/fs/cgroup";
 const SESSION: &str = "polyseat-unraid-canary";
 const WORK: &str = "polyseat-unraid-workloads";
 
-/// What the session weighs while somebody plays, and what every group weighs otherwise.
+/// What the session weighs while somebody watches it, and what every group weighs otherwise.
 ///
 /// Tried on two cores: on each a thread that needs 12 of every 16.7 ms like that of a game, and three loops that want all
 /// they can get. With the loops in a container it made 36 to 50 pictures a second, and 60 from a weight of 1000 on. With
@@ -112,8 +113,8 @@ impl Calm {
         }
     }
 
-    /// Called with every look at what is played.
-    pub fn tend(&self, app: &App, playing: bool) {
+    /// Called with every look at the seats: whether somebody has the picture of one, and whether that is one of a game.
+    pub fn tend(&self, app: &App, watched: bool, playing: bool) {
         let (first, list) = app.store.get(|c| (!c.equal, c.quiet.clone()));
         let mut wanted = Vec::new();
         if playing && !list.is_empty() {
@@ -126,7 +127,7 @@ impl Calm {
                 wanted.extend(group.map(|g| (g, who)));
             }
         }
-        self.set(&app.paths, first && playing, &wanted);
+        self.set(&app.paths, first && watched, &wanted);
     }
 
     /// Takes everything back, for good.
