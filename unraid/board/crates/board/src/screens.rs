@@ -42,12 +42,7 @@ pub struct Go {
     /// Whatever has to end for it may end.
     pub force: bool,
     pub other: Option<Other>,
-    /// So many seconds to think it over, if Polyseat has to be started for it.
-    pub grace: u8,
 }
-
-/// Nobody thinks for longer than that, in seconds.
-const THINK: u8 = 30;
 
 /// What becomes of the picture where it is now.
 #[derive(Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -187,13 +182,6 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
         .or_else(|| running.clone())
         .unwrap_or_else(|| v.label.clone());
     let mut plan = Plan::new("go", format!("{what} am {}", d.name));
-    let grace = match state {
-        State::Idle => g.grace.min(THINK),
-        _ => 0,
-    };
-    if grace > 0 {
-        plan = plan.step("soon", "Geht gleich los", grace.into());
-    }
     if !up {
         plan = plan.session();
     }
@@ -221,6 +209,10 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
         plan = plan
             .step("open", format!("Moonlight am {} öffnen", d.name), 5)
             .step("picture", "Auf das Bild warten", 8);
+        // Whoever opens it there may well take the desktop.
+        if starts && !stays && by_hand(app, &d) {
+            plan = plan.step("launch", format!("„{what}“ starten"), 5);
+        }
     }
     if fronts {
         plan = plan.step(
@@ -232,7 +224,6 @@ pub fn go(app: &Arc<App>, g: Go) -> Result<u64, No> {
     plan.dev.clone_from(&d.id);
     plan.seat.clone_from(&v.n);
     begin(app, plan, move |run| {
-        run.grace(grace)?;
         to_screen(run, &d, &g.seat, wanted, g.force, stays)
     })
 }
@@ -351,13 +342,52 @@ fn to_screen(
         }
         return Ok(());
     }
-    let goal = goal(app, &v, &shelf, new.as_ref().filter(|_| !inside))?;
+    let new = new.filter(|_| !inside);
+    let goal = goal(app, &v, &shelf, new.as_ref())?;
     if ends && !inside {
         close(run, &v)?;
     } else if leaves {
         end(run, &v, |_| true)?;
     }
-    show(run, d, &v, &goal)
+    show(run, d, &v, &goal)?;
+    match &new {
+        Some(w) if by_hand(app, d) => meant(run, d, name, w),
+        _ => Ok(()),
+    }
+}
+
+/// Whoever opens Moonlight by hand easily takes the desktop, and that starts no game: they would look at it and wait, while
+/// the board says that all is done. Then it starts from here. With another game they have made up their mind.
+fn meant(run: &Run, d: &Device, name: &str, w: &Game) -> Result<(), String> {
+    let app = &run.app;
+    let look = || {
+        watch::seats(app);
+        app.seats.view(name)
+    };
+    let Some(v) = look() else { return Ok(()) };
+    let Some(open) = v.app.as_ref().filter(|a| a.n != w.n && !runs(&v, w)) else {
+        return Ok(());
+    };
+    if !DESKTOPS.contains(&open.n.as_str()) {
+        return Err(format!(
+            "Am {} ist „{}“ offen und nicht „{}“",
+            d.name, open.n, w.n
+        ));
+    }
+    run.step("launch");
+    launch(app, name, w)?;
+    // Of the others nothing tells whether they run.
+    if !w.seen {
+        return Ok(());
+    }
+    run.hint(&format!(
+        "Am {} ist der Desktop offen. „{}“ startet dort gleich von selbst.",
+        d.name, w.n
+    ));
+    let late = format!("„{}“ ist nicht gestartet", w.n);
+    run.wait(LOADS, &late, || {
+        look().filter(|v| runs(v, w)).map(|_| Ok(()))
+    })
 }
 
 /// What Moonlight has to open: the new entry, or else the one Sunshine has open, by its own number for it. A desktop if
@@ -836,6 +866,13 @@ fn environment(a: &AppView, client: Option<&str>) -> String {
 
 // ------------------------------------------------------------------- entries
 
+/// Until a game is to be seen after the desktop was opened, in seconds. Steam starts anew for that, and may have to load.
+const LOADS: u64 = 240;
+
+/// The desktop has Steam start anew, for half a minute. Whoever asks it for a game meanwhile gets a second Steam, or nothing
+/// at all. Polyseat's script holds this lock for as long as it is at it.
+const STEAM: &str = "l=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/polyseat-steam.lock\"; [ ! -e \"$l\" ] || flock -w 120 \"$l\" true";
+
 /// Starts an entry inside a running seat, the way Sunshine would.
 pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
     let line = match game.run.as_deref() {
@@ -858,7 +895,7 @@ pub fn launch(app: &App, name: &str, game: &Game) -> Result<(), String> {
         None,
     );
     let seat = app.seats.open(name)?;
-    seat.exec(&format!("{env}; {line}"))
+    seat.exec(&format!("{STEAM}; {env}; {line}"))
         .map_err(|e| e.to_string())
 }
 

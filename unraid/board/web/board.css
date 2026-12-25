@@ -69,11 +69,11 @@ small { font-size: 14px; color: var(--dim); font-weight: 400 }
 .go { position: relative; flex: 1 1 auto; min-width: 0; min-height: 54px; border-radius: 17px; background: var(--lift2); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 10px; font-size: 15.5px; white-space: nowrap; transition: background .2s, transform .15s }
 .go span { overflow: hidden; text-overflow: ellipsis } .go:active { transform: scale(.97) } .go:disabled { opacity: .4 } .go.far { color: var(--dim) }
 .go.main { flex: 4 1 auto; background: var(--ink); color: var(--on); font-weight: 500; font-size: 18px; font-stretch: 106% }
-.tight :not(.main) > .ic:has(+ span) { display: none } .seg.tight { grid-auto-columns: auto }
+.tight :not(.main) > .ic:has(+ span), .narrow .main > .ic { display: none } .seg.tight { grid-auto-columns: auto }
 .go small { display: block; color: inherit; opacity: .7; font-weight: 400; line-height: 1.15 }
 .none { color: var(--dim); font-size: 15px; text-wrap: pretty }
 
-.to { display: flex; align-items: center; gap: 14px } .to .seg { flex: 1; min-width: 0 } .to .end { flex: none; width: 44px; height: 44px; margin-left: -6px; border-radius: 50%; display: grid; place-items: center; background: var(--lift); color: var(--dim) } .to .end:disabled { opacity: .4 }
+.to { display: flex; align-items: center; gap: 14px } .to:has(.wide) { flex-wrap: wrap; row-gap: 9px } .to .wide { flex: 1 0 100% } .to .seg { flex: 1; min-width: 0 } .to .end { flex: none; width: 44px; height: 44px; margin-left: -6px; border-radius: 50%; display: grid; place-items: center; background: var(--lift); color: var(--dim) } .to .end:disabled { opacity: .4 }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: 17px; background: var(--lift) }
 .seg button { min-width: 0; min-height: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 8px; font-size: 15px; color: var(--dim); transition: background .2s, color .2s; white-space: nowrap } .seg span { overflow: hidden; text-overflow: ellipsis }
 .seg [aria-pressed=true] { background: var(--ink); color: var(--on); font-weight: 500 } .seg .far { opacity: .62 } .seg button:disabled { opacity: .4 }
@@ -91,9 +91,12 @@ small { font-size: 14px; color: var(--dim); font-weight: 400 }
 .job b { font-weight: 500; font-size: 19px; line-height: 1.2 } .job .next { display: flex; justify-content: space-between; gap: 12px; color: var(--dim); font-size: 15px } .job .hint { background: var(--ink); color: var(--on); border-radius: 16px; padding: 11px 14px; font-size: 16px; line-height: 1.3; font-weight: 500 } .job .err { color: var(--bad); font-size: 16px; line-height: 1.3 }
 .btns { display: flex; gap: 8px } .btns > * { flex: 1 } .btns.tall { flex-direction: column } .btns.tall > * { flex: none; min-height: 50px }
 
+/* What has to be held fills up from its middle meanwhile. */
+[data-hold] { position: relative; overflow: hidden; touch-action: pan-y; --c: var(--coral) } [data-hold] * { pointer-events: none } [data-hold] > :not(i) { position: relative }
+[data-hold] > i { position: absolute; inset: 0; background: var(--c); clip-path: inset(0 calc(50% - 50% * var(--h, 0))) }
+
 .modes { display: grid; grid-auto-flow: column; grid-template-columns: 1fr 2.3fr; grid-auto-columns: 1fr; gap: 3px; border-radius: 28px; overflow: hidden }
 .m { position: relative; height: 82px; background: var(--lift2); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; touch-action: none; transition: background .5s, color .5s }
-.m i, .acts i { position: absolute; inset: 0; background: var(--c); clip-path: inset(0 calc(50% - 50% * var(--h, 0))) } .m b, .m small { position: relative }
 .m b { font-size: 19px; font-weight: 500 } .m small { color: inherit; opacity: .72; white-space: nowrap } .m:not(.polyseat) small { font-size: 13px }
 .m.ki { --c: var(--azure) } .m.vm { --c: var(--lime) } .m.polyseat { --c: var(--coral); background: var(--ink); color: var(--on) } .m.polyseat b { font-size: clamp(19px, 5.6cqw, 23px); font-stretch: 114%; white-space: nowrap }
 .m.mine { background: var(--c); color: #0d0b0c } .m.ki.mine.idle { background: var(--lift2); color: var(--ink) } .m.mine small { opacity: .8 } .m.polyseat.mine i { background: var(--ink) } .m.held { color: #0d0b0c; transition: color .3s .3s } .m:disabled:not(.mine) { opacity: .45 }
@@ -139,7 +142,7 @@ small { font-size: 14px; color: var(--dim); font-weight: 400 }
 .app:has(.type input:focus) :is(.p-seats .to, .p-seats .views, .p-seats .sub, .tabs) { display: none } .app:has(.type input:focus) { --nav: 0px }
 .app:has(.type input:focus) .area { min-height: 200px }
 
-.acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px } .acts button { position: relative; overflow: hidden; min-height: 54px; border-radius: 18px; background: var(--lift2); display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; font-size: 15px; text-align: left; line-height: 1.15; transition: opacity .2s; --c: var(--own) } .acts button > :not(i) { position: relative } .acts small { display: block } .acts button:disabled { opacity: .35 } .acts [data-hold] { touch-action: none } .acts .held, .acts .held small { color: #0d0b0c }
+.acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px } .acts button { position: relative; overflow: hidden; min-height: 54px; border-radius: 18px; background: var(--lift2); display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; font-size: 15px; text-align: left; line-height: 1.15; transition: opacity .2s; --c: var(--own) } .acts button > :not(i) { position: relative } .acts small { display: block } .acts button:disabled { opacity: .35 } .acts [data-hold] { touch-action: none }
 
 /* ---------------------------------------------------------------- how a game runs */
 .fps { flex-direction: column; gap: 12px; overflow: hidden auto; scrollbar-width: none; overscroll-behavior: contain; --own: var(--coral) } .fps > * { flex-shrink: 0 } .app[data-view=fps] .fps { display: flex } .app[data-view=fps] .to { display: none }
@@ -171,7 +174,6 @@ small { font-size: 14px; color: var(--dim); font-weight: 400 }
 .p-start:has(.note) .cont { min-height: 60px } .p-start:has(.note) .cont .pic:not(:first-child) { flex-basis: 30px; height: 44px; border-radius: 10px } .p-start:has(.note):has(.cont) .hero { min-height: 186px } .p-start:has(.note):has(.cont) .games .pic { height: 64px }
 @container app (max-height: 819px) { .cont { min-height: 60px } .cont .pic:not(:first-child) { flex-basis: 30px; height: 44px; border-radius: 10px } .cont > .ic { width: 38px; height: 38px; padding: 7px } .p-start:has(.cont) .hero { min-height: 182px } .p-start:has(.cont) .games .pic { height: 64px } }
 .srow .live { flex: none; min-width: 50px; padding: 8px 4px; text-align: right } .srow .live b { font-size: 25px; font-weight: 300; font-stretch: 125%; line-height: 1; font-variant-numeric: tabular-nums } .srow .live small { font-size: 12.5px }
-.sheet .send .go { flex: 1 1 0 } .fuse { position: relative; overflow: hidden } .fuse > * { position: relative } .fuse.quiet > i { background: rgba(245,240,235,.17); animation-direction: reverse } .fuse > i { position: absolute; inset: 0; background: rgba(20,17,20,.16); transform-origin: 0 50%; animation: fuse 3s linear both } @keyframes fuse { from { transform: scaleX(0) } }
 
 /* ---------------------------------------------------------------- devices */
 input:not([type=range], [type=checkbox]), select { height: 48px; border: 0; border-radius: 16px; background: var(--lift2); padding: 0 16px; width: 100%; user-select: text; -webkit-user-select: text } input::placeholder { color: var(--dim) } select option { background: #1d1a20 }

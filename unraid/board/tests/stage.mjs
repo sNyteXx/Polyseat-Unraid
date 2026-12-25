@@ -38,10 +38,8 @@ const live1 = () => seat(1, {
 });
 const JOB = (at, more = {}) => {
   const steps = [['Pakete prüfen', 6], ['GPU übernehmen', 34], ['Container-Dienst starten', 38], ['Polyseat starten', 3], ['Seat 1 hochfahren', 14], ['Moonlight am Shield öffnen', 5], ['Auf das Bild warten', 8]];
-  return { id: 7, kind: 'go', title: 'GTA VI am Shield', steps: steps.map(([t, e], i) => ({ t, e, s: i < at ? 'done' : i === at ? 'now' : 'wait', at: i <= at ? now() - 12 : 0 })), hint: '', error: '', stays: false, grace: 0, done: false, since: now() - 30, dev: 'shield', seat: 'seat1', ...more };
+  return { id: 7, kind: 'go', title: 'GTA VI am Shield', steps: steps.map(([t, e], i) => ({ t, e, s: i < at ? 'done' : i === at ? 'now' : 'wait', at: i <= at ? now() - 12 : 0 })), hint: '', error: '', stays: false, done: false, since: now() - 30, dev: 'shield', seat: 'seat1', ...more };
 };
-/* A job in its first seconds, and after them. */
-const soon = (job, grace, begun = false) => ({ ...job, grace: begun ? 0 : grace, steps: [{ t: 'Geht gleich los', e: grace, s: begun ? 'done' : 'now', at: now() }, ...job.steps.map((x, i) => ({ ...x, s: begun && !i ? 'now' : 'wait', at: 0 }))] });
 /* The pictures of one second of a game, in tenths of a millisecond: even at its limit, but some come late. Always the same ones. */
 const pictures = (cap, n) => {
   const t = [], x = []; let left = 10000, i = 0; const noise = k => Math.sin(n * 91.7 + k * 12.9898) * 43758.5453 % 1;
@@ -193,8 +191,6 @@ export function stage({ port = 0, name = 'idle', art = null, pose: look = pose, 
         const list = (k, n, x) => st.set({ set: { ...st.state.set, [k]: [...st.state.set[k].filter(y => y.n !== n), ...x ? [{ n, ...x }] : []] } });
         if (d.do === 'limit') list('limits', d.game, d.fps && { fps: d.fps });
         if (d.do === 'quiet') { list('quiet', d.who, d.on && { cores: d.who === 'der Dev-Container' ? 4 : 1 }); if (st.state.calm.first) st.set({ calm: { ...st.state.calm, held: st.state.set.quiet.map(q => q.n) } }); }
-        if (['go', 'resume'].includes(d.do) && d.grace) { const job = JOB(0, d.do === 'go' ? {} : { dev: d.device || st.state.last.dev }); st.set({ job: soon(job, d.grace) }); setTimeout(() => { if (st.state.job?.grace && !st.state.job.error) st.set({ job: soon(job, d.grace, true) }); }, d.grace * 1000).unref(); return json(200, { job: 7 }); }
-        if (d.do === 'resume') { st.set({ job: JOB(0, { dev: d.device || st.state.last.dev }) }); return json(200, { job: 7 }); }
         if (['go', 'mode', 'play_start', 'play_stop', 'seat_restart', 'play_recover'].includes(d.do)) { st.set({ job: JOB(0, d.do === 'go' ? {} : { kind: 'start', title: 'Polyseat starten', dev: '' }) }); return json(200, { job: 7 }); }
         json(200, { ok: true });
       }); return;

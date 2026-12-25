@@ -44,8 +44,6 @@ enum Do {
         force: bool,
         /// What becomes of the picture where it is now.
         other: Option<Other>,
-        #[serde(default)]
-        grace: u8,
     },
     /// The game that was played last, where it was played last or on another device.
     Resume {
@@ -53,8 +51,6 @@ enum Do {
         #[serde(default)]
         force: bool,
         other: Option<Other>,
-        #[serde(default)]
-        grace: u8,
     },
     /// Ends the picture on a device. The game goes on.
     Leave {
@@ -233,7 +229,6 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
             app: entry,
             force,
             other,
-            grace,
         } => job(screens::go(
             app,
             Go {
@@ -242,14 +237,12 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                 app: entry,
                 force,
                 other,
-                grace,
             },
         )),
         Do::Resume {
             device,
             force,
             other,
-            grace,
         } => {
             let (last, entry) =
                 last::find(app).ok_or("Das Board hat noch nicht gesehen, was du spielst")?;
@@ -261,7 +254,6 @@ fn run(app: &Arc<App>, who: &Who, what: Do) -> Answer {
                     app: Some(entry),
                     force,
                     other,
-                    grace,
                 },
             ))
         }
@@ -823,7 +815,7 @@ mod tests {
         );
         assert!(know(r#"{"do":"settings","home_token":"x"}"#) && know(r#"{"do":"invite"}"#));
         assert!(know(
-            r#"{"do":"go","device":"tv","seat":"seat1","app":1,"force":true,"other":"stay","grace":5}"#
+            r#"{"do":"go","device":"tv","seat":"seat1","app":1,"force":true,"other":"stay"}"#
         ));
         assert!(
             know(r#"{"do":"resume"}"#)

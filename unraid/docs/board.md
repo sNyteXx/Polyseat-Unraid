@@ -8,16 +8,16 @@ the Shield, and the board sends it there. It works **in the home network only**.
 
 ## What it can do
 
-- **One tap from nothing to the picture.** Choose a device and a game: the board starts the play session, the seat, the
-  game and Moonlight on that device, and shows each step while it happens. For the first five seconds it touches nothing,
-  so a tap by mistake costs nothing. Whoever changes their mind later is told that Polyseat comes up all the same, and can
-  send it off again at once.
+- **From nothing to the picture in one go.** Choose a game and hold the button of a device for a moment: the board starts
+  the play session, the seat, the game and Moonlight on that device, and shows each step while it happens. A tap starts
+  nothing, here or anywhere else on the board. Whoever changes their mind is told that Polyseat comes up all the same,
+  and can send it off again at once, or choose another device without waiting.
 - **Move the picture, or show it twice.** While somebody plays, another device takes over and the game goes on. The board
   asks first what becomes of the picture where it is: it ends there, or it stays on both. Another game asks, too.
-- **Go on where it ended.** One tap on *Weiter*, or on *Weiterspielen* behind the app's icon, and the game that was
-  played last opens on the device it was played on last. The address `/?p=go` does the same after three seconds, and
-  `/?p=go&d=DEVICE` does it on one device, for a link or an NFC sticker beside the television. It needs a phone that is
-  signed in.
+- **Go on where it ended.** Hold *Weiter mit …*, and the game that was played last opens on the device it was played on
+  last. *Weiterspielen* behind the app's icon and the address `/?p=go` lead to that game and its devices, and
+  `/?p=go&d=DEVICE` puts one device first, for a link or an NFC sticker beside the television. They start nothing by
+  themselves. It needs a phone that is signed in.
 - **See how a game runs:** its frame rate, every single picture as a line that runs along, what stutters, and a report
   when it is over, with pictures of where in the game that was. A minute can be measured by itself, and reports can be put
   beside each other. In the *Cockpit* the phone stands next to the screen and shows nothing but that.
@@ -145,6 +145,12 @@ helper and never got one, the board does what it does by hand.
 
 By hand on an Android tablet, a shortcut on the home screen is the short way: hold a game in Moonlight and choose *Create
 shortcut*. One tap on it, as soon as the board says that the seat is ready, opens the seat with that game.
+
+Whoever opens the desktop there instead of the game gets the game all the same: the board starts it as soon as the
+picture has arrived, and it does not say that it is done before the game runs. The desktop has Steam start anew, which
+takes half a minute, and a game that asks for Steam in between would be lost. So every start waits until Polyseat's
+script is through with that (`polyseat-steam.lock` in the seat). If another game is open there, it is left alone, and the
+board says which one that is.
 
 On a PC Moonlight can be behind other windows. Whoever taps the device that has the picture already gets it to the front
 there (helper for Windows from version 2 on). Android needs nothing like that: Moonlight ends its stream as soon as
@@ -301,6 +307,9 @@ is to be seen in the game.
 - It costs the game 1 to 3 µs of processor time for each picture, so 0.02 to 0.04 % at 120 a second. What has been read
   is given back at once, and the log goes when its program ends.
 - **Off** is under *System*, *FPS messen*. The programs stop writing within seconds.
+- A game whose start script sets `MANGOHUD_CONFIG` never reads that file. It has no numbers, no reports and no limit, and
+  the board says so after a minute and a half. With `read_cfg` in front of the other words in that variable MangoHud
+  reads both, and what the variable says wins.
 
 What the numbers mean:
 
@@ -522,8 +531,8 @@ controller's own word for programs, `play.last.t` is the sentence.
 | `play_start`, `play_stop`, `play_recover` | |
 | `play_extend`, `sleep` | `minutes`. The answer of the first has the new end in `until`, and `last` when the 24 h are used up. `sleep` with 0 ends the timer |
 | `mode` | `to`: `polyseat`, `vm` or `frei` |
-| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves. `grace`: if Polyseat is off, nothing is touched for so many seconds (30 at most), and `cancel` costs nothing until then |
-| `resume` | `device`?: the game in `last` once more, where it was or there. `force`, `other` and `grace` as with `go` |
+| `go` | `device`, `seat`, `app`?: the picture goes there, whatever has to be started for it. `force`: what runs may end. `other`: what becomes of the picture where it is now, `leave` or `stay`; with `force` alone it leaves |
+| `resume` | `device`?: the game in `last` once more, where it was or there. `force` and `other` as with `go` |
 | `leave` | `seat`, `device`?: the picture ends there, the game goes on |
 | `cancel`, `dismiss` | the job that runs, or the one that failed |
 | `seat_start`, `seat_stop`, `seat_restart`, `seat_update`, `steam_refresh`, `kill_game` | `seat` |
@@ -654,7 +663,11 @@ Seen on a real server on 24 December 2026:
   seconds each. The report on the first fourteen minutes had its figures, those of the card, and all three devices.
 - Two starts called off within three seconds. Polyseat came up all the same, as the board had said, and was sent off with
   *Wieder ausschalten*. That took a minute and fifty seconds, and other programs had lost the card for it, because a start
-  cannot be stopped halfway. That is why the first five seconds touch nothing now.
+  cannot be stopped halfway. Five seconds in which nothing was touched did not help: the next day one went to the wrong
+  device all the same. So a start has to be held now.
+- A game that the board was to start on a tablet, where the desktop was opened by hand. The board said that all was done,
+  and the game never came. An order to start it into the open picture had it there twenty seconds later, and that is what
+  the board does by itself now.
 
 And in a session on the processor's graphics, with Sunshine's build 1.3 in the seat, two small clients that speak
 Moonlight's language, and a test program that draws a cube:
@@ -688,8 +701,9 @@ What the first day showed and no stand-in had, all of it put right since: polyse
 refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look
 at Sunshine's port for a viewer; it lists every input of a keyboard; a job that is called off does not take the session
 back; a television can have two Moonlights, of which only one is paired; most games never hear of a controller that
-comes back to a seat; and Polyseat refuses one in five of those that come with a stream. The stand-ins behave like that
-now.
+comes back to a seat; Polyseat refuses one in five of those that come with a stream; a finger that is lifted after it has
+held a button is a tap on whatever lies under it by then; and a browser that is busy takes a tap for a hold if the page
+trusts its own clock. The stand-ins behave like that now.
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 

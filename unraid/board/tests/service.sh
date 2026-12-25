@@ -4,11 +4,13 @@
 # cargo, node, curl, openssl, unshare and ip; the page itself is tested too if PLAYWRIGHT and CHROME say where they are.
 #
 #     service.sh [part of a test's name]...
+#
+# Several can run at the same time if each has a directory of its own in CERTS.
 set -euo pipefail
 board=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 target=${CARGO_TARGET_DIR:-$board/target}
 work=$target/service-test
-export CERTS=$target/service-certs HASH=0123456789abcdef0123456789abcdef01234567
+export CERTS=${CERTS:-$target/service-certs} HASH=0123456789abcdef0123456789abcdef01234567
 mkdir -p "$work"
 rsync -a --delete --exclude /target --exclude /crates/seatio --exclude /tests "$board/" "$work/"
 mkdir -p "$work/crates/seatio"
@@ -20,7 +22,7 @@ bash "$board/tests/certs.sh" "$CERTS" "$HASH"
 export NODE_EXTRA_CA_CERTS=$CERTS/ca.pem
 # What the app for Android says and understands is tested too if there is a JDK. It needs no Android.
 if command -v javac > /dev/null; then
-  export TALK=$target/service-talk
+  export TALK=$CERTS-talk
   mkdir -p "$TALK"
   rm -f "$TALK/trust.p12"
   javac -encoding UTF-8 -sourcepath "$board/helper/android/src" -d "$TALK" "$board/helper/android/test/real/Talk.java"

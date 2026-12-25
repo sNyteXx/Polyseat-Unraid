@@ -74,6 +74,7 @@ function quietView(s, f) {
   const why = f?.why || 'idle';
   if (why === 'off') return h`<div class="why" data-key="why"><b>FPS messen ist aus</b><small>Eingeschaltet schreibt der Seat mit, wie lange jedes Bild braucht. Im Spiel siehst du davon nichts.</small><button class="pill" data-act="fps">Einschalten</button></div>`;
   if (why === 'own') return h`<div class="why" data-key="why"><b>Hier misst schon jemand anders</b><small>MangoHud ist auf ${s.label} von Hand eingestellt, und das Board lässt es so.</small></div>`;
+  if (why === 'wait' && s.game && now() - s.game.since > 90) return h`<div class="why" data-key="why"><b>${s.game.n} zeigt keine FPS</b><small>Meist bringt das Spiel eigene Einstellungen für MangoHud mit (MANGOHUD_CONFIG in seinem Startbefehl). Dann hört es nicht auf die vom Board.</small></div>`;
   if (why === 'wait') return h`<div class="why" data-key="why"><b>Noch kein Spiel zu sehen</b><small>Sobald eins läuft, steht hier jedes einzelne Bild.</small></div>`;
   return h`<div class="why" data-key="why"><b>${on(s) ? 'Gerade schaut niemand zu' : `${s.label} ist aus`}</b><small>Sobald du ein Spiel auf einem Gerät spielst, siehst du hier live, wie flüssig es läuft. Danach steht hier eine Auswertung.</small></div>`;
 }
@@ -170,27 +171,20 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && co
 
 // ------------------------------------------------------------------ the last game again
 /* What was played last, if it can be brought back: the game, its seat and the device it goes to. */
-function lastOne(to) { const l = S.last, s = l && seats().find(x => x.n === l.seat), d = l && (dev(to) || dev(l.dev)); return s && d ? { l, s, d, g: entry(s, l.app) || { n: l.n, art: '' } } : null; }
+function lastOne(to) { const l = S.last, s = l && seats().find(x => x.n === l.seat), d = l && (dev(to) || dev(l.dev)); return s && d ? { l, s, d, g: entry(s, l.app) || { id: l.app, n: l.n, art: '' } } : null; }
 function lastTile() {
   const x = lastOne(); if (!x) return '';
-  return h`<button class="cont" data-key="cont" data-act="resume"${(busy() || U.link !== 'on') && h` disabled`}>${cover(x.s, x.g)}${cover(x.s, x.g)}<span><b>Weiter mit ${x.g.n}</b><small>${onto(x.d)}, zuletzt ${when(x.l.at)}</small></span>${ic('play', 26)}</button>`;
+  return h`<button class="cont" data-key="cont" ${begins(x.d.id, x.s.n, x.g.id)}${(busy() || U.link !== 'on') && h` disabled`}>${cover(x.s, x.g)}<i></i>${cover(x.s, x.g)}<span><b>Weiter mit ${x.g.n}</b><small>${onto(x.d)}, ${KEEP}</small></span>${ic('play', 26)}</button>`;
 }
-/* The shortcut of the app's icon starts it by itself. Whoever has hit it by accident has three seconds. */
-const HASTE = 3000;
-SHEETS.resume = x => {
-  const y = lastOne(x.dev); if (!y) return h`<p>Das geht gerade nicht.</p>`; const more = near(y.s, 4).filter(d => d !== y.d).slice(0, 3);
-  return h`<div class="top">${cover(y.s, y.g)}<div><h1>${y.g.n}</h1><p class="sub">Geht gleich weiter</p></div></div><button class="go main fuse" data-act="resume" data-dev="${y.d.id}"><i></i>${ic(y.d.kind, 20)}<span>${onto(y.d)}</span></button>
-    ${more.length > 0 && h`<h2>Oder woanders</h2><div class="send">${more.map(d => h`<button class="go" data-act="resume" data-dev="${d.id}">${ic(d.kind, 20)}<span>${d.n}</span></button>`)}</div>`}<button class="pill quiet" data-act="nope">Abbrechen</button>`;
-};
 /* Where a shortcut or a notification leads, as soon as the service has said what there is. */
 function follow() {
   const x = U.later; if (!x || U.link !== 'on' || !S.play || Date.now() > x.until) return;
   if (x.p === 'plays') { if (!S.plays) return; U.later = null; const p = plays()[0]; if (p && now() - p.end < 86400) ACTS.play({ v: p.id }); return; }
   if (S.last === undefined) return; U.later = null; const y = lastOne(x.d); if (!y) return toast('Das Board hat noch nicht gesehen, was du spielst', true); if (busy()) return;
   if (on(y.s) && y.s.streams.includes(y.d.id) && (y.s.game?.g ?? y.s.app?.id) === y.l.app) return toast(`${y.g.n} läuft schon am ${y.d.n}`);
-  open('resume', { dev: y.d.id }); const mine = U.sheet; setTimeout(() => { if (U.sheet === mine && !document.hidden) ACTS.resume({ dev: y.d.id }); }, HASTE);
+  // It only leads there. Whoever has hit the shortcut by accident has started nothing.
+  open('game', { seat: y.s.n, id: y.g.id, dev: y.d.id });
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden && U.sheet?.k === 'resume') shut(); });
 
 // ------------------------------------------------------------------ actions
 /* The phone that has asked for a measurement shows what came out. */
@@ -214,8 +208,4 @@ Object.assign(ACTS, {
   // Whoever has just measured several wants to see those.
   compare: () => { const fresh = plays().filter(p => p.test && now() - p.end < 3 * 3600).slice(0, 6); U.marks = U.marks ? null : fresh.length > 1 ? fresh.map(p => p.id) : []; }, against: d => { shut(); U.marks = [+d.v]; U.view = 'fps'; tab('seats'); },
   mark: d => { const id = +d.v; U.marks = U.marks.includes(id) ? U.marks.filter(x => x !== id) : [...U.marks, id].slice(-6); buzz(8); }, beside: () => { open('compare', { ids: U.marks }); },
-  resume: async d => {
-    const y = lastOne(d.dev); if (!y) return; const { l, s } = y, to = y.d.id, thought = U.sheet?.k === 'resume'; buzz([20, 40, 60]); shut(); keep.seat = s.n; keep.dev[s.n] = to; used(s.n, l.app);
-    const r = await api('resume', { ...(to !== l.dev && { device: to }), ...(!thought && think()) }); if (r) U.sent = { job: r.job, args: { device: to, seat: s.n, app: l.app } };
-  }, nope: () => shut(),
 });

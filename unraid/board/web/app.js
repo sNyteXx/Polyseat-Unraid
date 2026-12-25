@@ -264,15 +264,20 @@ function jobView(j) {
   const at = j.steps.findIndex(s => s.s === 'now' || s.s === 'fail'), s = j.steps[at], next = j.steps[at + 1], spent = s ? now() - s.at : 0;
   const left = j.steps.reduce((a, x, i) => a + (x.s === 'wait' ? x.e : i === at ? Math.max(0, x.e - spent) : 0), 0);
   const bars = h`<div class="bars">${j.steps.map((x, i) => h`<i class="${x.s}" style="flex-grow:${Math.max(3, x.e)};${i === at && x.s === 'now' && `--w:${clamp(1 - Math.exp(-spent / x.e * 1.6), 0.04, 0.96).toFixed(2)}`}"></i>`)}</div>`;
-  if (j.error) return h`<div class="job">${bars}<b>${j.stays || !s ? j.title : s.t}</b><p class="err" role="alert">${j.error}</p><div class="btns">${j.stays ? h`<button class="pill" data-act="undo">Wieder ausschalten</button>` : j.kind === 'go' && U.sent?.job === j.id && h`<button class="pill" data-act="again">Noch mal</button>`}<button class="pill quiet" data-act="dismiss">Schließen</button></div></div>`;
-  return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet${j.grace > 0 && ' fuse'}" data-act="cancel">${j.grace > 0 && h`<i style="animation-duration:${j.grace}s"></i>`}<span>Doch nicht</span></button>`}</div>`;
+  if (j.error) return h`<div class="job">${bars}<b>${j.stays || !s ? j.title : s.t}</b><p class="err" role="alert">${j.error}</p><div class="btns">${j.stays ? h`<button class="pill" data-hold="undo"><i></i><span>Wieder ausschalten</span></button>` : j.kind === 'go' && U.sent?.job === j.id && h`<button class="pill" ${begins(U.sent.device, U.sent.seat, U.sent.app)}><i></i><span>Noch mal</span></button>`}<button class="pill quiet" data-act="dismiss">${j.stays ? 'Neu wählen' : 'Schließen'}</button></div></div>`;
+  return h`<div class="job">${bars}<b>${j.done ? 'Fertig' : s?.t || 'Einen Moment'}</b>${j.hint ? h`<p class="hint" role="alert">${j.hint}</p>` : h`<p class="next"><span>${next ? `danach: ${next.t}` : ''}</span><span>${!j.done && left > 4 ? `noch etwa ${dur(Math.ceil(left / 5) * 5)}` : ''}</span></p>`}${j.kind === 'go' && !j.done && h`<button class="pill quiet" data-act="cancel">Doch nicht</button>`}</div>`;
 }
-function sendRow(s, g, act = 'go') {
+/* What a button carries that starts something on a device. It has to be held: a start takes two minutes, cannot be stopped
+   halfway, and whoever computes on the card loses it. */
+const begins = (d, s, app) => h`data-hold="go" data-own="polyseat" data-dev="${d}" data-seat="${s}" data-app="${app ?? ''}"`, KEEP = 'halten zum Starten';
+/* And one that only brings the picture of something that runs to another device. For that a tap is enough. */
+const moves = (d, s, app) => h`data-act="go" data-dev="${d}" data-seat="${s}" data-app="${app ?? ''}"`;
+function sendRow(s, g) {
   const all = screens(s), list = near(s, 3), can = !busy() && U.link === 'on';
   // The rest waits behind an arrow. If three are here and the rest has never met this seat, the names need its room more.
   const more = all.length > list.length && (list.length < 3 || !all[0].seats.includes(s.n) || all[3].seats.includes(s.n));
   if (!list.length) return h`<p class="none">Noch kein Gerät gekoppelt. Öffne Moonlight auf dem Gerät und wähle ${s.label}, dann fragt das Board hier nach der PIN.</p>`;
-  return h`<div class="send">${list.map((d, i) => h`<button class="go${!i && ' main'}${!d.seats.includes(s.n) && ' far'}" data-key="${d.id}" data-act="${act}" data-dev="${d.id}" data-seat="${s.n}" data-app="${g?.id ?? ''}"${!can && h` disabled`}>${ic(d.kind, 20)}<span>${i ? d.n : onto(d)}</span></button>`)}${more && h`<button class="go" style="flex:0 0 54px" data-key="more" data-act="more" data-seat="${s.n}" data-app="${g?.id ?? ''}" aria-label="Weitere Geräte">${ic('go')}</button>`}</div>`;
+  return h`<div class="send">${list.map((d, i) => h`<button class="go${!i && ' main'}${!d.seats.includes(s.n) && ' far'}" data-key="${d.id}" ${begins(d.id, s.n, g?.id)}${!can && h` disabled`}><i></i>${ic(d.kind, 20)}<span>${i ? d.n : h`${onto(d)}<small>${KEEP}</small>`}</span></button>`)}${more && h`<button class="go" style="flex:0 0 54px" data-key="more" data-act="more" data-seat="${s.n}" data-app="${g?.id ?? ''}" aria-label="Weitere Geräte">${ic('go')}</button>`}</div>`;
 }
 function startView() {
   const s = seat(), g = s && chosen(s);
@@ -285,7 +290,7 @@ function startView() {
 function runView() {
   const p = S.play, rows = seats().filter(s => s.state !== 'absent').map(s => {
     const d = on(s) && !s.streams.length && screens(s).find(x => x.seats.includes(s.n)), wait = !on(s) && (s.busy || s.state !== 'stopped');
-    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && !rate(s) && ic('go')}</button>${rate(s) > 0 && h`<button class="live" data-act="live" data-v="${s.n}" aria-label="${rate(s)} FPS, ansehen"><b>${rate(s)}</b><small>FPS</small></button>`}${on(s) ? d && h`<button class="pill" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app=""${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-act="seaton" data-v="${s.n}"${(wait || busy()) && h` disabled`}>Starten</button>`}</div>`;
+    return h`<div class="srow${on(s) && ' on'}" data-key="${s.n}"><button data-act="open" data-v="${s.n}"><em>${num(s)}</em><span><b>${on(s) ? what(s) : wait ? LONG[s.state] || 'Einen Moment' : 'Aus'}</b><small>${on(s) ? s.off ? `läuft bis ${clock(s.off)}` : where(s) : s.error || (wait ? !LONG[s.state] && s.busy : 'startet beim Senden mit')}</small></span>${on(s) && !d && !rate(s) && ic('go')}</button>${rate(s) > 0 && h`<button class="live" data-act="live" data-v="${s.n}" aria-label="${rate(s)} FPS, ansehen"><b>${rate(s)}</b><small>FPS</small></button>`}${on(s) ? d && h`<button class="pill" ${moves(d.id, s.n)}${busy() && h` disabled`}>${onto(d)}</button>` : h`<button class="pill" data-hold="seaton:${s.n}"${(wait || busy()) && h` disabled`}><i></i><span>Starten</span></button>`}</div>`;
   });
   return h`${!seats().some(s => s.streams.length || s.game) && lastTile()}${rows}<div class="pair"><button class="tile${p.sleep && ' lit'}" data-act="sheet" data-v="sleep">${ic('moon')}<span>Sleep-Timer<small>${p.sleep ? `aus um ${clock(p.sleep)}` : 'aus'}</small></span></button><button class="tile" data-act="extend" data-v="60"${(!p.extend || !p.until) && h` disabled`}>${ic('later')}<span>1 Stunde länger<small>${p.until ? `bis ${clock(p.until + 3600)}` : 'ohne festes Ende'}</small></span></button></div>`;
 }
@@ -295,7 +300,8 @@ function mid() {
   if (!p) return part('mid', '');
   if (j && (!j.done || U.saw === j.id)) return part('mid', jobView(j));
   if (p === 'recover') return part('mid', h`<p class="none">${S.play.reason || 'Es sind noch Reste der letzten Session da.'}</p><button class="pill" data-act="recover">Aufräumen</button>`);
-  part('mid', p === 'idle' ? startView() : p === 'running' ? runView() : h`<div class="slide" style="margin:12px auto"></div>`);
+  // While it comes up there is time to choose, and what is chosen then waits for it.
+  part('mid', ['idle', 'starting'].includes(p) ? startView() : p === 'running' ? runView() : h`<div class="slide" style="margin:12px auto"></div>`);
 }
 function modes() {
   const p = state(), own = S.gpu?.owner, run = p === 'running', idle = p === 'idle', vm = own === 'vm', free = (idle || run) && !busy() && !S.gpu?.moving && U.link === 'on';
@@ -345,8 +351,8 @@ function restView(s) {
   if (!s) return h`<b>Kein Seat eingerichtet</b>`;
   if (s.busy || ['starting', 'stopping', 'building'].includes(s.state)) return h`<b>${LONG[s.state] || s.busy || 'Einen Moment'}</b><small>${s.pct != null && `${s.pct} %`}</small><div class="slide"></div>`;
   if (s.state === 'absent') return h`<b>${s.label} ist noch nicht gebaut</b><small>Das geht in Unraid auf der Seite von Polyseat.</small>`;
-  if (s.state === 'error') return h`<b>${s.label} hat einen Fehler</b><small>${s.error}</small><button class="pill" data-act="seaton" data-v="${s.n}">Noch mal starten</button>`;
-  if (state() === 'running') return h`<b>${s.label} ist aus</b><button class="pill" data-act="seaton" data-v="${s.n}"${busy() && h` disabled`}>Starten</button>`;
+  if (s.state === 'error') return h`<b>${s.label} hat einen Fehler</b><small>${s.error}</small><button class="pill" data-hold="seaton:${s.n}"><i></i><span>Noch mal starten</span></button>`;
+  if (state() === 'running') return h`<b>${s.label} ist aus</b><button class="pill" data-hold="seaton:${s.n}"${busy() && h` disabled`}><i></i><span>Starten</span></button>`;
   return h`<b>${s.label} ist aus</b><small>Such dir ein Spiel aus und schick es auf ein Gerät. Polyseat startet dann mit.</small><button class="pill" data-act="view" data-v="games">Spiele ansehen</button>`;
 }
 function seatsPage() {
@@ -365,7 +371,7 @@ function seatsPage() {
   if (v === 'games') { const run = s.game?.g ?? entryOf(s)?.id; part('wall', games(s).length ? games(s).map(g => h`<button data-key="${s.n}-${g.id}" data-act="pick" data-v="${g.id}" class="${up && g.id === run && 'on'}">${cover(s, g)}<span>${g.n}</span></button>`) : h`<p class="none" style="grid-column:1/-1">Hier ist noch kein Spiel eingetragen.</p>`); }
   if (v === 'fps') fpsView(s);
   const list = near(s, 4).sort((a, b) => a.id < b.id ? -1 : 1);
-  part('to', list.length ? h`<h2>Bild auf</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" data-act="go" data-dev="${d.id}" data-seat="${s.n}" data-app="" aria-pressed="${up && s.streams.includes(d.id)}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>${up && s.streams.length > 0 && h`<button class="end" data-act="leave" data-v="${s.n}" aria-label="Bild beenden"${busy() && h` disabled`}>${ic('close', 19)}</button>`}` : '');
+  part('to', list.length ? h`<h2${!up && h` class="wide"`}>${up ? 'Bild auf' : 'Zum Starten gedrückt halten'}</h2><div class="seg">${list.map(d => h`<button data-key="${d.id}" ${up ? moves(d.id, s.n) : begins(d.id, s.n)} aria-pressed="${up && s.streams.includes(d.id)}" class="${!d.seats.includes(s.n) && 'far'}"${(busy() || s.state === 'absent') && h` disabled`}>${!up && h`<i></i>`}${ic(d.kind, 19)}<span>${d.n}</span></button>`)}</div>${up && s.streams.length > 0 && h`<button class="end" data-act="leave" data-v="${s.n}" aria-label="Bild beenden"${busy() && h` disabled`}>${ic('close', 19)}</button>`}` : '');
   const hold = (k, i, t) => h`<button data-key="${k}" data-hold="${k}:${s.n}"${!(can && (k !== 'kill' || s.game)) && h` disabled`}><i></i>${ic(i)}<span>${t}<small>halten</small></span></button>`, tap = (k, i, t, sub, no) => h`<button data-key="${k}" data-act="${k}" data-v="${s.n}"${(!can || no) && h` disabled`}>${ic(i)}<span>${t}${sub && h`<small>${sub}</small>`}</span></button>`;
   part('acts', v !== 'win' ? '' : [hold('kill', 'stop', 'Spiel beenden'), hold('restart', 'restart', 'Seat neu starten'), tap('steam', 'loop', 'Steam neu laden', '', !!s.game), hold('off', 'power', 'Seat ausschalten'), tap('fit', 'fit', 'Bild anpassen', '', !s.streams.length), tap('update', 'up', 'Aktualisieren', !(s.updates > 0) ? 'alles aktuell' : s.game || s.streams.length ? 'nach dem Spielen' : `${s.updates} Updates`, !(s.updates > 0) || s.game || s.streams.length)]);
 }
@@ -484,8 +490,9 @@ const SHEETS = {
   sleep: () => h`<h1>Sleep-Timer</h1><p class="sub">${S.play?.sleep ? `Polyseat beendet sich um ${clock(S.play.sleep)}. Fünf Minuten vorher fragt das Handy, ob du noch wach bist.` : 'Danach beendet sich Polyseat, und die KI bekommt die GPU zurück.'}</p><div class="pair">${[30, 60, 90, 120].map(m => h`<button class="tile" data-act="sleep" data-v="${m}">${ic('moon')}<span>${m < 60 ? `${m} min` : `${de(m / 60, m % 60 ? 1 : 0)} h`}<small>bis ${clock(now() + m * 60)}</small></span></button>`)}</div>${S.play?.sleep && h`<button class="pill quiet" data-act="sleep" data-v="0">Timer ausschalten</button>`}`,
   game: x => {
     const s = seats().find(y => y.n === x.seat), g = entry(s, x.id); if (!g) return h`<p>Diesen Eintrag gibt es nicht mehr.</p>`;
-    const here = on(s) ? s.streams.map(dev).filter(Boolean) : [];
-    return h`<div class="top">${cover(s, g)}<div><h1>${g.n}</h1><p class="sub">${s.label}${on(s) && `, ${where(s)}`}</p></div></div>${here.length ? h`<button class="go main" data-act="launch" data-seat="${s.n}" data-v="${g.id}">${ic(here[0].kind, 20)}<span>Am ${both(here.map(d => d.n))} starten</span></button><h2>Oder woanders</h2>` : ''}<div class="ways">${screens(s).filter(y => !here.includes(y)).map(y => h`<button data-act="go" data-dev="${y.id}" data-seat="${s.n}" data-app="${g.id}">${ic(y.kind)}<span>${onto(y)}<small>${!y.seats.includes(s.n) ? `noch nicht mit ${s.label} gekoppelt` : BY[y.by]}</small></span></button>`)}</div>${!screens(s).length && sendRow(s, g)}`;
+    const here = on(s) ? s.streams.map(dev).filter(Boolean) : [], runs = on(s) && (s.game?.g ?? entryOf(s)?.id) === g.id, all = screens(s).filter(y => !here.includes(y)).sort((a, b) => (b.id === x.dev) - (a.id === x.dev));
+    // What runs already only changes the screen.
+    return h`<div class="top">${cover(s, g)}<div><h1>${g.n}</h1><p class="sub">${s.label}${on(s) && `, ${where(s)}`}</p></div></div>${here.length && !runs ? h`<button class="go main" data-hold="launch" data-seat="${s.n}" data-app="${g.id}"><i></i>${ic(here[0].kind, 20)}<span>Am ${both(here.map(d => d.n))}<small>${KEEP}</small></span></button>` : ''}${all.length > 0 && h`<h2>${runs ? 'Bild auf' : here.length ? 'Oder woanders' : 'Zum Starten gedrückt halten'}</h2>`}<div class="ways">${all.map(y => h`<button data-key="${y.id}" ${runs ? moves(y.id, s.n, g.id) : begins(y.id, s.n, g.id)}>${!runs && h`<i></i>`}${ic(y.kind)}<span>${onto(y)}<small>${!y.seats.includes(s.n) ? `noch nicht mit ${s.label} gekoppelt` : BY[y.by]}</small></span></button>`)}</div>${!screens(s).length && sendRow(s, g)}`;
   },
   device: x => {
     const d = dev(x.id); if (!d) return h`<p>Dieses Gerät gibt es nicht mehr.</p>`;
@@ -523,14 +530,12 @@ const ask = (text, ways = 'Ja') => new Promise(done => { if (U.sheet) { U.sheet.
 async function services() { const x = U.sheet; if ((x.by ?? dev(x.id)?.by) !== 'home' || x.services || !S.set?.home?.set) return; x.services = []; const r = await api('home_services'); if (r && U.sheet === x) { x.services = r.services; paint(); } }
 
 // ------------------------------------------------------------------ actions
-/* While Polyseat is off, one tap sets a lot in motion that cannot be stopped halfway. For some seconds nothing happens yet. */
-const think = () => state() === 'idle' ? { grace: 5 } : {};
 async function go(device, s, app) {
   const st = seats().find(x => x.n === s); if (!st) return;
   buzz([20, 40, 60]); shut();
   keep.seat = s; keep.dev[s] = device; if (app) used(s, app); save();
-  const args = { device, seat: s, ...(app && { app }) }, r = await api('go', { ...args, ...think() });
-  if (r) U.sent = { job: r.job, args };
+  const r = await api('go', { device, seat: s, ...(app && { app }) });
+  if (r) U.sent = { job: r.job, device, seat: s, app };
 }
 function used(s, app) { keep.app[s] = app; keep.used[s] = [app, ...(keep.used[s] || []).filter(x => x !== app)].slice(0, 8); save(); }
 const said = async (name, args, text) => { const r = await api(name, args); if (r && text) { buzz(15); toast(text); } return r; };
@@ -547,11 +552,10 @@ async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Ko
 const ACTS = {
   tab: d => tab(d.v), seat: d => { keep.seat = d.v; U.view = null; save(); }, open: d => { keep.seat = d.v; U.view = null; save(); tab('seats'); }, view: d => { U.view = d.v; }, chart: d => { U.chart = d.v; },
   game: d => { keep.app[seat().n] = +d.v; save(); buzz(8); }, pick: d => open('game', { seat: seat().n, id: +d.v }), more: d => open('game', { seat: d.seat, id: +d.app }),
-  go: d => go(d.dev, d.seat, +d.app || undefined), again: async () => { const x = U.sent?.args; if (x) { await api('dismiss'); go(x.device, x.seat, x.app); } }, cancel: () => api('cancel'), undo: async () => { await api('dismiss'); api('play_stop'); }, dismiss: () => api('dismiss'),
-  launch: async d => { shut(); const g = entry(seats().find(s => s.n === d.seat), +d.v); if (await said('launch', { seat: d.seat, app: +d.v }, `${g?.n} startet`)) used(d.seat, +d.v); },
+  go: d => go(d.dev, d.seat, +d.app || undefined), cancel: () => api('cancel'), dismiss: () => api('dismiss'),
   recover: () => api('play_recover'), extend: async d => { const r = await api('play_extend', { minutes: +d.v }); if (r) { buzz(15); toast(`Verlängert bis ${clock(r.until)}${r.last ? '. Länger als 24 Stunden läuft keine Session' : ''}`); } },
   sleep: async d => { shut(); const r = await api('sleep', { minutes: +d.v }); if (r) toast(r.sleep ? `Polyseat geht um ${clock(r.sleep)} schlafen` : 'Der Sleep-Timer ist aus'); },
-  seaton: d => said('seat_start', { seat: d.v }, 'Der Seat fährt hoch'), steam: d => said('steam_refresh', { seat: d.v }, 'Steam lädt neu'), fit: d => said('fit', { seat: d.v }, 'Das Bild passt sich an'),
+  steam: d => said('steam_refresh', { seat: d.v }, 'Steam lädt neu'), fit: d => said('fit', { seat: d.v }, 'Das Bild passt sich an'),
   leave: async d => { const s = seats().find(x => x.n === d.v), one = dev(s.streams[0]); if (s.streams.length > 1 || await ask(`Das Bild ${one ? `am ${one.n}` : 'dort'} beenden?${s.game ? ` ${s.game.n} läuft weiter.` : ''}`, 'Bild beenden')) api('leave', { seat: s.n }); },
   update: async d => { const s = seats().find(x => x.n === d.v); if (await ask(`${s.label} aktualisiert ${s.updates} Programme. Das dauert ein paar Minuten, so lange sollte dort niemand spielen.`, 'Aktualisieren')) api('seat_update', { seat: d.v }); },
   shut: async d => { const s = seat(), w = s.windows.find(x => x.id === +d.v); if (w && await ask(`»${named(s, w)}« schließen? ${w.a === 'gamescope' ? 'Das beendet Steam auf diesem Seat, auch ein laufendes Spiel.' : 'Was dort nicht gespeichert ist, geht verloren.'}`, 'Schließen')) said('close_window', { seat: s.n, id: w.id }); },
@@ -593,27 +597,40 @@ function unite(twin, d) {
   return said('device_save', { id: a.id, name: twin.n, kind: a.kind, clients: [...a.clients, ...b.clients], by: a.by, addr: a.addr, service: a.service }, `${twin.n} steht jetzt nur noch einmal hier`);
 }
 
-/* Everything that costs somebody their game has to be held, not tapped. */
-const HOLD = 850, HOLDS = { mode: to => api('mode', { to }), kill: s => said('kill_game', { seat: s }, 'Das Spiel ist beendet'), restart: s => api('seat_restart', { seat: s }), off: s => said('seat_stop', { seat: s }, 'Der Seat fährt herunter') };
+/* Everything that starts something or costs somebody their game has to be held, not tapped. */
+const HOLD = 850, HOLDS = {
+  go: (_, d) => go(d.dev, d.seat, +d.app || undefined), seaton: s => said('seat_start', { seat: s }, 'Der Seat fährt hoch'), undo: async () => { await api('dismiss'); api('play_stop'); },
+  launch: async (_, d) => { shut(); const g = entry(seats().find(s => s.n === d.seat), +d.app); if (await said('launch', { seat: d.seat, app: +d.app }, `${g?.n} startet`)) used(d.seat, +d.app); },
+  mode: to => api('mode', { to }), kill: s => said('kill_game', { seat: s }, 'Das Spiel ist beendet'), restart: s => api('seat_restart', { seat: s }), off: s => said('seat_stop', { seat: s }, 'Der Seat fährt herunter'),
+};
 (() => {
-  let el = null, t0 = 0, raf = 0;
+  // When the finger came, how long it has rested as far as the page has seen it, and when it last looked.
+  let el = null, id = null, t0 = 0, rests = 0, was = 0, raf = 0, up = -1e9;
+  const drop = () => { const e = el; el = null; cancelAnimationFrame(raf); e?.classList.remove('held'); e?.style.removeProperty('--h'); if (e) Chip.set({ charge: 0 }); return e; };
   const end = done => {
-    if (!el) return; const e = el; el = null; cancelAnimationFrame(raf); e.classList.remove('held'); e.style.removeProperty('--h'); Chip.set({ charge: 0 });
-    if (done) { const [f, a] = e.dataset.hold.split(':'); buzz([30, 40, 60]); HOLDS[f](a); } else { e.classList.remove('nudge'); void e.offsetWidth; e.classList.add('nudge'); toast('Gedrückt halten'); }
+    const e = drop(); if (!e) return; const [f, a] = e.dataset.hold.split(':');
+    if (done) { buzz([30, 40, 60]); HOLDS[f](a, e.dataset); } else { e.classList.remove('nudge'); void e.offsetWidth; e.classList.add('nudge'); toast(['go', 'launch', 'seaton'].includes(f) ? 'Zum Starten gedrückt halten' : 'Gedrückt halten'); }
   };
   const run = () => {
-    if (!el) return; const p = clamp((performance.now() - t0) / HOLD); el.style.setProperty('--h', p.toFixed(3));
+    // What has gone from under the finger is not wanted any more.
+    if (!el?.isConnected) return void drop();
+    // A browser that was busy tells late that the finger has gone. What it has slept through does not count, or a tap would be a hold.
+    const t = performance.now(); rests += Math.min(t - was, 100); was = t; const p = clamp(rests / HOLD); el.style.setProperty('--h', p.toFixed(3));
     if (el.dataset.own && state() !== 'running') Chip.set({ charge: p, chargeOwner: el.dataset.own });
     if (p >= 1) end(true); else raf = requestAnimationFrame(run);
   };
-  const begin = e => { const b = e.target.closest('[data-hold]'); if (!b || b.disabled || el) return; el = b; t0 = performance.now(); b.classList.remove('nudge'); b.classList.add('held'); buzz(10); run(); };
-  document.addEventListener('pointerdown', e => { if (e.button === 0) begin(e); });
-  // Held long enough counts even if the browser was too busy to draw the last frame.
-  addEventListener('pointerup', () => end(el && performance.now() - t0 >= HOLD));
-  for (const n of ['pointercancel', 'blur']) addEventListener(n, () => end(false));
+  const begin = e => { const b = e.target.closest('[data-hold]'); if (!b || b.disabled || el) return; el = b; id = e.pointerId; t0 = e.timeStamp; rests = 0; was = performance.now(); b.classList.remove('nudge'); b.classList.add('held'); buzz(10); run(); };
+  document.addEventListener('pointerdown', e => { up = -1e9; if (e.button === 0) begin(e); });
+  // Once it has gone, it is known exactly for how long it was there.
+  addEventListener('pointerup', e => { if (e.pointerId !== id) return; id = null; up = performance.now(); end(el && e.timeStamp - t0 >= HOLD); });
+  // Lifting the finger is a tap on whatever lies under it by then: "Doch nicht", once the start has begun.
+  addEventListener('click', e => { if (performance.now() - up < 400) { e.preventDefault(); e.stopPropagation(); } }, true);
+  // The finger was on its way elsewhere, down a list for example, or has slid off. That needs no word.
+  for (const n of ['pointercancel', 'blur']) addEventListener(n, drop);
+  addEventListener('pointermove', e => { if (!el || e.pointerId !== id) return; const r = el.getBoundingClientRect(), m = 16; if (e.clientX < r.left - m || e.clientX > r.right + m || e.clientY < r.top - m || e.clientY > r.bottom + m) drop(); });
   document.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('[data-hold]')) { e.preventDefault(); if (!e.repeat) begin(e); } });
-  document.addEventListener('keyup', () => end(el && performance.now() - t0 >= HOLD));
-  document.addEventListener('contextmenu', e => { if (e.target.closest('.app') && !e.target.closest('input')) e.preventDefault(); });
+  document.addEventListener('keyup', e => end(el && e.timeStamp - t0 >= HOLD));
+  document.addEventListener('contextmenu', e => { if (e.target.closest('.app, .sheet') && !e.target.closest('input, code, .code')) e.preventDefault(); });
 })();
 
 // ------------------------------------------------------------------ notifications, screen, installing
@@ -659,7 +676,7 @@ function draw() {
   drawSheet(); if (cockpit.open) cockpitView(); $$('.send, .to .seg, .views').forEach(fit); Live.want(); Remote.want(); Track.run(); measured(); follow();
 }
 /* A name says more than the picture beside it: where one would be cut, the pictures go. */
-function fit(row) { row.classList.remove('tight'); row.classList.toggle('tight', $$('span', row).some(e => e.scrollWidth > e.clientWidth)); }
+function fit(row) { row.classList.remove('tight', 'narrow'); for (const n of ['tight', 'narrow']) if ($$('span, small', row).some(e => e.scrollWidth > e.clientWidth)) row.classList.add(n); }
 const safeBars = j => new Html(jobView(j).t.match(/<div class="bars">.*?<\/div>/s)?.[0] || '');
 wide.addEventListener('change', paint);
 // remote.js is loaded after this file and starts everything.
