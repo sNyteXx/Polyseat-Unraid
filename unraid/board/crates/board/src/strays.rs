@@ -164,7 +164,7 @@ fn maker(held: &[usize], others: usize, placed: &[usize], strays: usize) -> Opti
 /// The seat that has one of its files in `/dev/input`. The numbers of the raw ones say nothing: some seats have a few of
 /// them for good, whatever is behind them.
 fn home(seats: &[(&seatio::Seat, &Devices)], id: &str) -> Option<usize> {
-    let is = |(path, place): (&String, &PathBuf)| {
+    let is = |(path, (place, _)): (&String, &(PathBuf, u64))| {
         path.starts_with("/dev/input/") && name(place) == Some(id)
     };
     seats.iter().position(|(_, all)| all.iter().any(is))

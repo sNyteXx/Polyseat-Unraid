@@ -2,7 +2,8 @@
 //!
 //! Steam and its games are in a sandbox. They hear of a device only by what happens to its file, and in a seat that is a
 //! moment too early for them, see [`seatio::Seat::announce`]. So the board looks once a second which devices a seat has, and
-//! has its programs look again at those that are new. Those that never get into their seat are for [`strays`].
+//! has its programs look again at those that are new, once they can open them. Those that never get into their seat are for
+//! [`strays`].
 //!
 //! [`strays`]: crate::strays
 
@@ -18,15 +19,19 @@ use crate::seats::say;
 use crate::strays::Strays;
 use crate::util::{cut, read};
 
-/// The files of a seat's devices, and the place the kernel has for each. The numbers of a controller that went are given to
-/// the next one, a place never is.
-pub type Devices = BTreeMap<String, PathBuf>;
+/// The files of a seat's devices, each with the place the kernel has for the device and the number of the file. The numbers
+/// of a controller that went are given to the next one, a place never is. And if a seat gets the same one twice, it is
+/// another file.
+pub type Devices = BTreeMap<String, (PathBuf, u64)>;
 
 const SECOND: Duration = Duration::from_secs(1);
 /// Where one has come, more may follow: Polyseat makes another one of it for Steam, and Steam one for the game. Whoever has
 /// just switched a controller on waits for the last of them.
-const SOON: Duration = Duration::from_millis(250);
+const SOON: Duration = Duration::from_millis(100);
 const MORE: Duration = Duration::from_secs(10);
+/// Polyseat says of those that it has given to a seat when they can be opened. That takes it a tenth of this. Of others
+/// nobody says it.
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Known {
@@ -35,6 +40,8 @@ struct Known {
     /// None: it was there before the board looked for the first time. Programs have found by themselves what there was, and
     /// some would let go of a controller for a moment if they heard of it again.
     had: Option<Devices>,
+    /// Those that the seat's programs have not been told of yet, and since when they are there.
+    fresh: BTreeMap<String, Instant>,
     trouble: String,
 }
 
@@ -93,38 +100,46 @@ pub fn watch(app: &Arc<App>) {
 }
 
 impl Known {
-    /// True: there was something new.
+    /// True: there is something new.
     fn look(&mut self, paths: &Paths, seat: &seatio::Seat) -> io::Result<bool> {
-        let place = |n: seatio::Node| {
+        let nodes = seat.nodes()?;
+        let place = |n: &seatio::Node| {
             let link = paths.at(&format!("/sys/dev/char/{}:{}", n.major, n.minor));
             // Without one the device is gone, and its file soon will be.
-            Some((n.path, fs::read_link(link).ok()?))
+            Some((n.path.clone(), (fs::read_link(link).ok()?, n.file)))
         };
-        let mut now: Devices = seat.nodes()?.into_iter().filter_map(place).collect();
+        let now: Devices = nodes.iter().filter_map(place).collect();
         let new = self.had.as_ref().map(|had| news(had, &now));
+        let new = new.into_iter().flatten().map(|path| (path, Instant::now()));
+        self.fresh.extend(new);
+        self.fresh.retain(|path, _| now.contains_key(path));
+        self.had = Some(now);
         let (mut told, mut done) = (Vec::new(), Ok(()));
-        for path in new.unwrap_or_default() {
-            match seat.announce(&path) {
-                Ok(()) => told.push(called(paths, &path)),
-                // It stays new, and only this one is tried again.
-                Err(e) => {
-                    now.remove(&path);
-                    done = Err(e);
+        for node in &nodes {
+            let ready = |t: &Instant| t.elapsed() >= LATE || seat.handed_over(node);
+            if !self.fresh.get(&node.path).is_some_and(ready) {
+                continue;
+            }
+            match seat.announce(&node.path) {
+                Ok(()) => {
+                    self.fresh.remove(&node.path);
+                    told.push(called(paths, &node.path));
                 }
+                // Only this one is tried again.
+                Err(e) => done = Err(e),
             }
         }
         if !told.is_empty() {
             crate::log!("{}: new for its programs: {}", seat.name, told.join(", "));
         }
-        self.had = Some(now);
-        done.map(|()| !told.is_empty())
+        done.map(|()| !told.is_empty() || !self.fresh.is_empty())
     }
 }
 
-/// Another device behind the same file is a new one.
+/// Another device under the same name is a new one, and so is one that was away.
 fn news(had: &Devices, now: &Devices) -> Vec<String> {
     now.iter()
-        .filter(|(path, place)| had.get(*path) != Some(place))
+        .filter(|(path, it)| had.get(*path) != Some(it))
         .map(|(path, _)| path.clone())
         .collect()
 }
@@ -147,20 +162,26 @@ mod tests {
 
     #[test]
     fn what_is_new_to_a_game() {
-        let of = |all: &[(&str, &str)]| -> Devices {
-            let one = |(path, place): &(&str, &str)| ((*path).into(), PathBuf::from(place));
+        let of = |all: &[(&str, &str, u64)]| -> Devices {
+            let one = |(path, place, file): &(&str, &str, u64)| {
+                ((*path).into(), (PathBuf::from(place), *file))
+            };
             all.iter().map(one).collect()
         };
-        let (none, first) = (of(&[]), of(&[("event7", "input31"), ("hidraw3", "0012")]));
+        let none = of(&[]);
+        let first = of(&[("event7", "input31", 41), ("hidraw3", "0012", 42)]);
         assert_eq!(news(&none, &first), ["event7", "hidraw3"]);
         assert_eq!(news(&first, &first), [""; 0]);
         assert_eq!(news(&first, &none), [""; 0]);
         // It went and another one came, which got the same numbers.
         let next = of(&[
-            ("event7", "input32"),
-            ("event8", "input33"),
-            ("hidraw3", "0012"),
+            ("event7", "input32", 43),
+            ("event8", "input33", 44),
+            ("hidraw3", "0012", 42),
         ]);
         assert_eq!(news(&first, &next), ["event7", "event8"]);
+        // The seat got the same one once more. Whoever had it has let go of it.
+        let again = of(&[("event7", "input31", 45), ("hidraw3", "0012", 42)]);
+        assert_eq!(news(&first, &again), ["event7"]);
     }
 }

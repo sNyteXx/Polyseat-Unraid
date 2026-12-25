@@ -48,6 +48,8 @@ pub struct Node {
     pub path: String,
     pub major: u32,
     pub minor: u32,
+    pub file: u64,
+    pub since: (i64, i64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,8 +201,15 @@ impl Seat {
     pub fn nodes(&self) -> io::Result<Vec<Node>> {
         let v = self.now()?;
         let n = |v: &Value| v.as_u64().unwrap_or(0) as u32;
-        let one = |d: &Value| Node { path: d[0].as_str().unwrap_or("").into(), major: n(&d[1]), minor: n(&d[2]) };
-        Ok(v["nodes"].as_array().into_iter().flatten().map(one).collect())
+        let one = |d: &Value| Node { path: d[0].as_str().unwrap_or("").into(), major: n(&d[1]), minor: n(&d[2]), file: d[3].as_u64().unwrap_or(0), since: (0, 0) };
+        let mut all: Vec<_> = v["nodes"].as_array().into_iter().flatten().map(one).collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(all)
+    }
+
+    /// All of them, but those the test says are `closed`.
+    pub fn handed_over(&self, node: &Node) -> bool {
+        self.now().is_ok_and(|v| !v["closed"].as_array().into_iter().flatten().any(|path| *path == *node.path))
     }
 
     /// The seats need not be running for it.

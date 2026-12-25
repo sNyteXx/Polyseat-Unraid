@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
@@ -1073,12 +1073,9 @@ fn a_game_in_a_sandbox_hears_of_a_new_controller() {
     let mut pads = Log::of(&seat, "pads", &format!("{sandbox} witness pads /dev/input"));
     let mut raw = Log::of(&seat, "raw", &format!("{sandbox} witness pads /dev"));
     let mut plain = Log::of(&seat, "plain", "witness pads /dev/input");
-    let node = |path: &str, minor| Node {
-        path: path.into(),
-        major: 1,
-        minor,
-    };
-    assert_eq!(seat.nodes().unwrap(), []);
+    let known = |node: &Node| (node.path.clone(), node.major, node.minor);
+    let nodes = || -> Vec<_> { seat.nodes().unwrap().iter().map(known).collect() };
+    assert_eq!(nodes(), []);
 
     // What Incus does, only slower. Any device will do, as long as a program can open it.
     as_root(&seat, "umask 777; : >/dev/input/event7; : >/dev/hidraw3");
@@ -1089,13 +1086,16 @@ fn a_game_in_a_sandbox_hears_of_a_new_controller() {
     ] {
         assert_eq!(log.wait("refused"), [format!("refused {name}")]);
     }
-    assert_eq!(seat.nodes().unwrap(), []);
+    assert_eq!(nodes(), []);
     as_root(
         &seat,
         "mount --bind /dev/zero /dev/input/event7; mount --bind /dev/full /dev/hidraw3",
     );
-    let there = [node("/dev/hidraw3", 7), node("/dev/input/event7", 5)];
-    assert_eq!(seat.nodes().unwrap(), there);
+    let there = [
+        ("/dev/hidraw3".to_owned(), 1, 7),
+        ("/dev/input/event7".to_owned(), 1, 5),
+    ];
+    assert_eq!(nodes(), there);
     // Now everybody could use them, and nobody knows.
     for log in [&mut pads, &mut plain, &mut raw] {
         assert_eq!(log.rest(), [""; 0]);
@@ -1126,10 +1126,42 @@ fn a_game_in_a_sandbox_hears_of_a_new_controller() {
     assert_eq!(raw.rest(), [""; 0]);
 
     // Nothing of it is left: the device is still on top, and goes as it came.
-    assert_eq!(seat.nodes().unwrap(), there);
+    assert_eq!(nodes(), there);
     as_root(&seat, "umount /dev/input/event7; rm /dev/input/event7");
     assert_eq!(pads.wait("gone"), ["gone event7"]);
-    assert_eq!(seat.nodes().unwrap(), there[..1]);
+    assert_eq!(nodes(), there[..1]);
+}
+
+/// The seat sees a device before the kernel lets anybody there open it.
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn when_a_new_device_can_be_used() {
+    let seat = seat();
+    as_root(
+        &seat,
+        ": >/dev/input/event7; mount --bind /dev/zero /dev/input/event7",
+    );
+    let nodes = seat.nodes().unwrap();
+    let [node] = &nodes[..] else {
+        panic!("{nodes:?}")
+    };
+    // Incus makes a file for each, so a seat that has lost one and got it back has another file.
+    let file = format!("/proc/{}/root{}", seat.pid, node.path);
+    let file = std::fs::metadata(file).unwrap();
+    assert_eq!(node.file, file.ino());
+    assert_eq!(node.since, (file.ctime(), file.ctime_nsec()));
+
+    // What Polyseat writes down for the seat comes last. An older one is about another device.
+    let db = "/run/udev/data";
+    assert!(!seat.handed_over(node));
+    as_root(&seat, &format!("mkdir -p {db}; echo I:1 >{db}/c1:7"));
+    assert!(!seat.handed_over(node));
+    as_root(&seat, &format!("echo I:1 >{db}/c1:5"));
+    assert!(seat.handed_over(node));
+    as_root(&seat, &format!("touch -d @1 {db}/c1:5"));
+    assert!(!seat.handed_over(node));
+    as_root(&seat, &format!("rm -r {db}; ln -s /nowhere {db}"));
+    assert!(!seat.handed_over(node));
 }
 
 /// Whoever may do everything in the seat can put anything at these places.

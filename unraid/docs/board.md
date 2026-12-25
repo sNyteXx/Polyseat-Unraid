@@ -249,21 +249,24 @@ somebody arranged, a workspace where a program has the whole screen, and Steam's
 puts that beside the window in front.
 
 **A game that runs hears of a controller that comes, or comes back.** Steam and its games are in a sandbox, where they
-learn of a device only by what happens to its file. A seat gets a device in two steps: Incus makes an empty file that
-nobody may open, and a moment later it mounts the device over it, which nobody is told. Proton looks at the first step,
-is refused and never looks again. So a controller that was switched on after the game, or had lost its connection, was
-missing until the game was started anew. Steam can miss one in the same way, and then every game does: while a
-controller is in use it looks for others so often that it nearly always comes too early.
+learn of a device only by what happens to its file. A seat gets a device in steps: Incus makes an empty file that nobody
+may open, it mounts the device over it at once, and 10 to 60 ms later the kernel lets the seat open that. Nobody is told
+of the last two. Proton looks at the first step, is refused and never looks again. So a controller that was switched on
+after the game, or had lost its connection, was missing until the game was started anew. Steam can miss one in the same
+way, and then every game does: while a controller is in use it looks for others so often that it nearly always comes too
+early.
 
-The board looks once a second which devices a seat has. The empty file below a new one gets the time of now. That is
-something programs are told, and they look once more.
+The board looks once a second which devices a seat has. When Polyseat has handed over a new one, it writes down for the
+seat what udev would know about it. The board waits for that, or it would come too early itself. Then the empty file
+below the device gets the time of now. That is something programs are told, and they look once more.
 
 - It does so for each device once, and only for new ones. Proton 10 and before take a controller they know for one that
-  was unplugged when they hear of it again, and so does the game.
+  was unplugged when they hear of it again, and so does the game. One that the seat has lost and got back is new.
+- For a device that Incus has given to the seat by itself nobody writes anything down. It gets a second.
 - If the board itself starts anew beside a seat that runs, it only takes note of what is there.
 - A controller at the other end of a stream becomes three of them, one after the other: Sunshine makes one, Polyseat a
   copy of that for Steam, and Steam one for the game. Polyseat needs up to a second to hand each of them to the seat,
-  and two seconds to make its copy. So the board looks four times a second for ten seconds whenever one has come.
+  and two seconds to make its copy. So the board looks ten times a second for ten seconds whenever one has come.
 - `board.log` names each: `seat1: new for its programs: event257 (Microsoft X-Box 360 pad 0)`.
 
 **A controller that Polyseat has refused gets into its seat.** Before Polyseat hands Sunshine's controller to a seat, it
@@ -411,7 +414,7 @@ the list. The server itself, the virtual machine and other seats cannot.
 | The entry that is open | Polyseat's note in the seat: for whom, which size. When nobody watches, Sunshine's own `/serverinfo` on port 47989, which needs no login, but only to send something to a screen |
 | Games, artwork, paired devices | the seat's Sunshine files, read inside the seat's root and nowhere else, and the owner's own covers |
 | Keyboards, mice and controllers at the server | the owner's `assign.json` for which seat has which one ([plugin-owner-mode.md](plugin-owner-mode.md)), `/sys/bus/usb/devices` for what is plugged in, its name and its kind. Not from polyseatd: it lists every input the kernel makes of a device, which was eight for one controller, and those that Sunshine and Polyseat make by software |
-| Which inputs a seat has, and what is new among them | the device files in its `/dev/input` and `/dev`, and what the kernel has behind each of them (`/sys/dev/char`), only while it runs |
+| Which inputs a seat has, and what is new among them | the device files in its `/dev/input` and `/dev`, and what the kernel has behind each of them (`/sys/dev/char`), only while it runs. For new ones also its `/run/udev/data` |
 | Who has made a controller | `/sys/devices/virtual/misc/uhid`, while a seat runs, and the open files of all processes, but only if one is in no seat, see above |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
