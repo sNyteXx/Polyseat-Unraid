@@ -273,7 +273,7 @@ below the device gets the time of now. That is something programs are told, and 
 has to know whose it is. The part of it that watches them being made needs bpftrace, which Unraid does not have. Without
 it Polyseat compares two looks: whoever has opened `/dev/uhid` since the last one has made what is new. When a
 controller is made just while Polyseat looks, that look finds the open file and only the next one the controller, which
-is then refused for good. On a real server that happened to 4 of 16.
+is then refused for good. On a real server that happened to one in five.
 
 The board gives Polyseat a second. For a controller that is in no seat then, it looks who has `/dev/uhid` open. The
 maker has, for as long as the controller is there, once for each. So if only one seat has it open more often than it has
@@ -667,14 +667,29 @@ Moonlight's language, and a test program that draws a cube:
   been busy then. On a server where somebody always has twelve cores, that took a second attempt.
 - The board needed 0.8 % of a core for all of it, 1.5 % with a page open, and 4 MB.
 
+In four more sessions of that kind the same night:
+
+- While the cube turned, the session had the weight 2000 beside Docker's 100. A limit of 30 pictures a second gave 30.0,
+  and without it the cube was back at 60. The report on a minute with five hitches had pictures of three of them.
+- The controller of one of the clients came and went 367 times, as one for an Xbox or for a PlayStation, and eight times
+  two came at once. All of them got into the seat, one in five only because the board said whose it was. Steam had its
+  own of it after 3 seconds, 6 at the most, and a game with SDL and Proton half a second after that. Before the board
+  did anything for them, Steam had one of three and Proton none.
+- Of the first 219 Steam missed one, because the board had spoken 30 ms too early. It waits since then, and Steam missed
+  none of the 148 that followed.
+- What looks after controllers in Proton 11 crashed when one went, and there was none in that Proton from then on. But
+  it only did so without `SDL_GAMECONTROLLER_IGNORE_DEVICES`, the list of controllers that Steam keeps for itself and
+  gives to every game it starts. So this is for Windows games that somebody starts without Steam.
+
 Two devices at once on an NVIDIA card have only been seen in a copy of a seat, with stand-ins for CUDA and NVENC. They
 show the crash of the older build and that 1.3 does not have it.
 
 What the first day showed and no stand-in had, all of it put right since: polyseatd takes an order for an update and may
-refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look at
-Sunshine's port for a viewer; it lists every input of a keyboard; a job that is called off does not take the session
-back; a television can have two Moonlights, of which only one is paired; and most games never hear of a controller that
-comes back to a seat. The stand-ins behave like that now.
+refuse it afterwards; whoever leaves a game without ending it leaves its entry open in Sunshine; polyseatd takes a look
+at Sunshine's port for a viewer; it lists every input of a keyboard; a job that is called off does not take the session
+back; a television can have two Moonlights, of which only one is paired; most games never hear of a controller that
+comes back to a seat; and Polyseat refuses one in five of those that come with a stream. The stand-ins behave like that
+now.
 
 Nothing below was tried on a real server yet. Each has a stand-in in the tests.
 
@@ -682,8 +697,8 @@ Nothing below was tried on a real server yet. Each has a stand-in in the tests.
   Windows PC.
 - Going on with the last game.
 - The owner's own controller coming back while a game runs.
-- Games that come first, a container slowed down for one, a limit of the owner's in a game, and pictures of its hitches.
-  The kernel, MangoHud and sway in the tests are real ones, the games are not.
+- A container of the owner's slowed down for a game. And games that come first, a limit and pictures of hitches with
+  anything but a cube.
 - An entry that somebody left open, sent on to another device or closed for another game.
 - The end of a seat that nobody watches, with its warning.
 - An update of a real seat that goes through, and the virtual machine's script.
