@@ -262,10 +262,12 @@ pub struct Timing {
 pub struct Drawn {
     pub program: String,
     pub run: String,
+    pub bound: bool,
     pub times: Vec<f32>,
 }
 
-/// What the programs draw stands in `ROOT/seatio/NAME.frames`, one JSON line each: the program, and the times.
+/// What the programs draw stands in `ROOT/seatio/NAME.frames`, one JSON line each: the program, the times, and true if it
+/// has a limit of its own.
 #[derive(Default)]
 pub struct Recorder(usize);
 
@@ -279,6 +281,7 @@ impl Recorder {
         let one = |l: &Value| Drawn {
             program: l[0].as_str().unwrap_or("").into(),
             run: String::new(),
+            bound: l[2] == true,
             times: l[1].as_array().into_iter().flatten().filter_map(|t| t.as_f64()).map(|t| t as f32).collect(),
         };
         Ok(new.iter().map(one).collect())

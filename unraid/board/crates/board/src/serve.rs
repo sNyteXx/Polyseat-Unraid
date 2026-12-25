@@ -21,7 +21,7 @@ use crate::hub::Wake;
 use crate::plays::Report;
 use crate::util::lock;
 use crate::ws::{self, Socket};
-use crate::{act, calm, frames, games, remote, util, web};
+use crate::{act, calm, games, remote, util, web};
 
 /// The Unix socket has places of its own, so that a full house at the door never locks the server itself out.
 const MOST: usize = 16;
@@ -192,7 +192,7 @@ struct Whole {
     #[serde(flatten)]
     report: Report,
     shots: Vec<Shot>,
-    /// The limits that suit the device it was played on.
+    /// The limits that suit the device it was played on. None: they would have no effect.
     steps: Vec<u32>,
     /// Whoever it says has worked meanwhile can be slowed down.
     can: bool,
@@ -204,7 +204,7 @@ fn play(app: &App, r: &Request) -> Reply {
         Some(report) => {
             let whole = Whole {
                 shots: app.album.get(report.id),
-                steps: frames::limits(report.rate).collect(),
+                steps: report.steps(),
                 can: report.why.as_ref().is_some_and(|w| calm::can(&w.n)),
                 report,
             };

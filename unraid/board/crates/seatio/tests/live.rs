@@ -1304,7 +1304,7 @@ fn every_picture_of_a_program_is_timed() {
 
     record(true, None);
     let first = second(&seat, &mut recorder);
-    assert_eq!(first.program, "vkcube");
+    assert_eq!((first.program.as_str(), first.bound), ("vkcube", false));
     assert!((45..=75).contains(&first.times.len()), "{first:?}");
     assert!((median(&first) - 16.67).abs() < 1.0, "{first:?}");
     assert_eq!(colours(&seat), quiet);
@@ -1351,6 +1351,64 @@ fn every_picture_of_a_program_is_timed() {
     until("the overlay", || {
         (colours(&seat) > quiet + 50).then_some(())
     });
+}
+
+/// Start commands that have something to say to MangoHud themselves, as they are in the documentation.
+#[test]
+#[ignore = "needs the container of tests/seatio/run.sh"]
+fn a_program_with_a_limit_of_its_own() {
+    let seat = seat();
+    seat.exec("sh /usr/local/lib/polyseat-fps 30").unwrap();
+    until("the settings of Polyseat", || seat.timing().unwrap());
+    // There is nothing else on the screen.
+    let cubes = || seat.windows().unwrap().len();
+    let cube = |variable: &str| {
+        seat.exec(&format!(
+            "MANGOHUD=1 MANGOHUD_CONFIG={variable} exec vkcube --wsi wayland --width 64 --height 64"
+        ))
+        .unwrap();
+        until("the cube", || (cubes() == 1).then_some(()));
+        sleep(ms(500));
+    };
+    let gone = || {
+        as_root(&seat, "pkill vkcube");
+        until("an empty screen", || (cubes() == 0).then_some(()));
+    };
+    let mut recorder = Recorder::default();
+    seat.set_timing(true, None).unwrap();
+    until("the other settings", || {
+        seat.timing().unwrap().filter(|t| t.on)
+    });
+
+    // It wins over the file. So one that says "no overlay" is never timed, whether it reads the file or not.
+    for variable in [
+        "no_display=1,fps_limit=0",
+        "read_cfg,no_display=1,fps_limit=0",
+    ] {
+        cube(variable);
+        sleep(ms(1500));
+        assert_eq!(recorder.look(&seat).unwrap(), [], "{variable}");
+        gone();
+    }
+
+    // Without that it is, and without any limit it draws as much as it can.
+    cube("read_cfg,fps_limit=0,vulkan_present_mode=mailbox");
+    let free = second(&seat, &mut recorder);
+    assert!(free.bound && median(&free) < 25.0, "{free:?}");
+    gone();
+
+    // Whatever it says nothing about is as it is in the file.
+    cube("read_cfg,vulkan_present_mode=mailbox");
+    until("another log", || {
+        recorder
+            .look(&seat)
+            .unwrap()
+            .pop()
+            .filter(|d| d.run > free.run)
+    });
+    let held = second(&seat, &mut recorder);
+    assert!(!held.bound, "{held:?}");
+    assert!((median(&held) - 33.33).abs() < 2.0, "{held:?}");
 }
 
 // ---- pictures

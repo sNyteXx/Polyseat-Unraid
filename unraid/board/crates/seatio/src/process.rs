@@ -97,6 +97,15 @@ pub(crate) fn read(home: BorrowedFd<'_>, name: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// One of the variables a process was started with.
+pub(crate) fn variable(home: BorrowedFd<'_>, name: &str) -> Option<Vec<u8>> {
+    let all = read(home, "environ").ok()?;
+    let value = all
+        .split(|b| *b == 0)
+        .find_map(|pair| pair.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
+    Some(value.to_vec())
+}
+
 pub(crate) fn namespace(home: BorrowedFd<'_>, kind: &str) -> io::Result<OwnedFd> {
     let name = CString::new(format!("ns/{kind}"))?;
     open_at(Some(home), &name, libc::O_RDONLY)

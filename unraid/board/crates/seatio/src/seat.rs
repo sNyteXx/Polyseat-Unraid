@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::opened::About;
 use crate::stream::Ear;
-use crate::{below, process};
+use crate::{below, opened, process};
 
 /// The player's user, the same in every seat.
 const PLAYER: u32 = 1000;
@@ -179,11 +180,19 @@ impl Seat {
 
     /// One of the variables sway was started with.
     pub(crate) fn variable(&self, name: &str) -> Option<String> {
-        let all = process::read(self.home.as_fd(), "environ").ok()?;
-        let value = all
-            .split(|b| *b == 0)
-            .find_map(|pair| pair.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
-        String::from_utf8(value.to_vec()).ok()
+        String::from_utf8(process::variable(self.home.as_fd(), name)?).ok()
+    }
+
+    /// The program of this seat that has a file open. Looks at the newest ones first.
+    pub(crate) fn writer(&self, file: &File) -> Option<OwnedFd> {
+        let it = About::file(file)?;
+        let mut pids = process::members(&self.payload).ok()?;
+        pids.sort_unstable();
+        pids.into_iter().rev().find_map(|pid| {
+            let home = process::home(&self.proc, pid).ok()?;
+            let times = opened::count(home.as_fd(), |f| f.same(&it)).ok()?;
+            (times > 0).then_some(home)
+        })
     }
 
     /// One of the tables of the seat's own network.

@@ -53,7 +53,8 @@ pub struct Report {
     pub dev: Vec<String>,
     pub w: u32,
     pub h: u32,
-    /// The most pictures a second it was allowed to draw, and how many the device gets.
+    /// The most pictures a second it was allowed to draw, and how many the device gets. The first is 0 if it was started
+    /// with a limit of its own: none of those here has any effect then.
     pub cap: u32,
     pub rate: u32,
     /// That was so for most of the time, and for some of it something else.
@@ -82,6 +83,18 @@ pub struct Report {
     /// Only in the report itself and not in the list of them.
     #[serde(skip_serializing_if = "Line::is_empty")]
     pub line: Line,
+}
+
+impl Report {
+    /// The limits that suit the device it was played on.
+    pub fn steps(&self) -> Vec<u32> {
+        steps(self.cap, self.rate)
+    }
+}
+
+/// None of them, if they have no effect.
+fn steps(cap: u32, rate: u32) -> Vec<u32> {
+    frames::limits(rate).filter(|_| cap > 0).collect()
 }
 
 pub struct Plays {
@@ -226,6 +239,8 @@ struct Program {
     all: Stats,
     /// The same by where it was to be seen. Another device in the middle of a game changes that, and so does a limit.
     by: BTreeMap<Screen, Stats>,
+    /// It was started with a limit of its own.
+    bound: bool,
     film: Film,
 }
 
@@ -305,7 +320,9 @@ impl Take {
                 None => continue,
             };
             let p = &mut self.programs[i];
-            let there = p.by.entry(on).or_default();
+            p.bound = d.bound;
+            let cap = if d.bound { 0 } else { on.cap };
+            let there = p.by.entry(Screen { cap, ..on }).or_default();
             let mut hits = Vec::new();
             for (n, ms) in d.times.iter().enumerate() {
                 there.add(*ms);
@@ -392,6 +409,7 @@ struct Live {
     hits: u32,
     worst: u32,
     /// The limit just now, the one it would be without the owner's, which others there are, and which one would suit it.
+    /// The first is 0, and there are no others, if the game was started with a limit of its own.
     cap: u32,
     rate: u32,
     steps: Vec<u32>,
@@ -432,6 +450,8 @@ struct Follow {
     play: Option<Play>,
     test: Option<Test>,
     told: Told,
+    /// Since when nobody has watched.
+    alone: Option<Instant>,
     /// Somebody else has written what MangoHud is to do.
     own: bool,
     cap: u32,
@@ -464,6 +484,9 @@ struct Play {
     idle: Option<Instant>,
 }
 
+/// Nobody has watched for so long that no program need write anything down. Whoever has lost the connection is back before
+/// that, and with a new one everything begins anew anyway.
+const ALONE: Duration = Duration::from_secs(10);
 /// The game is over.
 const OVER: Duration = Duration::from_secs(10);
 /// Something that is no game does not draw any more.
@@ -512,6 +535,12 @@ pub fn watch(app: &Arc<App>) {
         if !app.hub.rest(Duration::from_secs(1), long) {
             app.calm.end(&app.paths);
             all.values_mut().for_each(|f| f.end(app));
+            // Whatever is written from now on, nobody reads it.
+            for v in &views {
+                if let Some(f) = all.get_mut(&v.n) {
+                    f.hush(app, v);
+                }
+            }
             app.plays.over.store(true, Ordering::SeqCst);
             return;
         }
@@ -531,10 +560,12 @@ impl Follow {
             return nothing(if on { "idle" } else { "off" });
         };
         let playing = !v.streams.is_empty();
+        self.alone = (!playing).then(|| self.alone.unwrap_or_else(Instant::now));
+        let needed = on && self.alone.is_none_or(|t| t.elapsed() < ALONE);
         let game = v.game.as_ref().map(|g| g.n.as_str());
         let name = game.or(self.play.as_ref().map(|p| p.take.name.as_str()));
         let limit = name.and_then(|n| app.store.get(|c| c.limits.get(n).copied()));
-        let drawn = match self.switch(&seat, playing, on, limit) {
+        let drawn = match self.switch(&seat, playing, needed, limit) {
             Ok(()) => self.recorder.look(&seat),
             Err(e) => Err(e),
         };
@@ -558,7 +589,11 @@ impl Follow {
         };
         (live.cap, live.rate) = (self.cap, self.rate);
         if live.why.is_empty() {
-            live.steps = frames::limits(self.rate).collect();
+            let main = self.play.as_ref().and_then(|p| p.take.main());
+            if main.is_some_and(|p| p.bound) {
+                live.cap = 0;
+            }
+            live.steps = steps(live.cap, live.rate);
             let by = crowd::busiest(&others.lately, &v.label);
             live.by = by.map(|(n, c)| (n.clone(), tenth(*c), calm::can(n)));
         }
@@ -567,6 +602,15 @@ impl Follow {
             left: t.seconds.saturating_sub(t.take.seconds() as u32),
         });
         live
+    }
+
+    /// Has the programs of a seat write nothing more. One that does not answer is about to end, and they end with it.
+    fn hush(&mut self, app: &App, v: &SeatView) {
+        if v.state == "running"
+            && let Ok(seat) = app.seats.open(&v.n)
+        {
+            let _ = self.switch(&seat, false, false, None);
+        }
     }
 
     /// Sees to it that the programs write, and that the game keeps to the limit its owner has given it, for as long as
@@ -720,12 +764,13 @@ impl Follow {
             k: self.k,
             ..Live::default()
         };
-        if let Some(Program { all: s, by, .. }) = p.take.main() {
+        if let Some(main) = p.take.main() {
+            let s = &main.all;
             live.avg = tenth(s.average());
             live.low = tenth(s.low(0.01));
             live.hits = s.hits();
             live.worst = s.worst().round() as u32;
-            live.fit = by.get_key_value(&self.screen(v)).and_then(fit);
+            live.fit = main.by.get_key_value(&self.screen(v)).and_then(fit);
         }
         if let Some(f) = front {
             live.fps = tenth(f.fps());
@@ -775,6 +820,7 @@ impl Follow {
             let part = Drawn {
                 program: program.clone(),
                 run: String::new(),
+                bound: p.take.programs[f.i].bound,
                 times: part.copied().collect(),
             };
             let part = t.take.add(vec![part], screen);
@@ -935,6 +981,7 @@ mod tests {
         Drawn {
             program: program.into(),
             run: String::new(),
+            bound: false,
             times: vec![ms; (seconds * 1000.0 / ms) as usize],
         }
     }
@@ -1011,6 +1058,14 @@ mod tests {
         t.add(vec![d], shield);
         let r = t.report(60.0, false).unwrap().0;
         assert_eq!((r.w, r.cap, r.fit), (3840, 120, Some(30)));
+        assert_eq!(r.steps(), [60, 40, 30]);
+        // It does not care about any of them if it has its own.
+        let mut t = Take::default();
+        let mut d = uneven(100.0);
+        d[0].bound = true;
+        t.add(d, TABLET);
+        let r = t.report(60.0, false).unwrap().0;
+        assert_eq!((r.cap, r.rate, r.fit, r.steps()), (0, 120, None, vec![]));
     }
 
     #[test]

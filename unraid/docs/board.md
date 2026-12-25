@@ -304,18 +304,25 @@ is to be seen in the game.
   transparent, and one log per program in the seat's `/dev/shm`, which is memory. The limit of the frame rate stays as
   it is, unless the owner has chosen another one for the game (see below). If it is not the file that Polyseat writes,
   somebody has settings of their own: the board leaves them alone and says so.
+- **It is only written while a device has the picture.** Ten seconds after the last one has gone the programs are told to
+  stop, also when the game goes on, and so they are when the board ends.
 - It costs the game 1 to 3 µs of processor time for each picture, so 0.02 to 0.04 % at 120 a second. What has been read
   is given back at once, and the log goes when its program ends.
 - **Off** is under *System*, *FPS messen*. The programs stop writing within seconds.
-- A game whose start script sets `MANGOHUD_CONFIG` never reads that file. It has no numbers, no reports and no limit, and
-  the board says so after a minute and a half. With `read_cfg` in front of the other words in that variable MangoHud
-  reads both, and what the variable says wins.
+- **A game whose start script sets `MANGOHUD_CONFIG`** never reads that file. It has no numbers, no reports and no limit,
+  and the board says so after a minute and a half. With `read_cfg` as one of the words in that variable MangoHud reads
+  both, but what the variable says wins. So `no_display` must not be in it, or nothing is ever measured. It is in the
+  file, for as long as nobody measures:
+
+      export MANGOHUD_CONFIG="read_cfg,fps_limit=0,vulkan_present_mode=mailbox"
+
+  `fps_limit` in it is the game's own limit, here none at all. Those of the board have no effect then, and it offers none.
 
 What the numbers mean:
 
 | | |
 |---|---|
-| Schnitt | pictures by time, not the average of many frame rates |
+| FPS, Schnitt | pictures by time, not the average of many frame rates. Those that frame generation puts in between count like all others |
 | 1 % Low, 0,1 % Low | the frame rate that 99 of 100 and 999 of 1000 pictures reach, counted as MangoHud does |
 | Ruckler | a picture that took two and a half times as long as those before it, and at least 10 ms longer. Several within a quarter of a second are one |
 | Längstes Bild | its time in milliseconds. What takes more than two seconds is a pause and counts nowhere |
@@ -376,6 +383,8 @@ limit that 97 of 100 pictures come up to already, or almost. It needs 45 seconds
   whole part of the rate, the next lower one that is one counts, and where the device gets no more than that anyway, none.
 - It takes effect at once, in the game that runs. In MangoHud's settings it is `fps_limit=60 #120`: Polyseat's own stands
   behind the `#`, which MangoHud takes for a comment, and it is back as soon as something else is played.
+- A game that was started with an `fps_limit` in `MANGOHUD_CONFIG` keeps to that one alone. The board finds the program
+  that writes the log, looks into its environment for this one word, and says so instead of offering limits.
 
 ## While somebody plays
 
@@ -429,6 +438,7 @@ with a game that Steam or an entry in Moonlight has started, or with one whose p
 | Who has made a controller | `/sys/devices/virtual/misc/uhid`, while a seat runs, and the open files of all processes, but only if one is in no seat, see above |
 | Who has the picture | the packets that every Moonlight sends to the seat's video port, only while a stream runs |
 | How long each picture of a game takes | MangoHud's log in the seat, see above: once a second while somebody looks, every 3 s while somebody plays |
+| Whether a game has a limit of its own | `MANGOHUD_CONFIG` in `/proc/PID/environ` of the program that writes the log, once for each log |
 | Who else is busy | `cpu.stat` of the control groups, only while a game is measured |
 | Who comes first, and who is slowed down | written, not read: `cpu.weight` and `cpu.max` of the control groups, only while somebody watches a seat, see above |
 | What was played last, and where | the seats, once a game has been seen for a minute |
@@ -514,7 +524,8 @@ MangoHud) or `wait` (nothing is drawn). `t` are the pictures since the last look
 a page is open, and `x` the places of the hitches among them. `k` is another number with every look that found some.
 `by` is whoever else has used two cores or more for some seconds now, how many, and whether that one can be slowed down.
 `rate` is what the device gets, `cap` the limit just now, `steps` the ones that suit the device, and `fit` the one that
-would suit the game, if it needs one.
+would suit the game, if it needs one. With a `cap` of 0 the game has a limit of its own and there are no `steps`, here as
+in a report.
 
 `calm` is what is so at this moment: whether games come `first`, and who is `held` back. What the owner wants is in `set`,
 as `first`, `quiet` and `limits`.

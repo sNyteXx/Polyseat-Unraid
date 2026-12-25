@@ -21,6 +21,7 @@ mod game;
 mod keymap;
 mod keysym;
 mod maker;
+mod opened;
 mod plug;
 mod process;
 mod remote;

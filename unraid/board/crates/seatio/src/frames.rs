@@ -16,9 +16,9 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::time::{Duration, Instant};
 
-use crate::below;
 use crate::seat::Seat;
 use crate::sway::tidy;
+use crate::{below, process};
 
 /// Where polyseat-fps writes what MangoHud is to do.
 const SETTINGS: &str = "/home/player/.config/MangoHud/MangoHud.conf";
@@ -40,6 +40,10 @@ const RECORDING: [&str; 6] = [
     "autostart_log=1",
     "output_folder=/dev/shm",
 ];
+
+/// What a start command tells MangoHud itself. With "read_cfg" in it the settings count as well, but
+/// not where both say something.
+const VARIABLE: &str = "MANGOHUD_CONFIG";
 
 /// "_2026-12-24_17-28-40.csv", which follows the name of the program.
 const STAMP: &str = "_0000-00-00_00-00-00";
@@ -65,6 +69,8 @@ pub struct Drawn {
     pub program: String,
     /// When it began to write, as text that sorts. It begins anew with every device that connects.
     pub run: String,
+    /// It was started with a limit of its own, so the one in the settings means nothing to it.
+    pub bound: bool,
     /// The time from one picture to the next, in milliseconds.
     pub times: Vec<f32>,
 }
@@ -90,6 +96,7 @@ struct Log {
     file: File,
     program: String,
     run: String,
+    bound: bool,
     /// Read up to here, and the memory given back up to there.
     at: u64,
     free: u64,
@@ -166,10 +173,22 @@ impl Recorder {
     pub fn look(&mut self, seat: &Seat) -> io::Result<Vec<Drawn>> {
         let root = seat.root()?;
         let place = below::locate(root.as_fd(), PLACE)?;
-        self.read(place.as_fd(), seat.player()?)
+        // Costs a look at what the seat's programs have open, so it is only done for a new log.
+        let bound = |log: &File| {
+            let variable = process::variable(seat.writer(log)?.as_fd(), VARIABLE)?;
+            Some(names_limit(&variable))
+        };
+        self.read(place.as_fd(), seat.player()?, &|log| {
+            bound(log).unwrap_or(false)
+        })
     }
 
-    fn read(&mut self, place: BorrowedFd<'_>, player: u32) -> io::Result<Vec<Drawn>> {
+    fn read(
+        &mut self,
+        place: BorrowedFd<'_>,
+        player: u32,
+        bound: &dyn Fn(&File) -> bool,
+    ) -> io::Result<Vec<Drawn>> {
         let names: Vec<String> = fs::read_dir(below::link(place))?
             .take(NAMES)
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -189,8 +208,9 @@ impl Recorder {
                 let Ok(file) = below::owned(place, name, player) else {
                     continue;
                 };
+                let bound = bound(&file);
                 self.logs
-                    .insert((*name).clone(), Log::new(file, program, run)?);
+                    .insert((*name).clone(), Log::new(file, program, run, bound)?);
             }
             let Some(log) = self.logs.get_mut(*name) else {
                 continue;
@@ -204,6 +224,7 @@ impl Recorder {
                 all.push(Drawn {
                     program: log.program.clone(),
                     run: log.run.clone(),
+                    bound: log.bound,
                     times,
                 });
             } else if closed.is_some() || dead {
@@ -218,13 +239,14 @@ impl Recorder {
 }
 
 impl Log {
-    fn new(file: File, program: &str, run: &str) -> io::Result<Log> {
+    fn new(file: File, program: &str, run: &str, bound: bool) -> io::Result<Log> {
         let size = file.metadata()?.size();
         let at = if size > 2 * TAIL { size - TAIL } else { 0 };
         Ok(Log {
             file,
             program: tidy(program),
             run: run.into(),
+            bound,
             at,
             free: 0,
             // Cut in the middle, the first line makes no sense, and that is how it is told.
@@ -296,6 +318,12 @@ fn parts(name: &str) -> Option<(&str, &str)> {
     ok.then(|| (program, &stamp[1..]))
 }
 
+/// "read_cfg,fps_limit=0": it is a limit of its own even if that one lets it draw as much as it can.
+fn names_limit(variable: &[u8]) -> bool {
+    let mut words = variable.split(|b| b",:;=".contains(b));
+    words.any(|w| w.trim_ascii() == b"fps_limit")
+}
+
 /// The second number of a line, if it is one about a picture: "118.2,8.46,...". The first lines of a
 /// file are about the machine.
 fn took(line: &[u8]) -> Option<f32> {
@@ -345,7 +373,8 @@ mod tests {
         fn look(&self, r: &mut Recorder) -> Vec<Drawn> {
             let place: OwnedFd = File::open(&self.0).unwrap().into();
             // SAFETY: asks for a number.
-            r.read(place.as_fd(), unsafe { libc::geteuid() }).unwrap()
+            r.read(place.as_fd(), unsafe { libc::geteuid() }, &|_| false)
+                .unwrap()
         }
 
         fn names(&self) -> Vec<String> {
@@ -420,6 +449,50 @@ mod tests {
     }
 
     #[test]
+    fn whoever_has_a_limit_already() {
+        for yes in [
+            "read_cfg,fps_limit=0,vulkan_present_mode=mailbox",
+            "fps_limit=60+30",
+            "no_display; fps_limit = 60",
+        ] {
+            assert!(names_limit(yes.as_bytes()), "{yes}");
+        }
+        for no in [
+            "",
+            "read_cfg",
+            "read_cfg,fps_limit_method=late,position=fps_limits",
+        ] {
+            assert!(!names_limit(no.as_bytes()), "{no}");
+        }
+        // It is asked about once for each log, and that is where it stays.
+        let shelf = Shelf::new("limit");
+        let place: OwnedFd = File::open(&shelf.0).unwrap().into();
+        let (mut r, asked) = (Recorder::default(), std::cell::Cell::new(0));
+        let mut look = || {
+            let bound = |log: &File| {
+                asked.set(asked.get() + 1);
+                log.metadata().unwrap().size() > 0
+            };
+            // SAFETY: asks for a number.
+            r.read(place.as_fd(), unsafe { libc::geteuid() }, &bound)
+                .unwrap()
+        };
+        let (mut a, mut b) = (
+            shelf.log("a_2026-12-24_17-28-40.csv"),
+            shelf.log("b_2026-12-24_17-28-40.csv"),
+        );
+        write!(a, "{HEAD}").unwrap();
+        assert_eq!(look(), []);
+        for _ in 0..3 {
+            write!(a, "{}", line(8.0)).unwrap();
+            write!(b, "{}", line(8.0)).unwrap();
+            let all: Vec<_> = look().into_iter().map(|d| (d.program, d.bound)).collect();
+            assert_eq!(all, [("a".into(), true), ("b".into(), false)]);
+        }
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
     fn every_picture_counts_once() {
         let shelf = Shelf::new("once");
         let mut r = Recorder::default();
@@ -429,6 +502,7 @@ mod tests {
         let drawn = |times: &[f32]| Drawn {
             program: "GTA6".into(),
             run: "2026-12-24_17-28-40".into(),
+            bound: false,
             times: times.into(),
         };
         assert_eq!(shelf.look(&mut r), [drawn(&[8.5, 8.25])]);
@@ -530,7 +604,9 @@ mod tests {
         write!(shelf.log("e_2026-12-24_17-28-40.csv"), "{}", line(8.0)).unwrap();
         assert_eq!(shelf.look(&mut Recorder::default()).len(), 1);
         let place: OwnedFd = File::open(&shelf.0).unwrap().into();
-        assert_eq!(Recorder::default().read(place.as_fd(), 4242).unwrap(), []);
+        let mut r = Recorder::default();
+        let nobody = |_: &File| panic!("nobody asks about a file that is not read");
+        assert_eq!(r.read(place.as_fd(), 4242, &nobody).unwrap(), []);
     }
 
     #[test]

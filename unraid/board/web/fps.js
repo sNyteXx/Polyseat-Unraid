@@ -60,7 +60,8 @@ function liveView(s, f) {
     ${limits(f.n, f, 'schwankt')}${company(f)}`;
 }
 /* The limits that suit the device, the owner's one, and which one the service would take. */
-function limits(n, { rate, steps, fit }, sways) {
+function limits(n, { cap, rate, steps, fit }, sways) {
+  if (cap === 0 && rate > 0) return h`<p class="note2" data-key="limit">Die FPS-Grenze legt das Spiel in seinem Startbefehl selbst fest.</p>`;
   if (!steps?.length) return ''; const own = S.set?.limits?.find(l => l.n === n)?.fps, is = own < rate ? steps.find(x => x <= own) ?? steps.at(-1) : 0;
   return h`<div class="limit" data-key="limit"><h2>FPS-Grenze <span class="mini" role="group" aria-label="FPS-Grenze">${[0, ...steps].map(x => h`<button data-act="limit" data-n="${n}" data-v="${x}" aria-pressed="${x === is}"${x > 0 && x === fit && h` class="hint"`}>${x || 'Ohne'}</button>`)}</span></h2>${fit && fit !== is && h`<p class="note2">Das Spiel ${sways} stark. Eine Grenze von ${fit}&nbsp;FPS könnte es ruhig halten.</p>`}</div>`;
 }

@@ -145,8 +145,9 @@ export async function host({ binary, ip, config = {}, sleep = null, before = nul
   h.made = (...all) => { const top = 'sys/devices/virtual/misc/uhid'; rmSync(at(top), { recursive: true, force: true }); put(`${top}/dev`, '10:239\n'); mkdirSync(at(`${top}/power`), { recursive: true }); for (const [id, ...files] of all) { mkdirSync(at(`${top}/${id}/hidraw`), { recursive: true }); for (const f of files) { mkdirSync(at(`${top}/${id}/input/input31/${f}`), { recursive: true }); put(`sys/class/input/${f}/device/name`, 'Wireless Controller\n'); } } };
   /* Who has that open, seat by seat and '': anybody else. How often that was asked. Polyseat's note about it, which is there while it runs. */
   h.holds = all => put('seatio/open.json', all); h.sought = () => existsSync(at('seatio/open.log')) ? readFileSync(at('seatio/open.log'), 'utf8').trim().split('\n').map(JSON.parse) : []; const NOTE = 'run/polyseat/uhid-owners.json'; h.note = (...v) => { if (!v.length) return existsSync(at(NOTE)) ? JSON.parse(readFileSync(at(NOTE), 'utf8')) : null; if (v[0] === null) drop(NOTE); else put(NOTE, v[0]); }; h.watched = on => on ? put('run/polyseat/uhid-observer.json', { pid: 1, horizon: 0 }) : drop('run/polyseat/uhid-observer.json');
-  /* How long the pictures of a program took, one after the other. It is only read if the seat has timing: {on, limit}. */
-  h.frames = (n, program, times) => appendFileSync(at(`seatio/${n}.frames`), `${JSON.stringify([program, times])}\n`);
+  /* How long the pictures of a program took, one after the other. It is only read if the seat has timing: {on, limit}. bound: its
+     start command has a limit of its own. */
+  h.frames = (n, program, times, bound = false) => appendFileSync(at(`seatio/${n}.frames`), `${JSON.stringify([program, times, bound])}\n`);
   /* What was done to a seat, and what it runs of the board's own to find what was added to Steam. */
   const all = n => existsSync(at(`seatio/${n}.log`)) ? readFileSync(at(`seatio/${n}.log`), 'utf8').trim().split('\n').map(JSON.parse) : [], look = x => x[0] === 'exec' && x[1].startsWith('exec python3 -I -c '); h.told = n => all(n).filter(x => !look(x)); h.looks = n => all(n).filter(look).map(x => x[1]); mkdirSync(at('seatio'), { recursive: true });
   const daemon = createTls({ key, cert }, (q, r) => {
