@@ -591,7 +591,7 @@ class ServiceTests(Fixture):
         self.assertEqual(run["args"], ["supervise", "--socket", str(self.sock), "--state", str(self.flash / "board"), "--port", "8443", "--log", log])
         self.assertEqual(sorted(k for k in run["env"] if k not in ("LC_CTYPE",)), ["HOME", "PATH"])
         self.assertEqual((run["env"]["PATH"], run["env"]["HOME"]), ("/usr/sbin:/usr/bin:/sbin:/bin", "/root"))
-        self.assertEqual((run["cwd"], run["nice"]), ("/", os.nice(0) + 5))
+        self.assertEqual((run["cwd"], run["nice"]), ("/", min(os.nice(0) + 5, 19)))
         self.assertEqual((run["sid"], run["pgid"]), (run["pid"], run["pid"]))
         self.assertEqual(run["pid"], self.pid())
         held = {fd: to for fd, to in run["fds"].items() if to != f"/proc/{run['pid']}/fd" and not to.endswith("/polyseat-board")}
