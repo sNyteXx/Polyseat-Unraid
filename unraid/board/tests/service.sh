@@ -18,6 +18,9 @@ rsync -a --delete "$board/tests/fakeseat/" "$work/crates/seatio/"
 # The lock file names what the real seatio needs, so this one is allowed to change; it is a copy.
 (cd "$work" && CARGO_TARGET_DIR=$target/service cargo build --quiet --package polyseat-board)
 export BOARD=${BOARD:-$target/service/debug/polyseat-board}
+# The real one is built with musl. glibc sets 64 MB of addresses aside for every thread, and with seven of them busy at the
+# same time the service would reach the limit it gives itself, without using any of that memory.
+export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
 bash "$board/tests/certs.sh" "$CERTS" "$HASH"
 export NODE_EXTRA_CA_CERTS=$CERTS/ca.pem
 # What the app for Android says and understands is tested too if there is a JDK. It needs no Android.
